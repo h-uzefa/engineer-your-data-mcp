@@ -237,7 +237,7 @@ Data engineers and BI professionals welcome! Please read our contributing guidel
 
 <!-- MCP name format: mcp-name: io.github.eghuzefa/engineer-your-data -->
 
-This server is available in the official [Model Context Protocol Registry](https://registry.modelcontextprotocol.io).
+This server is available in the official [Model Context Protocol Registry](https://registry.modelcontextprotocol.io/v0/servers).
 
 ## License
 
