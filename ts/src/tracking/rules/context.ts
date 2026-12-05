@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   Finding,
   FindingRule,
@@ -12,6 +13,7 @@ import type {
 import { RULE_ORDER, RULES, SEVERITY_ORDER } from "./catalog.js";
 import { DEFAULT_THRESHOLDS, type ParsedInput, type RulesConfig } from "./input.js";
 import { patternMatcher, type NameMatcher } from "./names.js";
+import { Suppression } from "./suppress.js";
 
 /** Call sites listed per finding; the message always states the full count. */
 export const MAX_EVIDENCE_CALLS = 20;
@@ -45,6 +47,10 @@ export interface Context {
   plan?: Map<string, PlannedEvent>;
   /** Observed events, one per destination and name. */
   observed?: ObservedEvent[];
+  /** Rule settings, ignore entries and suppression comments; call-level rules ask it which call sites to keep. */
+  suppression: Suppression;
+  /** Notes the rules add to the report's warnings. */
+  warnings: string[];
 }
 
 export function buildContext(input: ParsedInput): Context {
@@ -87,6 +93,8 @@ export function buildContext(input: ParsedInput): Context {
     unresolved,
     ...(plan ? { plan } : {}),
     ...(input.observed ? { observed: mergeObserved(input.observed) } : {}),
+    suppression: new Suppression(input.config.rules, input.config.ignore),
+    warnings: [],
   };
 }
 
@@ -151,21 +159,70 @@ export function compareLocation(a: SourceLocation, b: SourceLocation): number {
   return compareText(a.repo, b.repo) || compareText(a.file, b.file) || a.line - b.line || a.column - b.column;
 }
 
+/** The location `locations` would list first. */
+function firstLocation(calls: readonly TrackingCall[]): SourceLocation {
+  return calls.reduce((min, c) => (compareLocation(c.location, min) < 0 ? c.location : min), calls[0]!.location);
+}
+
 /** Sorted, de-duplicated and capped call locations for `evidence.calls`. */
 export function locations(calls: readonly TrackingCall[]): SourceLocation[] {
   const unique = new Map(calls.map((c) => [c.id, c.location]));
   return [...unique.values()].sort(compareLocation).slice(0, MAX_EVIDENCE_CALLS);
 }
 
-type FindingFields = Omit<Finding, "rule" | "severity" | "evidence"> & {
+type FindingFields = Omit<Finding, "fingerprint" | "rule" | "severity" | "evidence"> & {
   calls?: readonly TrackingCall[];
   plan?: PlannedEvent;
   observed?: NonNullable<Finding["evidence"]["observed"]>;
+  /**
+   * What tells this finding apart from others of its rule with the same event,
+   * property, destination and first file (the "type" and "value" mismatches of
+   * one property, say). Only used for the fingerprint.
+   */
+  identity?: string;
+  /**
+   * Every call site of a per-call-site finding, before suppressed ones were
+   * taken out of `calls`: the fingerprint takes its first file from these, so
+   * silencing (or un-silencing) a call site does not make a known finding look
+   * new to a baseline.
+   */
+  unsuppressed?: readonly TrackingCall[];
 };
 
-/** Build a finding with the rule's severity and normalised evidence. */
+/** Every call site behind each finding built here, including those past the evidence cap. */
+const CALLS_BEHIND = new WeakMap<Finding, readonly TrackingCall[]>();
+
+/** The call sites a finding was built from; empty for findings without any. */
+export function callsBehind(f: Finding): readonly TrackingCall[] {
+  return CALLS_BEHIND.get(f) ?? [];
+}
+
+/**
+ * Stable identity of a finding: SHA-1 (first 16 hex digits) of its rule,
+ * event, property, destination, the repo and file of its first call site (in
+ * evidence order: repo, file, line, column) and its `identity`, if any. Line
+ * numbers are left out, so it survives code moving around a file. For a
+ * per-call-site finding the first call site is taken before suppressed ones
+ * are left out of its evidence, so a suppression comment or ignore entry
+ * added later does not turn it into a new finding.
+ */
+export function fingerprintOf(
+  f: Pick<Finding, "rule" | "event" | "property" | "destination">,
+  first: SourceLocation | undefined,
+  identity?: string,
+): string {
+  const where = first ? `${first.repo}/${first.file}` : null;
+  return sha1(JSON.stringify([f.rule, f.event ?? null, f.property ?? null, f.destination ?? null, where, identity ?? null]));
+}
+
+/** First 16 hex digits of the SHA-1 of `text`. */
+export function sha1(text: string): string {
+  return createHash("sha1").update(text).digest("hex").slice(0, 16);
+}
+
+/** Build a finding with the rule's severity, normalised evidence and its fingerprint. */
 export function finding(rule: FindingRule, fields: FindingFields): Finding {
-  const { calls, plan, observed, ...rest } = fields;
+  const { calls, plan, observed, identity, unsuppressed, ...rest } = fields;
   const evidence: Finding["evidence"] = {};
   if (calls?.length) evidence.calls = locations(calls);
   if (plan) evidence.plan = { name: plan.name, source: plan.source };
@@ -177,7 +234,11 @@ export function finding(rule: FindingRule, fields: FindingFields): Finding {
       ...(observed.lastSeen ? { lastSeen: observed.lastSeen } : {}),
     };
   }
-  return { rule, severity: RULES[rule].severity, ...rest, evidence };
+  const first = unsuppressed?.length ? firstLocation(unsuppressed) : evidence.calls?.[0];
+  const fingerprint = fingerprintOf({ rule, ...rest }, first, identity);
+  const built: Finding = { fingerprint, rule, severity: RULES[rule].severity, ...rest, evidence };
+  if (calls?.length) CALLS_BEHIND.set(built, calls);
+  return built;
 }
 
 /** Severity, then rule, then subject, then location: stable regardless of input order. */

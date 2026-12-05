@@ -273,7 +273,7 @@ describe("runTrackingAudit", () => {
     });
     deps.runAudit.mockImplementation(runAudit);
     const report = await runTrackingAudit({ configFile: path.join(dir, "tracking.config.yaml"), deps });
-    expect(report.warnings).toEqual(["1 file could not be parsed", "2 records had no event name"]);
+    expect(report.warnings).toEqual([expect.stringMatching(/not a clean pass\.$/), "1 file could not be parsed", "2 records had no event name"]);
   });
 
   it("uses code alone when no plan or data is configured, without opening an engine", async () => {

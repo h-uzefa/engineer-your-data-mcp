@@ -1,6 +1,17 @@
 import type { Finding, NamingStyle, TrackingCall } from "../types.js";
 import { compareText, count, finding, groupBy, list, num, type Context } from "./context.js";
-import { NAMING_STYLES, NameIndex, code, isReserved, nameKey, patternMatcher, stylesOf, toStyle } from "./names.js";
+import {
+  GA4_RECOMMENDED_EVENTS,
+  NAMING_STYLES,
+  NameIndex,
+  STYLES_GA4_REJECTS,
+  code,
+  isReserved,
+  nameKey,
+  patternMatcher,
+  stylesOf,
+  toStyle,
+} from "./names.js";
 
 /** Fewer distinct names than this give too little evidence to infer a repo's style. */
 export const MIN_NAMES_TO_INFER_STYLE = 5;
@@ -13,15 +24,25 @@ export function hygieneRules(ctx: Context): Finding[] {
 }
 
 /**
- * Each repo is held to the configured style, or else to the style most of
- * its distinct names follow (when one covers more than half). Repos often
- * differ, e.g. a backend in snake_case and a frontend in Title Case.
+ * Each repo is held to its `repos[].naming` style, else the configured
+ * `naming`, else the style most of its distinct names follow (when one covers
+ * more than half); `naming: off` on a repo skips it. Repos often differ, e.g.
+ * a backend in snake_case and a frontend in Title Case.
+ *
+ * Names a vendor fixes are not the team's to style: GA4's recommended events
+ * (`purchase`, `add_to_cart`, `sign_up`...) are never reported, and calls that
+ * only send to GA4 or Firebase Analytics are not held to styles they cannot
+ * store (Title Case, Sentence case, lower case, kebab-case). Neither counts
+ * when inferring a style.
+ *
+ * The fix never asks for a blind rename: renaming an event that is already
+ * collected splits its history unless the destination maps the old name.
  */
 function namingRules(ctx: Context): Finding[] {
   // byName is sorted, so names within each repo are too.
   const byRepo = new Map<string, Map<string, TrackingCall[]>>();
   for (const [name, calls] of ctx.byName) {
-    if (isReserved(name)) continue;
+    if (isReserved(name) || GA4_RECOMMENDED_EVENTS.has(name)) continue;
     for (const [repo, repoCalls] of groupBy(calls, (c) => c.location.repo)) {
       const names = byRepo.get(repo) ?? new Map<string, TrackingCall[]>();
       names.set(name, repoCalls);
@@ -29,48 +50,67 @@ function namingRules(ctx: Context): Finding[] {
     }
   }
 
+  const perRepo = new Map(ctx.config.repos.map((r) => [r.name, r.naming]));
   const findings: Finding[] = [];
   for (const repo of [...byRepo.keys()].sort(compareText)) {
+    const setting = perRepo.get(repo) ?? ctx.config.naming;
+    if (setting === "off") continue;
     const names = byRepo.get(repo)!;
     const styles = new Map([...names.keys()].map((n) => [n, stylesOf(n)]));
     let expected: NamingStyle;
     let basis: string;
-    if (ctx.config.naming) {
-      expected = ctx.config.naming;
-      basis = `the configured naming style, ${expected}`;
+    if (setting) {
+      expected = setting;
+      basis = perRepo.get(repo) ? `${expected}, the naming style configured for ${code(repo)}` : `the configured naming style, ${expected}`;
     } else {
-      if (names.size < MIN_NAMES_TO_INFER_STYLE) continue;
-      const tally = NAMING_STYLES.map((style) => ({ style, n: [...styles.values()].filter((s) => s.includes(style)).length }))
+      const own = [...names].filter(([, calls]) => !calls.every(onlyGa4)).map(([name]) => name);
+      if (own.length < MIN_NAMES_TO_INFER_STYLE) continue;
+      const tally = NAMING_STYLES.map((style) => ({ style, n: own.filter((name) => styles.get(name)!.includes(style)).length }))
         .filter((t) => t.n > 0)
         .sort((a, b) => b.n - a.n);
       const top = tally[0];
-      if (!top || top.n * 2 <= names.size) {
+      if (!top || top.n * 2 <= own.length) {
         findings.push(
           finding("naming_convention", {
-            message: `Event names in ${code(repo)} mix naming styles${tally.length ? `: ${list(tally.map((t) => `${t.style} (${num(t.n)})`))}` : ""}; none covers more than half of its ${num(names.size)} names.`,
-            fix: "Choose one style and set `naming` in the audit config; every name that does not follow it is then reported.",
+            message: `Event names in ${code(repo)} mix naming styles${tally.length ? `: ${list(tally.map((t) => `${t.style} (${num(t.n)})`))}` : ""}; none covers more than half of its ${num(own.length)} names.`,
+            fix: "Choose one style and set `naming` in the audit config (or `naming` on this repo); every name that does not follow it is then reported.",
+            identity: repo,
           }),
         );
         continue;
       }
       expected = top.style;
-      basis = `${expected}, the style of ${num(top.n)} of ${num(names.size)} event names in ${code(repo)}`;
+      basis = `${expected}, the style of ${num(top.n)} of ${num(own.length)} event names in ${code(repo)}`;
     }
 
-    for (const [name, calls] of names) {
+    for (const [name, all] of names) {
       if (styles.get(name)!.includes(expected)) continue;
+      const calls = STYLES_GA4_REJECTS.has(expected) ? all.filter((c) => !onlyGa4(c)) : all;
+      if (!calls.length) continue;
       const renamed = toStyle(name, expected);
+      const use = stylesOf(renamed).includes(expected) ? code(renamed) : `a name in ${expected}`;
       findings.push(
         finding("naming_convention", {
           event: name,
           message: `${code(name)} does not follow ${basis}.`,
-          fix: stylesOf(renamed).includes(expected) ? `Rename it to ${code(renamed)}.` : `Rename it to follow ${expected}.`,
+          fix: `Use ${use} for new events; to rename an existing event, add an alias or a rename in the destination so its history is kept.`,
           calls,
         }),
       );
     }
   }
   return findings;
+}
+
+/**
+ * Destinations with GA4's event-name rules (letters, digits and underscores only):
+ * GA4 itself and Firebase Analytics, which is GA4 for apps and rejects the same names.
+ */
+const GA4_NAMING = new Set(["ga4", "firebase"]);
+
+/** A call whose only destinations store names of letters, digits and underscores only (GA4, Firebase Analytics). */
+function onlyGa4(call: TrackingCall): boolean {
+  return call.destinations.length > 0 && call.destinations.every((d) => GA4_NAMING.has(d.toLowerCase()));
 }
 
 /**
@@ -122,7 +162,9 @@ function nearDuplicateRules(ctx: Context): Finding[] {
     return finding("near_duplicate_names", {
       event: keep,
       message: `${list(shown, 6)} ${why}${where}, so one event is likely tracked under ${num(variants.length)} names.`,
-      fix: `Use ${code(keep)} everywhere${reason} and rename ${list(rename.map(code))}, unless they really are different events.`,
+      fix:
+        `Use ${code(keep)} everywhere${reason} and rename ${list(rename.map(code))}, unless they really are different events; ` +
+        "add an alias or a rename in the destination so the history of the old names is kept.",
       calls: rename.flatMap((n) => byName.get(n)!),
     });
   });
@@ -223,12 +265,15 @@ function inconsistentPropertyRules(ctx: Context): Finding[] {
 /**
  * Calls whose event name is unknown, one finding per callee and expression.
  * Without a plan, template names are reported here too: only a plan gives
- * their pattern something to match against.
+ * their pattern something to match against. Reported per call site, so
+ * suppressed call sites are left out.
  */
 function unresolvedRules(ctx: Context): Finding[] {
   const pending = [...ctx.unresolved, ...(ctx.plan ? [] : ctx.templates.map((t) => t.call))];
   const groups = groupBy(pending, (call) => `${call.callee}\u0000${expressionOf(call)}`);
-  return [...groups.values()].map((calls) => {
+  return [...groups].flatMap(([identity, all]) => {
+    const calls = ctx.suppression.keep("unresolved_event_name", {}, all);
+    if (!calls.length) return [];
     const call = calls[0]!;
     const expr = code(expressionOf(call));
     const callee = code(call.callee);
@@ -237,8 +282,12 @@ function unresolvedRules(ctx: Context): Finding[] {
     if (event.kind === "reference") {
       return finding("unresolved_event_name", {
         message: `${expr} passed to ${callee} did not resolve to a string at ${where}, so ${calls.length === 1 ? "it is" : "they are"} not checked.`,
-        fix: `Define ${expr} with a string value in an audited repo; if it comes from a shared package, add that repo to the audit config.`,
+        fix:
+          `Define ${expr} with a string value in an audited repo. If it comes from an installed package, list the package ` +
+          "under `resolvePackages` in the audit config; if it comes from another repo, add that repo to the audit.",
         calls,
+        unsuppressed: all,
+        identity,
       });
     }
     // Catch-all templates (`${name}`) land in `unresolved`; the rest only reach here without a plan.
@@ -247,12 +296,16 @@ function unresolvedRules(ctx: Context): Finding[] {
         message: `${callee} builds its event name from the template ${expr} (pattern ${code(event.pattern)}) at ${where}; without a tracking plan it is only matched against exported data.`,
         fix: "Add a tracking plan so the pattern is checked against planned names, or send one literal name per event.",
         calls,
+        unsuppressed: all,
+        identity,
       });
     }
     return finding("unresolved_event_name", {
       message: `The event name ${expr} passed to ${callee} could not be resolved at ${where}, so ${calls.length === 1 ? "it is" : "they are"} not checked.`,
       fix: "Pass a string literal, or a constant defined with a string value in an audited repo.",
       calls,
+      unsuppressed: all,
+      identity,
     });
   });
 }

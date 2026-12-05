@@ -47,6 +47,11 @@ export function storedName(name: string, transforms: readonly DestinationTransfo
  *
  * Code ↔ plan rules are unaffected: they compare what the code sends, before
  * any destination rewrites it.
+ *
+ * Evidence lists only call sites that can reach the finding's destination
+ * (those sending to it, or with unknown destinations). The exception is a
+ * planned event that no such call sends: its finding lists the calls sending
+ * it elsewhere, since those are the ones to change.
  */
 export function dataRules(ctx: Context): Finding[] {
   if (!ctx.observed) return [];
@@ -86,6 +91,10 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
   const planned = new Map<string, PlannedEvent>();
   for (const event of planEvents) if (!planned.has(stored(event.name))) planned.set(stored(event.name), event);
 
+  /** Calls that can reach this destination: those sending to it, and those whose destinations are unknown. */
+  const reaching = (calls: TrackingCall[]) =>
+    calls.filter((c) => !c.destinations.length || c.destinations.some((d) => sameDestination(d, destination)));
+
   if (ctx.plan) {
     const window = observedWindow(events);
     for (const event of planEvents) {
@@ -95,17 +104,19 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
       if (observedNames.has(name)) continue;
       const calls = callsOf(name);
       const renamed = name !== event.name ? ` (looked for ${code(name)} after its transforms)` : "";
-      // Calls with no known destinations may reach any of them.
-      const elsewhere = calls.some((c) => !c.destinations.length || c.destinations.some((d) => sameDestination(d, destination)))
-        ? []
-        : [...new Set(calls.flatMap((c) => c.destinations))].sort(compareText);
+      const reach = reaching(calls);
+      const others = calls.length - reach.length;
+      const reached = new Set(reach);
+      const elsewhere = [...new Set(calls.filter((c) => !reached.has(c)).flatMap((c) => c.destinations))].sort(compareText);
       const inCode = !ctx.hasCode
         ? ""
         : !calls.length
           ? " No audited call site sends it either."
-          : elsewhere.length
+          : !reach.length
             ? ` It is sent from ${count(calls.length, "call site")}, but only to ${list(elsewhere.map(code))}.`
-            : ` It is sent from ${count(calls.length, "call site")}.`;
+            : others
+              ? ` It is sent from ${count(reach.length, "call site")} that can reach ${dest} (and from ${num(others)} more that only ${others === 1 ? "sends" : "send"} it to ${list(elsewhere.map(code))}).`
+              : ` It is sent from ${count(calls.length, "call site")}.`;
       findings.push(
         finding("planned_not_observed", {
           event: event.name,
@@ -113,11 +124,14 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
           message: `${code(event.name)} is planned for ${dest} but did not arrive in its exported data${window}${renamed}.${inCode}`,
           fix:
             ctx.hasCode && !calls.length
-              ? `Instrument ${code(event.name)} first, or mark it deprecated in the plan.`
-              : elsewhere.length
+              ? ctx.config.planCoverage === "partial"
+                ? `If a repo outside this audit sends ${code(event.name)}, check that it reaches ${dest}; otherwise instrument it, or mark it deprecated in the plan.`
+                : `Instrument ${code(event.name)} first, or mark it deprecated in the plan.`
+              : !reach.length
                 ? `Send ${code(event.name)} to ${dest} from these calls as well, or remove ${dest} from its planned destinations.`
                 : `Check that the event reaches ${dest} (destination filters, consent, ad blockers), or remove ${dest} from its planned destinations.`,
-          calls,
+          // The calls that should have delivered it; when none can, the ones to change.
+          calls: reach.length ? reach : calls,
           plan: event,
         }),
       );
@@ -167,7 +181,8 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
       );
     }
 
-    const scope: Scope = { event, destination, dest, calls, thresholds: ctx.thresholds, ...(plan ? { plan } : {}) };
+    // Property findings are about what arrived here, so they point only at calls that can send it here.
+    const scope: Scope = { event, destination, dest, calls: reaching(calls), thresholds: ctx.thresholds, ...(plan ? { plan } : {}) };
     const seen = new Set<string>();
     for (const property of [...event.properties].sort((a, b) => compareText(a.name, b.name))) {
       seen.add(property.name);
@@ -233,6 +248,8 @@ function typeDrift(
       ? `Send ${prop} as ${ARTICLE[expected]} from every client, or change its type in the plan.`
       : `Send ${prop} as ${ARTICLE[expected]} from every call site.`,
     calls: calls.filter((c) => c.properties.some((p) => p.name === property.name)),
+    // missingRequired can report the same property at the same destination.
+    identity: "type",
     ...(plan ? { plan } : {}),
     observed: event,
   });
@@ -258,6 +275,7 @@ function missingRequired(
     message: `${name} is required on ${code(event.name)} but is missing or null in ${percent(missingRate)} of its events at ${dest} (${num(missing)} of ${num(event.count)}).`,
     fix: `Send ${name} with a value from every call site of ${code(plan.name)}; the plan marks it as required.`,
     calls: lacking.length ? lacking : calls,
+    identity: "missing",
     plan,
     observed: event,
   });

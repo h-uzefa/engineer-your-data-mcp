@@ -3,7 +3,7 @@ import { UserError } from "../../src/engine/workspace.js";
 import { storedName } from "../../src/tracking/rules/data.js";
 import { MAX_NEAR_DUPLICATE_GROUPS } from "../../src/tracking/rules/hygiene.js";
 import { MAX_EVIDENCE_CALLS, RULES, runAudit, type AuditInput } from "../../src/tracking/rules/index.js";
-import { NameIndex, patternMatcher, similarity, stylesOf, toStyle } from "../../src/tracking/rules/names.js";
+import { MAX_LENGTH_FOR_TYPO, NameIndex, patternMatcher, similarity, stylesOf, toStyle } from "../../src/tracking/rules/names.js";
 import type { Finding, FindingRule, NamingStyle, ObservedEvent } from "../../src/tracking/types.js";
 import { call, config, dynamic, input, observed, planned, ref, template, type CallOptions } from "./fixtures/rules/factory.js";
 import { scenario } from "./fixtures/rules/scenario.js";
@@ -261,9 +261,19 @@ describe("planned_not_observed", () => {
     const f = elsewhere([["segment"], ["segment", "amplitude"]]);
     expect(f.message).toContain("It is sent from 2 call sites, but only to `amplitude` and `segment`.");
     expect(f.fix).toBe("Send `Checkout Started` to `mixpanel` from these calls as well, or remove `mixpanel` from its planned destinations.");
-    // A call with no known destinations may reach any of them.
-    expect(elsewhere([["segment"], []]).message).toContain("It is sent from 2 call sites.");
+    // None can reach it, so the calls to change are listed.
+    expect(f.evidence.calls).toHaveLength(2);
+    // A call with no known destinations may reach any of them; only it is listed.
+    const mixed = elsewhere([["segment"], []]);
+    expect(mixed.message).toContain("It is sent from 1 call site that can reach `mixpanel` (and from 1 more that only sends it to `segment`).");
+    expect(mixed.evidence.calls).toHaveLength(1);
     expect(elsewhere([["segment", "mixpanel"]]).message).toContain("It is sent from 1 call site.");
+  });
+
+  it("asks to check other repos instead of instrumenting when plan coverage is partial", () => {
+    const plan = [planned("Checkout Started", {}, { destinations: ["mixpanel"] })];
+    const [f] = findingsOf({ plan, observed: data, calls: [call("Signed Up")], config: config({ planCoverage: "partial" }) }, "planned_not_observed");
+    expect(f!.fix).toBe("If a repo outside this audit sends `Checkout Started`, check that it reaches `mixpanel`; otherwise instrument it, or mark it deprecated in the plan.");
   });
 });
 
@@ -358,6 +368,18 @@ describe("observed_property_type_drift", () => {
     const [f] = findingsOf({ plan, observed: signedUp({ plan: { types: { string: 960, number: 40 } }, active: { types: { boolean: 1000 } } }) }, "observed_property_type_drift");
     expect(f!.message).toBe("`plan` on `Signed Up` arrives at `mixpanel` as string in 960 events (96%) and number in 40 events (4%); the plan says string.");
     expect(f!.severity).toBe("warning");
+  });
+
+  it("points only at calls that can send to the destination", () => {
+    const calls = [
+      call("Signed Up", { line: 1, props: { x: "a" }, destinations: ["mixpanel"] }),
+      call("Signed Up", { line: 2, props: { x: 1 }, destinations: ["segment"] }),
+      call("Signed Up", { line: 3, props: { x: 2 } }),
+    ];
+    const lines = (found: Finding[]) => found.map((f) => f.evidence.calls?.map((c) => c.line) ?? []);
+    expect(lines(findingsOf({ calls, observed: signedUp({ x: { types: { string: 980, number: 20 } } }) }, "observed_property_type_drift"))).toEqual([[1, 3]]);
+    const required = { calls, plan: [planned("Signed Up", { y: "string!" })], observed: signedUp({ x: { types: { string: 1000 } } }) };
+    expect(lines(findingsOf(required, "observed_property_type_drift"))).toEqual([[1, 3]]);
   });
 
   it("matches renamed events back to the plan", () => {
@@ -523,6 +545,17 @@ describe("name matching", () => {
     expect(matcher.test(`${"a ".repeat(2000)}clicked`)).toBe(true);
     expect(performance.now() - start).toBeLessThan(100);
   });
+
+  it(`matches names over ${MAX_LENGTH_FOR_TYPO} characters only up to case and punctuation, so huge names stay fast`, () => {
+    const long = "x".repeat(MAX_LENGTH_FOR_TYPO);
+    expect(similarity(`${long}a`, `${long}b`)).toBeUndefined();
+    expect(similarity(`${long} a`, `${long}_A`)).toBe(0);
+    expect(similarity(`${long.slice(1)}a`, `${long.slice(1)}b`)).toBe(1);
+    const huge = "y".repeat(100_000);
+    const start = performance.now();
+    runAudit(input({ calls: Array.from({ length: 50 }, (_, i) => call(`${huge}${i}`)), plan: [planned("Signed Up")] }));
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
 });
 
 describe("naming_convention", () => {
@@ -546,13 +579,65 @@ describe("naming_convention", () => {
     },
   ]);
 
-  it("explains the basis and proposes the rename", () => {
+  it("explains the basis and proposes a name for new events without a blind rename", () => {
     const [f] = findingsOf({ calls: calls([...snake, "Billing Updated"]) }, "naming_convention");
     expect(f).toMatchObject({
       severity: "info",
       message: "`Billing Updated` does not follow snake_case, the style of 5 of 6 event names in `api`.",
-      fix: "Rename it to `billing_updated`.",
+      fix: "Use `billing_updated` for new events; to rename an existing event, add an alias or a rename in the destination so its history is kept.",
     });
+  });
+
+  const title = ["Signed Up", "Project Created", "Invite Sent", "Report Downloaded", "Checkout Started"];
+  const repos = (web: { group?: string; naming?: NamingStyle | "off" }, api: { naming?: NamingStyle | "off" } = {}) =>
+    config({ repos: [{ name: "web", path: "/repos/web", ...web }, { name: "api", path: "/repos/api", ...api }] });
+  table("naming_convention", [
+    {
+      name: "exempts GA4 recommended events from the team's style",
+      parts: { calls: calls([...title, "purchase", "add_to_cart", "sign_up", "login", "view_item"], "web") },
+      expected: [],
+    },
+    {
+      name: "exempts GA4 recommended events from a configured style too",
+      parts: { calls: calls(["Signed Up", "purchase", "begin_checkout"], "web"), config: config({ naming: "Title Case" }) },
+      expected: [],
+    },
+    {
+      name: "does not hold calls that only send to GA4 to a style GA4 cannot store",
+      parts: { calls: [...calls(title, "web"), call("checkout_step_viewed", { repo: "web", destinations: ["GA4"] })] },
+      expected: [],
+    },
+    {
+      name: "still checks a GA4-only call against a style GA4 can store",
+      parts: { calls: [call("checkout_step_viewed", { repo: "web", destinations: ["ga4"] })], config: config({ naming: "camelCase" }) },
+      expected: ["checkout_step_viewed"],
+    },
+    {
+      name: "checks a name GA4 and another destination share",
+      parts: { calls: [...calls(title, "web"), call("checkout_step_viewed", { repo: "web", destinations: ["ga4", "segment"] })] },
+      expected: ["checkout_step_viewed"],
+    },
+    {
+      name: "prefers a repo's own naming over the configured one",
+      parts: { calls: [...calls(snake, "api"), ...calls(title, "web")], config: { ...repos({ naming: "Title Case" }, { naming: "snake_case" }), naming: "camelCase" } },
+      expected: [],
+    },
+    {
+      name: "skips a repo whose naming is off",
+      parts: { calls: [...calls([...snake, "Billing Updated"], "api"), call("Signed Up", { repo: "web" })], config: { ...repos({}, { naming: "off" }), naming: "snake_case" } },
+      expected: ["Signed Up"],
+    },
+  ]);
+
+  it("lists only the calls held to the style when some of a name's calls only send to GA4", () => {
+    const shared = [call("checkout_step_viewed", { repo: "web", line: 1, destinations: ["ga4"] }), call("checkout_step_viewed", { repo: "web", line: 2, destinations: ["segment"] })];
+    const [f] = findingsOf({ calls: [...calls(title, "web"), ...shared] }, "naming_convention");
+    expect(f!.evidence.calls!.map((c) => c.line)).toEqual([2]);
+  });
+
+  it("names the repo's own style as the basis", () => {
+    const [f] = findingsOf({ calls: calls(["Billing Updated"]), config: repos({}, { naming: "snake_case" }) }, "naming_convention");
+    expect(f!.message).toBe("`Billing Updated` does not follow snake_case, the naming style configured for `api`.");
   });
 });
 

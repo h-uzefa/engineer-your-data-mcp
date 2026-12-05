@@ -73,12 +73,12 @@
 
 **Event name breaks the naming convention** (`naming_convention`, 2)
 
-- `Billing Updated` does not follow snake_case, the style of 5 of 6 event names in `api`. **Fix:** Rename it to `billing_updated`. (`api/src/services/billing.ts:17`)
-- `settings_saved` does not follow Title Case, the style of 8 of 9 event names in `web`. **Fix:** Rename it to `Settings Saved`. (`web/src/features/settings/form.tsx:33`)
+- `Billing Updated` does not follow snake_case, the style of 5 of 6 event names in `api`. **Fix:** Use `billing_updated` for new events; to rename an existing event, add an alias or a rename in the destination so its history is kept. (`api/src/services/billing.ts:17`)
+- `settings_saved` does not follow Title Case, the style of 8 of 9 event names in `web`. **Fix:** Use `Settings Saved` for new events; to rename an existing event, add an alias or a rename in the destination so its history is kept. (`web/src/features/settings/form.tsx:33`)
 
 **Event names that look like the same event** (`near_duplicate_names`, 1)
 
-- `Sign Up Completed` (1 call site) and `Signup Completed` (1 call site) differ only in case, spacing or punctuation, so one event is likely tracked under 2 names. **Fix:** Use `Sign Up Completed` everywhere and rename `Signup Completed`, unless they really are different events. (`web/src/pages/signup.tsx:60`)
+- `Sign Up Completed` (1 call site) and `Signup Completed` (1 call site) differ only in case, spacing or punctuation, so one event is likely tracked under 2 names. **Fix:** Use `Sign Up Completed` everywhere and rename `Signup Completed`, unless they really are different events; add an alias or a rename in the destination so the history of the old names is kept. (`web/src/pages/signup.tsx:60`)
 
 **Call sites send different properties** (`inconsistent_properties`, 1)
 
@@ -86,7 +86,7 @@
 
 **Event name could not be resolved** (`unresolved_event_name`, 2)
 
-- `EVENTS.TOUR_DONE` passed to `analytics.track` did not resolve to a string at 1 call site, so it is not checked. **Fix:** Define `EVENTS.TOUR_DONE` with a string value in an audited repo; if it comes from a shared package, add that repo to the audit config. (`web/src/features/tour/tour.ts:5`)
+- `EVENTS.TOUR_DONE` passed to `analytics.track` did not resolve to a string at 1 call site, so it is not checked. **Fix:** Define `EVENTS.TOUR_DONE` with a string value in an audited repo. If it comes from an installed package, list the package under `resolvePackages` in the audit config; if it comes from another repo, add that repo to the audit. (`web/src/features/tour/tour.ts:5`)
 - The event name `eventName` passed to `trackEvent` could not be resolved at 2 call sites, so they are not checked. **Fix:** Pass a string literal, or a constant defined with a string value in an audited repo. (`web/src/lib/track.ts:14`, `web/src/lib/track.ts:21`)
 
 </details>

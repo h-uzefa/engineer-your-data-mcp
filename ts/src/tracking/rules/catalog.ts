@@ -70,7 +70,7 @@ export const RULES: Record<FindingRule, RuleInfo> = {
     severity: "info",
     title: "Event name breaks the naming convention",
     description:
-      "An event name does not follow the configured naming style, or the style most names in its repo use. Namespace prefixes such as `area:` are ignored.",
+      "An event name does not follow the naming style configured for its repo (`repos[].naming`, else `naming`), or the style most names in its repo use. Namespace prefixes such as `area:` are ignored, and so are GA4's recommended event names (`purchase`, `sign_up`...) and, against styles GA4 cannot store (Title Case, Sentence case, lower case, kebab-case), calls that only send to GA4 or Firebase Analytics.",
   },
   near_duplicate_names: {
     severity: "info",

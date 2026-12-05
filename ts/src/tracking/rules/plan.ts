@@ -1,6 +1,7 @@
 import type { Finding, FindingRule, PlannedEvent, PlannedProperty, PropertyRef, TrackingCall } from "../types.js";
 import { compareText, count, finding, groupBy, list, unresolvedNote, type Context } from "./context.js";
 import { NameIndex, code, isReserved } from "./names.js";
+import type { Suppression } from "./suppress.js";
 
 /**
  * Code ↔ plan: unplanned_event, planned_not_in_code, property_unplanned,
@@ -10,6 +11,11 @@ import { NameIndex, code, isReserved } from "./names.js";
  * matches a planned name; their properties are checked against every active
  * event they match (a property is unplanned only if none defines it, and
  * required only if all require it).
+ *
+ * unplanned_event, deprecated_event_sent and the property rules are reported
+ * per call site: suppressed call sites are left out of their findings. With
+ * `planCoverage: partial`, planned_not_in_code is skipped (other repos may send
+ * those events) and a warning says so.
  */
 export function planRules(ctx: Context): Finding[] {
   const plan = ctx.plan;
@@ -18,18 +24,21 @@ export function planRules(ctx: Context): Finding[] {
   const planIndex = new NameIndex(planNames, ctx.thresholds.typoMinLength);
   const covered = new Set<string>();
   const findings: Finding[] = [];
-  const properties = new PropertyChecks();
+  const properties = new PropertyChecks(ctx.suppression);
+  const push = (f: Finding | undefined): void => {
+    if (f) findings.push(f);
+  };
 
   for (const [name, calls] of ctx.byName) {
     const planned = plan.get(name);
     if (!planned) {
       // Vendor events sent by hand (a manual `$pageview` in a single-page app) belong to the SDK, not the plan.
       if (isReserved(name)) continue;
-      findings.push(unplanned(name, code(name), calls, planIndex.closest(name)));
+      push(unplanned(ctx, name, code(name), calls, planIndex.closest(name)));
       continue;
     }
     covered.add(name);
-    if (planned.status === "deprecated") findings.push(deprecated(name, calls, planned));
+    if (planned.status === "deprecated") push(deprecated(ctx, name, calls, planned));
     else for (const call of calls) properties.check(name, call, [planned]);
   }
 
@@ -39,22 +48,26 @@ export function planRules(ctx: Context): Finding[] {
     const matches = planNames.filter((n) => matcher.test(n)).map((n) => plan.get(n)!);
     const expression = calls.map(templateExpression).sort(compareText)[0]!;
     if (!matches.length) {
-      findings.push(unplanned(pattern, `${code(expression)} (pattern ${code(pattern)})`, calls, undefined));
+      push(unplanned(ctx, pattern, `${code(expression)} (pattern ${code(pattern)})`, calls, undefined));
       continue;
     }
     for (const m of matches) covered.add(m.name);
     const active = matches.filter((m) => m.status === "active");
-    if (!active.length) findings.push(deprecated(pattern, calls, matches[0]!));
+    if (!active.length) push(deprecated(ctx, pattern, calls, matches[0]!));
     else for (const call of calls) properties.check(active.length === 1 ? active[0]!.name : pattern, call, active);
   }
 
   findings.push(...properties.findings());
 
   if (ctx.hasCode) {
+    const unsent = planNames.filter((name) => plan.get(name)!.status === "active" && !covered.has(name));
+    if (ctx.config.planCoverage === "partial") {
+      if (ctx.config.rules?.planned_not_in_code !== "off") ctx.warnings.push(partialCoverageNote(unsent.length));
+      return findings;
+    }
     const codeIndex = new NameIndex(ctx.byName.keys(), ctx.thresholds.typoMinLength);
-    for (const name of planNames) {
+    for (const name of unsent) {
       const planned = plan.get(name)!;
-      if (planned.status !== "active" || covered.has(name)) continue;
       const lookalike = codeIndex.closest(name);
       findings.push(
         finding("planned_not_in_code", {
@@ -71,7 +84,16 @@ export function planRules(ctx: Context): Finding[] {
   return findings;
 }
 
-function unplanned(event: string, shown: string, calls: TrackingCall[], lookalike: string | undefined): Finding {
+function partialCoverageNote(unsent: number): string {
+  const skipped = unsent
+    ? `${count(unsent, "active planned event")} that no audited repo sends ${unsent === 1 ? "is" : "are"} not reported, since repos outside this audit may send ${unsent === 1 ? "it" : "them"}`
+    : "every active planned event has a call site in the audited repos";
+  return `planCoverage is partial, so planned_not_in_code is skipped: ${skipped}.`;
+}
+
+function unplanned(ctx: Context, event: string, shown: string, all: TrackingCall[], lookalike: string | undefined): Finding | undefined {
+  const calls = ctx.suppression.keep("unplanned_event", { event }, all);
+  if (!calls.length) return undefined;
   return finding("unplanned_event", {
     event,
     message: `${shown} is sent from ${count(calls.length, "call site")} but is not in the tracking plan.`,
@@ -79,15 +101,19 @@ function unplanned(event: string, shown: string, calls: TrackingCall[], lookalik
       ? `If it is the same event as the planned ${code(lookalike)}, rename it to that; otherwise add ${code(event)} to the plan.`
       : `Add ${code(event)} to the tracking plan, or remove the calls if the event is not needed.`,
     calls,
+    unsuppressed: all,
   });
 }
 
-function deprecated(event: string, calls: TrackingCall[], planned: PlannedEvent): Finding {
+function deprecated(ctx: Context, event: string, all: TrackingCall[], planned: PlannedEvent): Finding | undefined {
+  const calls = ctx.suppression.keep("deprecated_event_sent", { event }, all);
+  if (!calls.length) return undefined;
   return finding("deprecated_event_sent", {
     event,
     message: `${code(planned.name)} is deprecated in the tracking plan but still sent from ${count(calls.length, "call site")}.`,
     fix: `Remove these calls, or mark ${code(planned.name)} active in the plan if it is still needed.`,
     calls,
+    unsuppressed: all,
     plan: planned,
   });
 }
@@ -111,14 +137,16 @@ interface Group {
   /** "type" or "value" for property_type_mismatch, so both can be reported for one property. */
   variant: string;
   calls: TrackingCall[];
-  /** Offending kinds or values, with how many call sites send each. */
-  details: Map<string, number>;
+  /** The offending kind or value each call sends, by call id. */
+  details: Map<string, string>;
   targets: PlannedEvent[];
 }
 
 /** Collects property findings per event and property, so each is reported once with all its call sites. */
 class PropertyChecks {
   private readonly groups = new Map<string, Group>();
+
+  constructor(private readonly suppression: Suppression) {}
 
   check(event: string, call: TrackingCall, targets: PlannedEvent[]): void {
     const sent = new Map<string, PropertyRef>();
@@ -172,59 +200,70 @@ class PropertyChecks {
       this.groups.set(key, group);
     }
     group.calls.push(call);
-    if (detail !== undefined) group.details.set(detail, (group.details.get(detail) ?? 0) + 1);
+    if (detail !== undefined) group.details.set(call.id, detail);
   }
 
   findings(): Finding[] {
-    return [...this.groups.values()].map((g) => {
-      const defs = g.targets.flatMap((t) => t.properties.filter((p) => p.name === g.property));
-      const plan = g.targets.length === 1 ? g.targets[0] : undefined;
-      const base = { event: g.event, property: g.property, calls: g.calls, ...(plan ? { plan } : {}) };
-      const where = count(g.calls.length, "call site");
-      const prop = code(g.property);
-      const ev = code(g.event);
+    return [...this.groups.values()].flatMap((g) => {
+      const calls = this.suppression.keep(g.rule, { event: g.event, property: g.property }, g.calls);
+      return calls.length ? [this.finding(g, calls)] : [];
+    });
+  }
 
-      if (g.rule === "property_unplanned") {
-        const planned = [...new Set(g.targets.flatMap((t) => t.properties.map((p) => p.name)))];
-        const lookalike = new NameIndex(planned).closest(g.property);
-        return finding(g.rule, {
-          ...base,
-          message: `${ev} is sent with ${prop} from ${where}, but the plan does not define it for this event.`,
-          fix: lookalike
-            ? `Rename it to the planned ${code(lookalike)} if it is the same property; otherwise add ${prop} to the plan.`
-            : `Add ${prop} to the plan for ${ev}, or stop sending it.`,
-        });
-      }
+  private finding(g: Group, calls: TrackingCall[]): Finding {
+    const defs = g.targets.flatMap((t) => t.properties.filter((p) => p.name === g.property));
+    const plan = g.targets.length === 1 ? g.targets[0] : undefined;
+    const base = { event: g.event, property: g.property, calls, unsuppressed: g.calls, ...(plan ? { plan } : {}), ...(g.variant ? { identity: g.variant } : {}) };
+    const where = count(calls.length, "call site");
+    const prop = code(g.property);
+    const ev = code(g.event);
 
-      if (g.rule === "property_missing") {
-        const type = defs.find((d) => d.type)?.type;
-        return finding(g.rule, {
-          ...base,
-          message: `${ev} requires ${prop}, but ${where} ${g.calls.length === 1 ? "does" : "do"} not send it.`,
-          fix: `Add ${prop}${type ? ` (${type})` : ""} to these calls.`,
-        });
-      }
-
-      const details = [...g.details].sort(([a, x], [b, y]) => y - x || compareText(a, b));
-      const shown = details.map(([detail, n]) => `${g.variant === "value" ? code(detail) : detail} (${count(n, "call site")})`);
-      if (g.variant === "value") {
-        const allowed = [...new Set(defs.flatMap((d) => d.enum ?? []))].map((v) => code(JSON.stringify(v)));
-        return finding(g.rule, {
-          ...base,
-          message: `${prop} on ${ev} is sent with ${details.length === 1 ? "a value" : "values"} the plan does not allow: ${list(shown)}. Allowed: ${list(allowed, 10)}.`,
-          fix: `Use one of the allowed values, or add the new value to the plan for ${prop}.`,
-        });
-      }
-      const types = [...new Set(defs.flatMap((d) => (d.type ? [d.type] : [])))];
-      const expected = types.length ? types.map((t) => ARTICLE[t]).join(" or ") : "a value";
-      const onlyNull = details.length === 1 && details[0]![0] === "null";
+    if (g.rule === "property_unplanned") {
+      const planned = [...new Set(g.targets.flatMap((t) => t.properties.map((p) => p.name)))];
+      const lookalike = new NameIndex(planned).closest(g.property);
       return finding(g.rule, {
         ...base,
-        message: onlyNull
-          ? `${prop} on ${ev} is required, but ${where} ${g.calls.length === 1 ? "sends" : "send"} null.`
-          : `${prop} on ${ev} is sent as ${list(shown)}, but the plan expects ${expected}.`,
-        fix: `Send ${prop} as ${expected}.`,
+        message: `${ev} is sent with ${prop} from ${where}, but the plan does not define it for this event.`,
+        fix: lookalike
+          ? `Rename it to the planned ${code(lookalike)} if it is the same property; otherwise add ${prop} to the plan.`
+          : `Add ${prop} to the plan for ${ev}, or stop sending it.`,
       });
+    }
+
+    if (g.rule === "property_missing") {
+      const type = defs.find((d) => d.type)?.type;
+      return finding(g.rule, {
+        ...base,
+        message: `${ev} requires ${prop}, but ${where} ${calls.length === 1 ? "does" : "do"} not send it.`,
+        fix: `Add ${prop}${type ? ` (${type})` : ""} to these calls.`,
+      });
+    }
+
+    // How many of the reported call sites send each offending kind or value.
+    const tally = new Map<string, number>();
+    for (const call of calls) {
+      const detail = g.details.get(call.id);
+      if (detail !== undefined) tally.set(detail, (tally.get(detail) ?? 0) + 1);
+    }
+    const details = [...tally].sort(([a, x], [b, y]) => y - x || compareText(a, b));
+    const shown = details.map(([detail, n]) => `${g.variant === "value" ? code(detail) : detail} (${count(n, "call site")})`);
+    if (g.variant === "value") {
+      const allowed = [...new Set(defs.flatMap((d) => d.enum ?? []))].map((v) => code(JSON.stringify(v)));
+      return finding(g.rule, {
+        ...base,
+        message: `${prop} on ${ev} is sent with ${details.length === 1 ? "a value" : "values"} the plan does not allow: ${list(shown)}. Allowed: ${list(allowed, 10)}.`,
+        fix: `Use one of the allowed values, or add the new value to the plan for ${prop}.`,
+      });
+    }
+    const types = [...new Set(defs.flatMap((d) => (d.type ? [d.type] : [])))];
+    const expected = types.length ? types.map((t) => ARTICLE[t]).join(" or ") : "a value";
+    const onlyNull = details.length === 1 && details[0]![0] === "null";
+    return finding(g.rule, {
+      ...base,
+      message: onlyNull
+        ? `${prop} on ${ev} is required, but ${where} ${calls.length === 1 ? "sends" : "send"} null.`
+        : `${prop} on ${ev} is sent as ${list(shown)}, but the plan expects ${expected}.`,
+      fix: `Send ${prop} as ${expected}.`,
     });
   }
 }
