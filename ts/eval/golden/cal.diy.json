@@ -1,0 +1,117 @@
+{
+  "repo": "cal.diy",
+  "url": "https://github.com/calcom/cal.diy",
+  "sha": "ae027bb70e694e2d2c44569f398d6cbcee0389b1",
+  "coverage": "all",
+  "corpus": "heldout",
+  "wrappers": [
+    { "callee": "pushGTMEvent", "event": { "arg": 0 }, "properties": { "arg": 1 } }
+  ],
+  "files": [
+    {
+      "file": "packages/ui/components/navigation/tabs/VerticalTabItem.tsx",
+      "calls": [
+        { "line": 57, "callee": "posthog.capture", "kind": "literal", "name": "settings_sidebar_button_clicked", "properties": [], "note": "properties are props.trackingMetadata" }
+      ]
+    },
+    {
+      "file": "packages/app-store/_components/AppCard.tsx",
+      "calls": [
+        { "line": 100, "callee": "posthog.capture", "kind": "literal", "name": "event_type_app_switch_toggled", "properties": ["app_slug", "enabled"] }
+      ]
+    },
+    {
+      "file": "apps/web/components/getting-started/components/AppConnectionItem.tsx",
+      "calls": [
+        { "line": 113, "callee": "posthog.capture", "kind": "literal", "name": "onboarding_app_connect_clicked", "properties": ["app_title", "app_type", "app_slug", "has_dependency"] }
+      ]
+    },
+    {
+      "file": "apps/web/components/getting-started/steps-views/UserProfile.tsx",
+      "note": "a commented-out telemetry call is not a call site",
+      "calls": [
+        { "line": 69, "callee": "posthog.capture", "kind": "literal", "name": "onboarding_completed", "properties": [] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/signup-view.tsx",
+      "calls": [
+        { "line": 243, "callee": "posthog.capture", "kind": "literal", "name": "signup_form_submitted", "properties": ["has_token", "is_org_invite", "org_slug", "is_premium_username", "username_taken"] },
+        { "line": 291, "callee": "pushGTMEvent", "kind": "literal", "name": "create_account", "properties": ["email", "user", "lang"], "note": "GTM dataLayer through a local helper" },
+        { "line": 326, "callee": "posthog.capture", "kind": "literal", "name": "signup_form_submit_error", "properties": ["has_token", "is_org_invite", "org_slug", "is_premium_username", "error_message"] },
+        { "line": 623, "callee": "posthog.capture", "kind": "literal", "name": "signup_google_button_clicked", "properties": ["has_token", "is_org_invite", "org_slug", "has_prepopulated_username"] },
+        { "line": 674, "callee": "posthog.capture", "kind": "literal", "name": "signup_microsoft_button_clicked", "properties": ["has_token", "is_org_invite", "org_slug", "has_prepopulated_username"] },
+        { "line": 722, "callee": "posthog.capture", "kind": "literal", "name": "signup_email_button_clicked", "properties": ["has_token", "is_org_invite", "org_slug"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/settings/my-account/components/CompanyEmailOrganizationBanner.tsx",
+      "calls": [
+        { "line": 26, "callee": "posthog.capture", "kind": "literal", "name": "company_email_banner_upgrade_clicked", "properties": [] },
+        { "line": 32, "callee": "posthog.capture", "kind": "literal", "name": "company_email_banner_dismissed", "properties": [] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/auth/verify-email-view.tsx",
+      "calls": [
+        { "line": 50, "callee": "posthog.capture", "kind": "literal", "name": "verify_email_already_verified", "properties": ["onboarding_v3_enabled"] },
+        { "line": 91, "callee": "posthog.capture", "kind": "literal", "name": "verify_email_resend_clicked", "properties": [] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/shell/useBottomNavItems.ts",
+      "calls": [
+        { "line": 39, "callee": "posthog.capture", "kind": "literal", "name": "refer_and_earn_clicked", "properties": [] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/shell/navigation/NavigationItem.tsx",
+      "note": "helper with the name fixed inside it, so the call site is in the helper",
+      "calls": [
+        { "line": 36, "callee": "posthog.capture", "kind": "literal", "name": "navigation_item_clicked", "properties": ["item_name", "parent_name"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/getting-started/[[...step]]/onboarding-view.tsx",
+      "calls": [
+        { "line": 137, "callee": "posthog.capture", "kind": "literal", "name": "onboarding_step_completed", "properties": ["step", "step_index", "from", "was_skipped"] },
+        { "line": 218, "callee": "posthog.capture", "kind": "literal", "name": "onboarding_sign_out_clicked", "properties": ["step", "step_index"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/users/components/UserTable/UserListTable.tsx",
+      "calls": [
+        { "line": 775, "callee": "posthog.capture", "kind": "literal", "name": "add_organization_member_clicked", "properties": [] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/apps/components/AppCard.tsx",
+      "calls": [
+        { "line": 62, "callee": "posthog.capture", "kind": "literal", "name": "app_install_button_clicked", "properties": ["slug", "app_type", "is_redirect", "is_conferencing"] },
+        { "line": 140, "callee": "posthog.capture", "kind": "literal", "name": "app_card_details_clicked", "properties": ["slug"] },
+        { "line": 167, "callee": "posthog.capture", "kind": "literal", "name": "app_install_button_clicked", "properties": ["slug", "app_type", "is_redirect", "is_conferencing"] },
+        { "line": 204, "callee": "posthog.capture", "kind": "literal", "name": "app_install_button_clicked", "properties": ["slug", "app_type", "is_redirect", "is_conferencing"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/onboarding/getting-started/onboarding-view.tsx",
+      "calls": [
+        { "line": 73, "callee": "posthog.capture", "kind": "literal", "name": "onboarding_plan_continue_clicked", "properties": ["plan_type"] },
+        { "line": 169, "callee": "posthog.capture", "kind": "literal", "name": "onboarding_plan_selected", "properties": ["plan_type"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/data-table/components/segment/SaveFilterSegmentButton.tsx",
+      "calls": [
+        { "line": 160, "callee": "posthog.capture", "kind": "literal", "name": "insights_routing_save_filter_clicked", "properties": [] }
+      ]
+    },
+    { "file": "packages/lib/gtm.ts", "note": "pushGTMEvent body: forwards its event parameter to dataLayer.push", "calls": [] },
+    { "file": "packages/lib/telemetry.ts", "note": "event-type constants and a page-view collector config; no calls", "calls": [] },
+    { "file": "apps/web/modules/formbricks/lib/trackFormbricksAction.ts", "note": "survey-trigger action (formbricks.track), not product analytics; forwards a parameter", "calls": [] },
+    { "file": "apps/web/components/booking/CancelBooking.tsx", "note": "embed event bus (sdkActionManager.fire)", "calls": [] },
+    { "file": "packages/features/tasker/tasks/analytics/sendAnalyticsEvent.ts", "note": "affiliate conversion sent through an installed app's API (sendEvent)", "calls": [] },
+    { "file": "apps/web/components/getting-started/steps-views/UserSettings.tsx", "note": "telemetry call commented out", "calls": [] },
+    { "file": "packages/lib/sentryWrapper.ts", "note": "error reporting (captureException) and tracing spans", "calls": [] }
+  ]
+}
