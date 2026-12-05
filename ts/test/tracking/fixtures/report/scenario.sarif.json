@@ -191,10 +191,10 @@
                 "text": "Call sites send different properties"
               },
               "fullDescription": {
-                "text": "Call sites of one event send different property sets. Planned events are checked against the plan instead, calls with spread or variable properties are ignored, and call sites are compared within a repo group (`repos[].group`)."
+                "text": "Call sites of one event send different property sets. Off unless `rules` in the config sets a severity for it (`inconsistent_properties: info`): on open-source code about half of its findings were intended, such as error details sent only on failure. Planned events are checked against the plan instead, calls with spread or variable properties are ignored, keys a wrapper adds count as sent by its calls, and call sites are compared within a repo group (`repos[].group`)."
               },
               "help": {
-                "text": "Call sites of one event send different property sets. Planned events are checked against the plan instead, calls with spread or variable properties are ignored, and call sites are compared within a repo group (`repos[].group`)."
+                "text": "Call sites of one event send different property sets. Off unless `rules` in the config sets a severity for it (`inconsistent_properties: info`): on open-source code about half of its findings were intended, such as error details sent only on failure. Planned events are checked against the plan instead, calls with spread or variable properties are ignored, keys a wrapper adds count as sent by its calls, and call sites are compared within a repo group (`repos[].group`)."
               },
               "defaultConfiguration": {
                 "level": "note"
@@ -260,7 +260,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "94abdf0f25a502b1"
+            "trackingAuditFingerprint/v1": "36f57ea7376e7de0"
           },
           "properties": {
             "event": "Signed Up",
@@ -293,7 +293,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "7a7c93bdf66cd8ca"
+            "trackingAuditFingerprint/v1": "6440c18dc725f5a1"
           },
           "properties": {
             "event": "Invite Sent",
@@ -326,7 +326,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "18f435822d1dd368"
+            "trackingAuditFingerprint/v1": "e9731aa5a48a7a95"
           },
           "properties": {
             "event": "Signed Up",
@@ -359,7 +359,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "9dae7a42b86d72d4"
+            "trackingAuditFingerprint/v1": "9ece084f4c525f6f"
           },
           "properties": {
             "event": "Billing Updated"
@@ -411,7 +411,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "22c511ac1dcc1618"
+            "trackingAuditFingerprint/v1": "b8ed613d6c01d7ab"
           },
           "properties": {
             "event": "Search Performed"
@@ -439,7 +439,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "59767eb982dcdcce"
+            "trackingAuditFingerprint/v1": "3ac139995fd9ca62"
           },
           "properties": {
             "event": "Sign Up Completed"
@@ -467,7 +467,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "47ee99f031a451db"
+            "trackingAuditFingerprint/v1": "f75b75550551a80b"
           },
           "properties": {
             "event": "Signup Completed"
@@ -495,7 +495,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "11e6350b91db8014"
+            "trackingAuditFingerprint/v1": "10546da65fa5864d"
           },
           "properties": {
             "event": "api_key_created"
@@ -523,7 +523,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "3a096a30fbd96e22"
+            "trackingAuditFingerprint/v1": "a8de3faf3af4894b"
           },
           "properties": {
             "event": "export_finished"
@@ -551,7 +551,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "aa074e0ef41ce042"
+            "trackingAuditFingerprint/v1": "eaebc5f8957c78be"
           },
           "properties": {
             "event": "settings_saved"
@@ -579,7 +579,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "bbb83400debe8a63"
+            "trackingAuditFingerprint/v1": "f2cb4b087e5bf4af"
           },
           "properties": {
             "event": "webhook_failed"
@@ -607,7 +607,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "0fd5cd6b48fd60e3"
+            "trackingAuditFingerprint/v1": "b194d3a1c568bc49"
           },
           "properties": {
             "event": "workspace_deleted"
@@ -635,7 +635,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "cc05f7bad582554a"
+            "trackingAuditFingerprint/v1": "02918a5a6e9dde35"
           },
           "properties": {
             "event": "Legacy Export Clicked",
@@ -653,7 +653,7 @@
             "text": "`Report Downloaded` is in the tracking plan but no audited call site sends it. 3 call sites with unresolved event names may send it. Fix: Instrument `Report Downloaded`, or mark it deprecated in the plan if it is no longer needed."
           },
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "e3b800e2c115bb3f"
+            "trackingAuditFingerprint/v1": "74e6ecb4b629ec40"
           },
           "properties": {
             "event": "Report Downloaded",
@@ -685,7 +685,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "c02b328224f9965a"
+            "trackingAuditFingerprint/v1": "a78a0346b5f1a594"
           },
           "properties": {
             "event": "Project Created",
@@ -718,7 +718,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "dad7118edfaceef9"
+            "trackingAuditFingerprint/v1": "3e9df7720def4f91"
           },
           "properties": {
             "event": "Checkout Started",
@@ -737,7 +737,7 @@
             "text": "`Report Downloaded` is planned for `mixpanel` but did not arrive in its exported data (2026-11-01 to 2026-11-30). No audited call site sends it either. Fix: Instrument `Report Downloaded` first, or mark it deprecated in the plan."
           },
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "0f11a966cd2161a1"
+            "trackingAuditFingerprint/v1": "79bbce306f3bbd10"
           },
           "properties": {
             "event": "Report Downloaded",
@@ -756,7 +756,7 @@
             "text": "`Old Onboarding Step` arrived at `mixpanel` (30 events, last seen 2026-11-30) but no audited call site sends it. 3 call sites with unresolved event names may send it. Fix: Add the repo that sends it to the audit, or stop sending it if it is obsolete."
           },
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "40d97e1d9f119475"
+            "trackingAuditFingerprint/v1": "8d8b3da0572b2157"
           },
           "properties": {
             "event": "Old Onboarding Step",
@@ -791,7 +791,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "9a105f3db6bdaf75"
+            "trackingAuditFingerprint/v1": "6a554721328381ff"
           },
           "properties": {
             "event": "Project Created",
@@ -843,7 +843,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "fa790ccf2ff4b391"
+            "trackingAuditFingerprint/v1": "980b8d7250f060a1"
           },
           "properties": {
             "event": "Signed Up",
@@ -883,7 +883,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "5b3d2b568964bd64"
+            "trackingAuditFingerprint/v1": "a865402c6a2128c3"
           },
           "properties": {
             "event": "Billing Updated"
@@ -911,7 +911,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "cffe18b2a7b7ca14"
+            "trackingAuditFingerprint/v1": "18664b0b067b9937"
           },
           "properties": {
             "event": "settings_saved"
@@ -939,7 +939,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "ab66adefcc3f44cd"
+            "trackingAuditFingerprint/v1": "aaf60d4a5dfe227c"
           },
           "properties": {
             "event": "Sign Up Completed"
@@ -967,7 +967,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "861c13832b81bcd2"
+            "trackingAuditFingerprint/v1": "8d42bde8379edf2e"
           },
           "properties": {
             "event": "Search Performed",
@@ -996,7 +996,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "a568e8e8dc54564a"
+            "trackingAuditFingerprint/v1": "c1ea76da8dc04323"
           }
         },
         {
@@ -1033,7 +1033,7 @@
             }
           ],
           "partialFingerprints": {
-            "trackingAuditFingerprint/v1": "2a52848e48078d2f"
+            "trackingAuditFingerprint/v1": "3b3a63edfaa48fef"
           }
         }
       ]

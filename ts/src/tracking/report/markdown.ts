@@ -12,6 +12,8 @@ const LOCATIONS_SHOWN = 3;
 /** Repos in the coverage table and suggested wrapper entries, at most. */
 const COVERAGE_ROWS = 20;
 const CANDIDATES_SHOWN = 10;
+/** Ignore entries listed at least, however short the findings lists get. */
+const IGNORES_SHOWN = 5;
 /** Longest finding or warning text shown; names from code can be arbitrarily long. */
 const MAX_ITEM_CHARS = 2_000;
 const NUMBER = new Intl.NumberFormat("en-US");
@@ -20,13 +22,16 @@ const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 
 const HEADINGS: Record<Finding["severity"], string> = { error: "Errors", warning: "Warnings", info: "Info" };
 
 /**
- * Human-readable report for PR comments and terminals: a summary with what was
- * left out (baseline, rule settings, ignore entries, comments), a coverage
- * section when a repo was not fully audited (with ready-to-paste wrapper
- * entries for calls that look like tracking), then findings grouped by
- * severity and rule with file:line references. Long lists are cut per rule
- * (with counts) so the comment stays under GitHub's limit; the JSON and SARIF
- * outputs always carry every finding.
+ * Human-readable report for PR comments and terminals: a summary with what is
+ * new since the baseline (when one was applied) and what was left out
+ * (baseline, rule settings, ignore entries, comments), a coverage section when
+ * a repo was not fully audited (with ready-to-paste wrapper entries for calls
+ * that look like tracking), then findings grouped by severity and rule with
+ * file:line references, each `ignore` entry with its reason and match count
+ * (stale ones flagged), and the input warnings. An empty report says so only
+ * when everything was read; otherwise it points at what was not. Long lists
+ * are cut (with counts) so the comment stays under GitHub's limit; the JSON
+ * and SARIF outputs always carry every finding.
  */
 export function toMarkdown(report: AuditReport): string {
   const valid = parseReport(report);
@@ -44,7 +49,7 @@ function render(report: AuditReport, limit: number): string {
   lines.push(...coverageLines(report, limit));
 
   if (!findings.length) {
-    lines.push(noFindings(report), "", ...warningLines(report, limit), footer(report));
+    lines.push(noFindings(report), "", ...ignoredLines(report, limit), ...warningLines(report, limit), footer(report));
     return lines.join("\n");
   }
 
@@ -66,7 +71,7 @@ function render(report: AuditReport, limit: number): string {
     }
     if (collapsed) lines.push("</details>", "");
   }
-  lines.push(...warningLines(report, limit), footer(report));
+  lines.push(...ignoredLines(report, limit), ...warningLines(report, limit), footer(report));
   return lines.join("\n");
 }
 
@@ -88,8 +93,9 @@ function header(report: AuditReport): string[] {
     ...(summary.observedEvents ? [plural(summary.observedEvents, "observed event")] : []),
   ];
   const counts = `${plural(summary.findings.error, "error")}, ${plural(summary.findings.warning, "warning")}, ${num(summary.findings.info)} info`;
-  const fresh = report.suppressed?.byBaseline ? ` (${num(report.findings.length)} new since baseline)` : "";
-  lines.push(`**${counts}**${fresh} · ${scope.join(" · ")}`, "");
+  // Stated whenever a baseline was applied, so "nothing new" never reads like "no baseline".
+  const known = report.baseline ? ` · ${num(report.baseline.newFindings)} new since baseline (${num(report.baseline.knownFindings)} already known)` : "";
+  lines.push(`**${counts}**${known} · ${scope.join(" · ")}`, "");
   const left = leftOut(report);
   if (left) lines.push(left, "");
   return lines;
@@ -104,9 +110,13 @@ function nothingInCode(report: AuditReport): boolean {
   return report.summary.callSites === 0 && (Boolean(report.coverage?.length) || report.warnings.some((w) => w.endsWith(NOT_A_CLEAN_PASS)));
 }
 
+/** What an empty report means; never a plain "No findings." when part of the input was not audited or read. */
 function noFindings(report: AuditReport): string {
   if (nothingInCode(report)) return "No findings, but nothing in code was checked: see the warning above.";
-  return report.suppressed?.byBaseline ? "No new findings since the baseline." : "No findings.";
+  const none = report.baseline ? "No new findings since the baseline" : "No findings";
+  if ((report.coverage ?? []).some(needsAttention)) return `${none} in the code that was read, but not all of it was audited: see the coverage above.`;
+  if (report.warnings.length) return `${none}, but check the input warnings below: they can hide findings.`;
+  return `${none}.`;
 }
 
 /** "Not shown: 7 findings (4 already in the baseline, 2 of rules turned off in the config, 1 matching `ignore` entries)." */
@@ -204,6 +214,30 @@ function candidateLines(coverage: readonly RepoCoverage[], max: number): string[
   return lines;
 }
 
+/**
+ * Each `ignore` entry with its reason and how many findings it matched (left
+ * out, or took call sites out of), so ignores stay reviewable; collapsed,
+ * after the findings. Stale entries, which matched nothing, come first.
+ */
+function ignoredLines(report: AuditReport, limit: number): string[] {
+  const ignored = (report.suppressed?.ignored ?? []).map((ignore, index) => ({ ...ignore, index }));
+  if (!ignored.length) return [];
+  const stale = ignored.filter((i) => i.matched === 0);
+  const ordered = [...stale, ...ignored.filter((i) => i.matched > 0)];
+  const shown = ordered.slice(0, Math.max(limit, IGNORES_SHOWN));
+  const summary = `${plural(ignored.length, "entry", "entries")}${stale.length ? `, ${num(stale.length)} stale` : ""}`;
+  const lines = [`<details><summary><b>Ignored by config (${summary})</b></summary>`, ""];
+  for (const { entry, matched, index } of shown) {
+    const fields = (["rule", "event", "property", "path"] as const).flatMap((k) => (entry[k] !== undefined ? [`${k} ${code(clip(oneLine(entry[k]), 200))}`] : []));
+    const what = matched ? `matched ${plural(matched, "finding")}` : "**stale**: matched nothing in this audit; remove it if it is no longer needed";
+    const why = entry.reason?.trim() ? `Reason: ${clip(oneLine(entry.reason), 300)}` : "_No reason given._";
+    lines.push(`- \`ignore[${index}]\` (${fields.join(", ")}): ${what}. ${why}`);
+  }
+  if (ignored.length > shown.length) lines.push(`- _…and ${plural(ignored.length - shown.length, "more entry", "more entries")} (see \`suppressed.ignored\` in the JSON output)._`);
+  lines.push("", "</details>", "");
+  return lines;
+}
+
 /** Problems reading the inputs, which may hide findings; collapsed, after the findings. */
 function warningLines(report: AuditReport, limit: number): string[] {
   const { warnings } = report;
@@ -219,8 +253,13 @@ function warningLines(report: AuditReport, limit: number): string[] {
 /** Last resort when even the shortest listing is too long: counts and the rule table only. */
 function minimal(report: AuditReport): string {
   const lines = header(report);
-  if (report.findings.length) lines.push(...ruleTable(groupFindings(report.findings)), "");
-  lines.push("_The findings are too long to list in a comment; see the JSON or SARIF output._", "", footer(report));
+  if (report.findings.length) {
+    lines.push(...ruleTable(groupFindings(report.findings)), "", "_The findings are too long to list in a comment; see the JSON or SARIF output._");
+  } else {
+    // What was not audited is what did not fit, so an empty report must not read as a clean pass.
+    lines.push("No findings, but the coverage and input warnings are too long to show in a comment: see the JSON output before taking this as a clean pass.");
+  }
+  lines.push("", footer(report));
   return lines.join("\n");
 }
 

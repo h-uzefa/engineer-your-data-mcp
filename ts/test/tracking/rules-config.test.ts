@@ -70,8 +70,70 @@ describe("fingerprints", () => {
     expect(applyBaseline(head, base).findings).toEqual([]);
   });
 
-  it("changes when the first call site moves to another file", () => {
-    const fingerprint = (options: CallOptions) => ofRule(audit({ plan: [planned("X")], calls: [call("Y", options)] }), "unplanned_event")[0]!.fingerprint;
+  describe("of a finding about an event", () => {
+    const plan = [planned("Signed Up", { method: "string!" }), planned("Logged In", { method: "string!" })];
+    const missing = (calls: ReturnType<typeof call>[]) => audit({ plan, calls });
+    const base = missing([call("Signed Up", { file: "src/signup.ts", line: 10 }), call("Signed Up", { file: "src/invite.ts", line: 20 })]);
+
+    it("stays known when one of its call sites is fixed", () => {
+      expect(ofRule(base, "property_missing")).toHaveLength(1);
+      const fixed = missing([call("Signed Up", { file: "src/signup.ts", line: 10, props: { method: "email" } }), call("Signed Up", { file: "src/invite.ts", line: 20 })]);
+      expect(ofRule(fixed, "property_missing")[0]!.evidence.calls!.map((c) => c.file)).toEqual(["src/invite.ts"]);
+      expect(applyBaseline(fixed, base).findings).toEqual([]);
+      expect(applyBaseline(fixed, base).baseline).toEqual({ knownFindings: 2, newFindings: 0 });
+    });
+
+    it("stays known when a call moves to another file", () => {
+      const moved = missing([call("Signed Up", { file: "src/auth/signup.ts", line: 3 }), call("Signed Up", { file: "src/invite.ts", line: 20 })]);
+      expect(applyBaseline(moved, base).findings).toEqual([]);
+    });
+
+    it("is new for another event with the same problem", () => {
+      const more = missing([...[10, 20].map((line) => call("Signed Up", { file: "src/signup.ts", line })), call("Logged In", { file: "src/signup.ts", line: 30 })]);
+      expect(applyBaseline(more, base).findings.map((f) => `${f.rule} ${f.event}`)).toEqual(["property_missing Logged In"]);
+    });
+
+    it("leaves out the call sites' files for every rule but unresolved_event_name", () => {
+      const fingerprints = (file: string) =>
+        Object.fromEntries(
+          runAudit({ ...scenario(), calls: scenario().calls.map((c) => ({ ...c, location: { ...c.location, file: `${file}/${c.location.file}` } })) }).findings.map((f) => [
+            `${f.rule} ${f.event} ${f.property} ${f.destination} ${f.message}`,
+            f.fingerprint,
+          ]),
+        );
+      const [before, after] = [fingerprints("a"), fingerprints("b")];
+      for (const [key, fingerprint] of Object.entries(before)) {
+        if (key.startsWith("unresolved_event_name ")) expect(after[key], key).not.toBe(fingerprint);
+        else expect(after[key], key).toBe(fingerprint);
+      }
+    });
+
+    it("keeps the repo or group the rule compares within", () => {
+      const grouped = config({ repos: [{ name: "web", path: "/w", group: "a" }, { name: "api", path: "/a", group: "b" }], rules: { inconsistent_properties: "info" } });
+      const titled = ["Signed Up", "Logged In", "Project Created", "Invite Sent", "Billing Updated"];
+      const calls = (repo: string) => [
+        ...titled.map((n) => call(n, { repo })),
+        call("settings_saved", { repo }),
+        call("Search", { repo, props: { q: "a" } }),
+        call("Search", { repo, props: {} }),
+        call("Signup Completed", { repo }),
+        call("Sign Up Completed", { repo }),
+      ];
+      const both = audit({ calls: [...calls("web"), ...calls("api")], config: grouped });
+      for (const rule of ["naming_convention", "inconsistent_properties", "near_duplicate_names"] as const) {
+        const found = ofRule(both, rule);
+        expect(found, rule).toHaveLength(2);
+        // Each is the finding a run over its repo alone reports, not a variant made unique within the report.
+        for (const repo of ["web", "api"]) {
+          const alone = ofRule(audit({ calls: calls(repo), config: grouped }), rule);
+          expect(found.find((f) => f.evidence.calls![0]!.repo === repo)!.fingerprint, `${rule} ${repo}`).toBe(alone[0]!.fingerprint);
+        }
+      }
+    });
+  });
+
+  it("of an unresolved name changes when its first call site moves to another file", () => {
+    const fingerprint = (options: CallOptions) => ofRule(audit({ calls: [call(dynamic("name"), options)] }), "unresolved_event_name")[0]!.fingerprint;
     expect(fingerprint({ file: "src/a.ts", line: 3 })).toBe(fingerprint({ file: "src/a.ts", line: 90 }));
     expect(fingerprint({ file: "src/a.ts" })).not.toBe(fingerprint({ file: "src/b.ts" }));
     expect(fingerprint({ repo: "web" })).not.toBe(fingerprint({ repo: "api" }));
@@ -118,7 +180,7 @@ describe("rule settings", () => {
   it("take precedence over comments and ignore entries when counting", () => {
     const calls = [call("Signed Up", { suppress: ["*"] })];
     const report = audit({ calls, plan: [planned("X")], config: config({ rules: { unplanned_event: "off" }, ignore: [{ event: "Signed Up" }] }) });
-    expect(report.suppressed).toEqual({ ...NONE, byRuleConfig: 1 });
+    expect(report.suppressed).toEqual({ ...NONE, byRuleConfig: 1, ignored: [{ entry: { event: "Signed Up" }, matched: 0 }] });
   });
 });
 
@@ -166,7 +228,7 @@ describe("tracking-audit-ignore comments", () => {
     const calls = [...snake, call("Billing Updated", { repo: "api", file: "src/legacy/a.ts" }), call("Billing Updated", { repo: "api", suppress: ["naming_convention"] })];
     const report = audit({ calls, config: config({ ignore: [{ path: "api/src/legacy/**" }] }) });
     expect(ofRule(report, "naming_convention")).toEqual([]);
-    expect(report.suppressed).toEqual({ ...NONE, byIgnore: 1 });
+    expect(report.suppressed).toEqual({ ...NONE, byIgnore: 1, ignored: [{ entry: { path: "api/src/legacy/**" }, matched: 1 }] });
   });
 
   it("apply to every per-call-site rule", () => {
@@ -206,11 +268,43 @@ describe("ignore entries", () => {
     expect(remaining(ignore)).toEqual(expected);
   });
 
-  it("count each finding they leave out", () => {
-    expect(audit({ plan, calls, config: config({ ignore: [{ event: "Signed*", reason: "migrating" }, { rule: "planned_not_in_code" }] }) }).suppressed).toEqual({
+  it("count each finding they leave out, in total and per entry", () => {
+    const ignore: IgnoreEntry[] = [{ event: "Signed*", reason: "migrating" }, { rule: "planned_not_in_code" }, { event: "Nothing*", reason: "gone" }];
+    expect(audit({ plan, calls, config: config({ ignore }) }).suppressed).toEqual({
       ...NONE,
       byIgnore: 3,
+      ignored: [
+        { entry: ignore[0], matched: 2 },
+        { entry: ignore[1], matched: 1 },
+        { entry: ignore[2], matched: 0 },
+      ],
     });
+    // Without ignore entries the report has no list.
+    expect(audit({ plan, calls }).suppressed).toEqual(NONE);
+  });
+
+  it("credit every entry that matched a finding they leave out, and one that took call sites out of a finding left in", () => {
+    const sites = [call("Signed Up", { file: "src/legacy/a.ts", line: 1 }), call("Signed Up", { file: "src/new/b.ts", line: 2 }), call("Logged In", { file: "src/legacy/c.ts" })];
+    const ignore: IgnoreEntry[] = [{ path: "web/src/legacy/**" }, { rule: "unplanned_event" }, { event: "Signed Up", property: "method" }];
+    const report = audit({ plan: plan.slice(0, 1), calls: sites, config: config({ ignore }) });
+    expect(report.findings).toEqual([]);
+    // [0] took a call site out of property_missing (left out by [2]) and matched unplanned_event Logged In with [1].
+    expect(report.suppressed!.ignored).toEqual([
+      { entry: ignore[0], matched: 2 },
+      { entry: ignore[1], matched: 1 },
+      { entry: ignore[2], matched: 1 },
+    ]);
+    expect(report.suppressed!.byIgnore).toBe(2);
+  });
+
+  it("count 0 for an entry whose call sites leave an event-level finding in the report", () => {
+    const snake = ["user_signed_in", "workspace_created", "api_key_created", "webhook_failed", "export_finished"].map((n) => call(n, { repo: "api" }));
+    const billing = [call("Billing Updated", { repo: "api", file: "src/legacy/a.ts" }), call("Billing Updated", { repo: "api", file: "src/b.ts" })];
+    const report = audit({ calls: [...snake, ...billing], config: config({ ignore: [{ path: "api/src/legacy/**" }] }) });
+    expect(ofRule(report, "naming_convention")).toHaveLength(1);
+    expect(report.suppressed!.ignored).toEqual([{ entry: { path: "api/src/legacy/**" }, matched: 0 }]);
+    // It matched a call site, so the warning does not call it unmatched.
+    expect(report.warnings).toEqual([]);
   });
 
   it("with a path, take matching call sites out of a per-call-site finding", () => {
@@ -357,6 +451,12 @@ describe("coverage", () => {
     expect(report.warnings).toEqual([]);
   });
 
+  it("keeps every field of a suggested wrapper entry, including the repos it is scoped to", () => {
+    const scoped = { ...candidate("logActivity", 3), suggestedWrapper: { callee: "logActivity", event: { arg: 0 }, repos: ["web"] } };
+    const report = audit({ calls: [call("Signed Up")], coverage: [coverage("web", { candidateWrappers: [scoped] })] });
+    expect(report.coverage![0]!.candidateWrappers[0]!.suggestedWrapper).toEqual({ callee: "logActivity", event: { arg: 0 }, repos: ["web"] });
+  });
+
   it("warns, first, that a report with no call sites is not a clean pass, then about each gap per repo", () => {
     const report = audit({ calls: [], coverage: thin, warnings: ["1 file could not be parsed"] });
     expect(report.findings).toEqual([]);
@@ -412,6 +512,7 @@ describe("applyBaseline", () => {
     const result = applyBaseline(report, { ...report, findings: report.findings.slice(0, 5) });
     expect(result.findings).toEqual(report.findings.slice(5));
     expect(result.suppressed).toEqual({ ...NONE, byBaseline: 5 });
+    expect(result.baseline).toEqual({ knownFindings: 5, newFindings: report.findings.length - 5 });
     for (const severity of ["error", "warning", "info"] as const) {
       expect(result.summary.findings[severity]).toBe(result.findings.filter((f) => f.severity === severity).length);
     }
@@ -454,7 +555,17 @@ describe("applyBaseline", () => {
     const once = applyBaseline(frozen, [frozen.findings[0]!.fingerprint!]);
     const twice = applyBaseline(once, [frozen.findings[1]!.fingerprint!]);
     expect(twice.suppressed!.byBaseline).toBe(2);
+    expect(twice.baseline).toEqual({ knownFindings: 2, newFindings: report.findings.length - 2 });
     expect(frozen.findings).toHaveLength(report.findings.length);
+  });
+
+  it("says how many findings were known and new, even when none are new or none were known", () => {
+    expect(report.baseline).toBeUndefined();
+    expect(applyBaseline(report, report).baseline).toEqual({ knownFindings: report.findings.length, newFindings: 0 });
+    expect(applyBaseline(report, []).baseline).toEqual({ knownFindings: 0, newFindings: report.findings.length });
+    // A report read back from JSON keeps it.
+    const json = JSON.parse(JSON.stringify(applyBaseline(report, report))) as AuditReport;
+    expect(applyBaseline(json, []).baseline).toEqual({ knownFindings: report.findings.length, newFindings: 0 });
   });
 
   it("keeps findings without a fingerprint, which no baseline can know", () => {

@@ -7,7 +7,8 @@ import { call, config, dynamic, GENERATED_AT, observed, planned, ref, template }
  *  - web: Title Case events through `analytics.track` and a `trackEvent` wrapper;
  *  - api: snake_case events through `telemetry.track`;
  *  - mixpanel stores events as sent; amplitude renames one event, drops
- *    `plan`, and drops values equal to the user id.
+ *    `plan`, and drops values equal to the user id;
+ *  - the opt-in inconsistent_properties rule is turned on.
  */
 export function scenario(): AuditInput {
   const web = (line: number, file = "src/pages/signup.tsx") => ({ repo: "web", file, line, column: 7 });
@@ -82,6 +83,7 @@ export function scenario(): AuditInput {
     plan,
     observed: data,
     config: config({
+      rules: { inconsistent_properties: "info" },
       destinations: {
         mixpanel: { transforms: [] },
         amplitude: {

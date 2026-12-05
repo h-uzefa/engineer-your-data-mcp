@@ -101,7 +101,6 @@ function unplanned(ctx: Context, event: string, shown: string, all: TrackingCall
       ? `If it is the same event as the planned ${code(lookalike)}, rename it to that; otherwise add ${code(event)} to the plan.`
       : `Add ${code(event)} to the tracking plan, or remove the calls if the event is not needed.`,
     calls,
-    unsuppressed: all,
   });
 }
 
@@ -113,7 +112,6 @@ function deprecated(ctx: Context, event: string, all: TrackingCall[], planned: P
     message: `${code(planned.name)} is deprecated in the tracking plan but still sent from ${count(calls.length, "call site")}.`,
     fix: `Remove these calls, or mark ${code(planned.name)} active in the plan if it is still needed.`,
     calls,
-    unsuppressed: all,
     plan: planned,
   });
 }
@@ -213,7 +211,7 @@ class PropertyChecks {
   private finding(g: Group, calls: TrackingCall[]): Finding {
     const defs = g.targets.flatMap((t) => t.properties.filter((p) => p.name === g.property));
     const plan = g.targets.length === 1 ? g.targets[0] : undefined;
-    const base = { event: g.event, property: g.property, calls, unsuppressed: g.calls, ...(plan ? { plan } : {}), ...(g.variant ? { identity: g.variant } : {}) };
+    const base = { event: g.event, property: g.property, calls, ...(plan ? { plan } : {}), ...(g.variant ? { identity: g.variant } : {}) };
     const where = count(calls.length, "call site");
     const prop = code(g.property);
     const ev = code(g.event);
