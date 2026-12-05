@@ -204,14 +204,6 @@
     },
     {
       "rule": "inconsistent_properties",
-      "event": "instance_ai_agent_build_route",
-      "property": "agent_id",
-      "path": "n8n/packages/@n8n/instance-ai/src/tools/orchestration/select-agent.tool.ts",
-      "label": "debatable",
-      "note": "agent_id is absent when no agent resolved"
-    },
-    {
-      "rule": "inconsistent_properties",
       "event": "EXECUTE_ACTION",
       "path": "appsmith/app/client/src/sagas/ActionExecution/PluginActionSaga.ts",
       "label": "real",
@@ -230,13 +222,6 @@
       "path": "langfuse/web/src/features/widgets/components/SelectWidgetDialog.tsx",
       "label": "debatable",
       "note": "widget_id versus preset_id by widget kind"
-    },
-    {
-      "rule": "inconsistent_properties",
-      "event": "instance_ai_terminal_response_decision",
-      "path": "n8n/packages/cli/src/modules/instance-ai/instance-ai-terminal-outcome.service.ts",
-      "label": "debatable",
-      "note": "the differing keys only apply on some paths"
     },
     {
       "rule": "inconsistent_properties",
@@ -310,6 +295,22 @@
       "path": "n8n/packages/cli/src/modules/agents/builder/agents-builder-tools.service.ts",
       "label": "real",
       "note": "one site sends no source at all"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "User clicked credential modal docs link",
+      "property": "credential_type",
+      "path": "n8n/packages/frontend/editor-ui/src/features/ndv/parameters/components/ParameterInputExpanded.vue",
+      "label": "real",
+      "note": "the docs link of a credential field omits the credential type the modal header link sends"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "User clicked dependency pill item",
+      "property": "dependency_count",
+      "path": "n8n/packages/frontend/editor-ui/src/app/components/MainHeader/ActionsDropdownMenu.vue",
+      "label": "debatable",
+      "note": "the count shown on the pill; the workflow menu shows none"
     },
     {
       "rule": "inconsistent_properties",

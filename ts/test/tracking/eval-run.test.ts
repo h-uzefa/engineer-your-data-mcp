@@ -118,6 +118,29 @@ describe("run.mjs", () => {
     expect(json.repos[0].firstRun.missed).toEqual([{ file: "src/app.ts", line: 8, callee: "analytics.track", kind: "literal", name: "Order Placed" }]);
   });
 
+  it("extracts a repo without declared wrappers once and shows a single corpus set without set totals", async () => {
+    const { root, heldout, exec } = await sandbox();
+    await writeFile(path.join(root, "eval", "golden", "held.json"), JSON.stringify({ ...golden("held", "heldout"), wrappers: [] }));
+    const report = path.join(root, "report.json");
+    const result = await exec(["held", "--json", report], [heldout]);
+    expect(result.code).toBe(0);
+    expect(result.stderr.match(/held: extracting/g)).toEqual(["held: extracting"]);
+    expect(result.stderr).toContain("held: extracting (first run)");
+
+    const lines = result.stdout.split("\n");
+    const first = lines.findIndex((l) => /^held\s+first-run\s/.test(l));
+    expect(lines[first + 1]).toMatch(/^\s+declared\s.*\s50\.0%/);
+    // The reused first run has no time of its own.
+    expect(lines[first + 1]).not.toMatch(/\d\.\d$/);
+    expect(result.stdout).not.toContain("TOTAL heldout");
+    expect(lines.find((l) => /^TOTAL\s+first-run\s/.test(l))).toMatch(/\s2\s+1\s+1\s+50\.0%/);
+    expect(result.stdout).toContain("First run, no wrappers declared: heldout (1 repo, 2 labelled calls): recall 50.0%");
+
+    const json = JSON.parse(await readFile(report, "utf8"));
+    expect(json.repos[0].declared.counts).toEqual(json.repos[0].firstRun.counts);
+    expect(json.totals.declared.sets.map((s: { corpus: string }) => s.corpus)).toEqual(["heldout"]);
+  });
+
   it("gates --min-recall on the first run", async () => {
     const { original, heldout, exec } = await sandbox();
     const failing = await exec(["--min-recall", "0.6"], [original, heldout]);

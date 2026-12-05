@@ -115,6 +115,8 @@ export function parseLabels(value, source) {
   if (!isObject(value)) fail("root", "must be an object");
   const set = /** @type {Record<string, unknown>} */ (value);
   if (!Array.isArray(set.repos) || set.repos.length === 0) fail("repos", "must be a non-empty array");
+  /** @type {Set<string>} */
+  const repos = new Set();
   /** @type {unknown[]} */ (set.repos).forEach((r, i) => {
     const repo = /** @type {Record<string, unknown>} */ (r);
     if (!isObject(r)) fail(`repos[${i}]`, "must be an object");
@@ -122,8 +124,11 @@ export function parseLabels(value, source) {
       fail(`repos[${i}].repo`, "must be a plain directory name");
     }
     if (typeof repo.sha !== "string" || !/^[0-9a-f]{40}$/.test(repo.sha)) fail(`repos[${i}].sha`, "must be a full 40-character commit sha");
+    // Each one becomes a repo of the audit config, where names must be unique.
+    const name = /** @type {string} */ (repo.repo);
+    if (repos.has(name)) fail(`repos[${i}].repo`, `lists ${name} again`);
+    repos.add(name);
   });
-  const repos = new Set(/** @type {{ repo: string }[]} */ (set.repos).map((r) => r.repo));
   if (!Array.isArray(set.labels)) fail("labels", "must be an array");
   const seen = new Set();
   /** @type {unknown[]} */ (set.labels).forEach((l, i) => {
@@ -140,7 +145,14 @@ export function parseLabels(value, source) {
     if (label.subject !== undefined && label.event !== undefined) fail(`${where}.subject`, "is only for findings without an event");
     const labelPath =
       typeof label.path === "string" ? label.path : fail(`${where}.path`, 'must be "<repo>/<file>", or "" for a finding without call sites');
-    if (labelPath !== "" && !repos.has(labelPath.split("/")[0] ?? "")) fail(`${where}.path`, "must start with one of the repos listed in repos");
+    if (labelPath !== "") {
+      // Shaped like the "<repo>/<file>" findingKey builds, or the label could never match a finding.
+      const [repo, ...file] = labelPath.split("/");
+      if (labelPath.includes("\\") || file.length === 0 || [repo, ...file].some((part) => part === "" || part === "." || part === "..")) {
+        fail(`${where}.path`, 'must be "<repo>/<file>" with a relative file path in forward slashes');
+      }
+      if (!repos.has(repo ?? "")) fail(`${where}.path`, "must start with one of the repos listed in repos");
+    }
     if (!VERDICTS.includes(/** @type {Verdict} */ (label.label))) fail(`${where}.label`, `must be one of ${VERDICTS.join(", ")}`);
     const key = keyString(/** @type {FindingKey} */ (label));
     if (seen.has(key)) fail(where, "labels the same finding as an earlier entry");

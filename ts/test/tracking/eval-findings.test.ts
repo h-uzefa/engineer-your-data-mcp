@@ -75,6 +75,13 @@ describe("parseLabels", () => {
     ["a subject next to an event", (l: any) => (l.labels[0].subject = "x"), "subject is only for findings without an event"],
     ["an empty note", (l: any) => (l.labels[1].note = ""), "labels[1].note must be a non-empty string"],
     ["two labels for one finding", (l: any) => l.labels.push({ ...l.labels[0], label: "false" }), "labels[2] labels the same finding"],
+    // Each listed repo becomes a repo of the audit config, whose names must be unique.
+    ["a repo listed twice", (l: any) => l.repos.push({ repo: "web", sha: SHA }), "repos[1].repo lists web again"],
+    // A path without a file, or one that climbs out, can never match a finding's "<repo>/<file>".
+    ["a path that is only the repo", (l: any) => (l.labels[0].path = "web"), 'labels[0].path must be "<repo>/<file>"'],
+    ["a path with an empty file", (l: any) => (l.labels[0].path = "web/"), 'labels[0].path must be "<repo>/<file>"'],
+    ["a path that climbs out", (l: any) => (l.labels[0].path = "web/../api/a.ts"), 'labels[0].path must be "<repo>/<file>"'],
+    ["a path with backslashes", (l: any) => (l.labels[0].path = "web\\src\\a.ts"), 'labels[0].path must be "<repo>/<file>"'],
   ])("rejects %s", (_name, mutate, message) => {
     const labels = valid();
     mutate(labels);
@@ -157,8 +164,12 @@ describe("findings.mjs", () => {
 import { readFileSync } from "node:fs";
 export async function runTrackingAudit({ configFile }) {
   const config = JSON.parse(readFileSync(configFile, "utf8"));
+  // The config a new user starts from, stated rather than left to defaults.
+  if (config.includeTests !== false) throw new Error("tests should be excluded explicitly");
+  if (config.wrappers !== undefined || config.plan !== undefined || config.observed !== undefined) throw new Error("code only, nothing declared");
   const findings = config.repos.flatMap((r) => {
     if (r.group !== r.name) throw new Error("each repo should be its own group");
+    if (configFile.startsWith(r.path)) throw new Error("the config should live outside the checkouts");
     const at = (line) => ({ calls: [{ repo: r.name, file: "src/a.ts", line, column: 1 }] });
     return [
       { rule: "naming_convention", severity: "info", event: "bad_name", message: "\`bad_name\` does not follow Title Case.", evidence: at(3) },

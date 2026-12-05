@@ -19,7 +19,7 @@ import { formatTable, percent } from "./table.mjs";
 /** @typedef {import("./precision.mjs").LabelSet} LabelSet */
 
 const PACKAGE = new URL("../dist/index.js", import.meta.url);
-const LABELS_FILE =fileURLToPath(new URL("./findings/labels.json", import.meta.url));
+const LABELS_FILE = fileURLToPath(new URL("./findings/labels.json", import.meta.url));
 
 const USAGE = `Usage: EYD_CORPUS=<dir>[${path.delimiter}<dir>...] node eval/findings.mjs [options]
 
@@ -92,8 +92,11 @@ async function audit(runTrackingAudit, repos) {
   const dir = await mkdtemp(path.join(tmpdir(), "eyd-findings-"));
   try {
     const configFile = path.join(dir, "tracking.config.yaml");
-    // YAML is a superset of JSON.
-    const config = { repos: repos.map(({ repo, dir: repoDir }) => ({ name: repo, path: repoDir, group: repo })) };
+    // YAML is a superset of JSON. Tests are excluded explicitly, not by relying on the default.
+    const config = {
+      repos: repos.map(({ repo, dir: repoDir }) => ({ name: repo, path: repoDir, group: repo })),
+      includeTests: false,
+    };
     await writeFile(configFile, `${JSON.stringify(config, null, 2)}\n`);
     return await runTrackingAudit({ configFile });
   } finally {

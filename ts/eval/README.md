@@ -23,7 +23,7 @@ cd ts
 npm ci && npm run build                          # both scripts import dist/
 eval/clone-corpus.sh ~/eyd-corpus/original appsmith chatwoot documenso hoppscotch infisical langfuse n8n
 eval/clone-corpus.sh ~/eyd-corpus/heldout budibase cal.diy formbricks
-export EYD_CORPUS=~/eyd-corpus/original:~/eyd-corpus/heldout   # ";" between folders on Windows
+export EYD_CORPUS="$HOME/eyd-corpus/original:$HOME/eyd-corpus/heldout"   # ";" between folders on Windows
 node eval/run.mjs --json /tmp/eyd-eval.json      # about a minute
 node eval/findings.mjs                           # about 15 seconds
 ```
@@ -156,7 +156,7 @@ Labels are pinned to a commit, so they never go stale by themselves. To move a r
 
 | Rule | Fired | Labelled | Real | False | Debatable | Precision | Debatable counted as real |
 |---|---|---|---|---|---|---|---|
-| inconsistent_properties | 85 | 40 | 18 | 4 | 18 | 45.0% | 90.0% |
+| inconsistent_properties | 85 | 40 | 19 | 4 | 17 | 47.5% | 90.0% |
 | naming_convention | 46 | 40 | 36 | 1 | 3 | 90.0% | 97.5% |
 | near_duplicate_names | 1 | 1 | 1 | 0 | 0 | 100.0% | 100.0% |
 | unresolved_event_name | 23 | 23 | 18 | 2 | 3 | 78.3% | 91.3% |
@@ -169,11 +169,13 @@ Measured with the audit at commit 6deecb8. Precision is real / labelled, and the
 - **false**: what the finding says is not true of what is sent, or the name is known statically after all.
 - **debatable**: true, but most reviewers would call it intended: error details only on the failure path, step- or kind-specific fields, a separate telemetry stream with its own convention, a name that is one of two literals.
 
+An unresolved name is judged against what the extractor's contract promises (`EventNameRef` in `src/tracking/types.ts`): a conditional whose branches are all strings or constants must come with its `alternatives`, so `unresolved_event_name` on a ternary between two constants is **false**; a lookup in a constant map (`NOTICE_EVENT[threshold]`, `event_map[type]`) is outside it, like `dynamic` in the golden labels, so it is **real** even when the map is small.
+
 The false findings at the pinned commits: four `inconsistent_properties` where some call sites go through a wrapper that adds the very keys other sites write directly (infisical's `emitAgentVaultTelemetry`, `emitTelemetry` and `trackPaywall`), since the rule only compares keys written at the call; two `unresolved_event_name` on a ternary between two n8n registry constants, whose names are known; one `naming_convention` on `1_CLICK_BINDING_SUCCESS`, upper-case words joined by underscores that the style check rejects for its leading digit.
 
 **How labels are keyed.** A label names a finding by `rule`, `event`, `property` and `path`, the `<repo>/<file>` of its first call site, never by line, so labels survive unrelated edits. Findings without an event (an unresolved name, a repo mixing styles) also carry `subject`, the code spans of their message (for an unresolved name, the expression and the callee), so two of them in one file stay apart. A label that matches no finding any more is reported as stale: the finding was fixed, or its key changed (a reworded message changes `subject`).
 
-**Sampling.** Up to 40 findings per rule, taken round-robin across repos so no repo dominates (`sampleFindings` in `precision.mjs`). To label after the code changes, run `node eval/findings.mjs --sample /tmp/to-label.json`: it writes the unlabelled findings that would top each rule up to 40, each with its message and call sites; read the code, set `label` (and a short `note` when it isn't obvious), drop `message` and `calls`, and add the entries to `labels.json`. `--json <file>` writes every finding with its label, or `null`.
+**Sampling.** Up to 40 findings per rule, taken round-robin across repos so no repo dominates, and within a repo in key order (`sampleFindings` in `precision.mjs`); at commit 6deecb8 the labelled findings are exactly that sample. To label after the code changes, run `node eval/findings.mjs --sample /tmp/to-label.json`: it writes the unlabelled findings that would top each rule up to 40, each with its message and call sites; read the code, set `label` (and a short `note` when it isn't obvious), drop `message` and `calls`, and add the entries to `labels.json`. `--json <file>` writes every finding with its label, or `null`.
 
 Exit codes: `0` measured, `2` nothing could be measured (no build, `EYD_CORPUS` unset, a checkout missing or at another commit, invalid labels).
 
