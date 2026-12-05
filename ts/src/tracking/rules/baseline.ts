@@ -13,8 +13,10 @@ const fingerprints = z.array(z.string().min(1));
  * file, and a finding without a fingerprint is always new.
  *
  * Returns a new report: the remaining findings, the summary's finding counts
- * recomputed, and `suppressed.byBaseline` raised by the number left out. Pure:
- * neither argument is modified.
+ * recomputed, and `suppressed.byBaseline` raised by the number left out. When
+ * the baseline report was itself written with a baseline, the findings that
+ * one left out are reported again, and a warning says so. Pure: neither
+ * argument is modified.
  *
  * Throws a `UserError` when either argument is not a report (or a list of
  * fingerprints), or when a baseline report has findings without fingerprints,
@@ -22,15 +24,24 @@ const fingerprints = z.array(z.string().min(1));
  */
 export function applyBaseline(report: AuditReport, baseline: AuditReport | readonly string[]): AuditReport {
   const current = parseReport(report);
-  const known = new Set(Array.isArray(baseline) ? parseFingerprints(baseline) : baselineFingerprints(baseline));
+  const { fingerprints, filtered } = Array.isArray(baseline)
+    ? { fingerprints: parseFingerprints(baseline), filtered: 0 }
+    : baselineFingerprints(baseline);
+  const known = new Set(fingerprints);
   const findings = current.findings.filter((f) => f.fingerprint === undefined || !known.has(f.fingerprint));
   const bySeverity: Record<Finding["severity"], number> = { error: 0, warning: 0, info: 0 };
   for (const f of findings) bySeverity[f.severity]++;
   const before = current.suppressed ?? { byRuleConfig: 0, byIgnore: 0, byComment: 0, byBaseline: 0 };
+  // A baseline report written with a baseline lacks the findings that one knew: they come back as new.
+  const warning = filtered
+    ? `The baseline report was itself written with a baseline, which left out ${filtered === 1 ? "1 finding" : `${filtered} findings`}, ` +
+      `so ${filtered === 1 ? "it is" : "those are"} reported as new here. Write the baseline from a run without \`--baseline\`.`
+    : undefined;
   return {
     ...current,
     summary: { ...current.summary, findings: bySeverity },
     findings,
+    warnings: warning ? [...current.warnings, warning] : current.warnings,
     suppressed: { ...before, byBaseline: before.byBaseline + current.findings.length - findings.length },
   };
 }
@@ -42,7 +53,8 @@ function parseFingerprints(list: unknown): string[] {
   throw new UserError(`Invalid baseline: [${issue.path.join("][")}]: ${issue.message}; expected a JSON report or a list of fingerprints`);
 }
 
-function baselineFingerprints(value: unknown): string[] {
+/** The fingerprints of a baseline report, and how many findings its own baseline left out of it. */
+function baselineFingerprints(value: unknown): { fingerprints: string[]; filtered: number } {
   let previous: AuditReport;
   try {
     previous = parseReport(value);
@@ -57,5 +69,5 @@ function baselineFingerprints(value: unknown): string[] {
         "Write a new baseline with `engineer-your-data audit --format json`.",
     );
   }
-  return previous.findings.map((f) => f.fingerprint!);
+  return { fingerprints: previous.findings.map((f) => f.fingerprint!), filtered: previous.suppressed?.byBaseline ?? 0 };
 }

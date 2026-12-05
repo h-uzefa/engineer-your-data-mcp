@@ -16,12 +16,13 @@ export function destinationLines(configText: string): Record<string, number> {
   if (doc.errors.length || !isMap(doc.contents)) return {};
   const observed = doc.contents.get("observed", true);
   if (!isSeq(observed)) return {};
-  const lines: Record<string, number> = {};
+  const lines = new Map<string, number>();
   for (const source of observed.items) {
     if (!isMap(source)) continue;
     const node = source.get("destination", true);
-    if (!isScalar(node) || typeof node.value !== "string" || !node.range || Object.hasOwn(lines, node.value)) continue;
-    lines[node.value] = lineCounter.linePos(node.range[0]).line;
+    if (!isScalar(node) || typeof node.value !== "string" || !node.range || lines.has(node.value)) continue;
+    lines.set(node.value, lineCounter.linePos(node.range[0]).line);
   }
-  return lines;
+  // Own properties even for names like `__proto__`, which an assignment would swallow.
+  return Object.fromEntries(lines);
 }

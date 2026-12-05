@@ -33,6 +33,43 @@ describe("fingerprints", () => {
     expect(keyed(runAudit(moved))).toEqual(keyed(report));
   });
 
+  it("survives call sites added after the first one, and lines moving past each other", () => {
+    const keyedOf = (calls: ReturnType<typeof call>[]) => keyed(audit({ plan: [planned("X", { a: "string!" })], calls }));
+    const base = [call("Y", { file: "src/b.ts", line: 10 }), call("X", { file: "src/b.ts", line: 20 }), call("Y_z", { file: "src/b.ts", line: 30 })];
+    const reordered = [call("Y_z", { file: "src/b.ts", line: 2 }), call("X", { file: "src/b.ts", line: 50 }), call("Y", { file: "src/b.ts", line: 40 })];
+    expect(keyedOf(reordered)).toEqual(keyedOf(base));
+    // A new call site in a file that sorts after the first one changes no fingerprint.
+    const more = [...base, call("Y", { file: "src/c.ts", line: 1 }), call("X", { file: "src/z.ts", line: 1 })];
+    const fingerprints = (calls: ReturnType<typeof call>[]) => audit({ plan: [planned("X", { a: "string!" })], calls }).findings.map((f) => `${f.rule} ${f.event} ${f.fingerprint}`);
+    expect(fingerprints(more).filter((k) => k.startsWith("unplanned_event Y ") || k.startsWith("property_missing X "))).toEqual(
+      fingerprints(base).filter((k) => k.startsWith("unplanned_event Y ") || k.startsWith("property_missing X ")),
+    );
+  });
+
+  it("does not change when a call site of a per-call-site finding is silenced, so a baseline still knows it", () => {
+    const plan = [planned("Signed Up", { method: "string!" })];
+    const calls = (suppress?: CallOptions["suppress"]) => [
+      call("Signed Up", { file: "src/a.ts", line: 1, ...(suppress ? { suppress } : {}) }),
+      call("Signed Up", { file: "src/b.ts", line: 2 }),
+      call(dynamic("name"), { file: "src/a.ts", line: 3, ...(suppress ? { suppress } : {}) }),
+      call(dynamic("name"), { file: "src/b.ts", line: 4 }),
+      call("Logged In", { file: "src/a.ts", line: 5, ...(suppress ? { suppress } : {}) }),
+      call("Logged In", { file: "src/b.ts", line: 6 }),
+    ];
+    const base = audit({ plan, calls: calls() });
+    // A pull request silences the first call site of each finding: the rest are the same findings as before.
+    const head = audit({ plan, calls: calls(["*"]) });
+    expect(head.findings.map((f) => `${f.rule} ${f.evidence.calls!.map((c) => c.file).join(",")}`).sort()).toEqual([
+      "property_missing src/b.ts",
+      "unplanned_event src/b.ts",
+      "unresolved_event_name src/b.ts",
+    ]);
+    expect(head.findings.map((f) => f.fingerprint).sort()).toEqual(
+      base.findings.filter((f) => f.rule !== "planned_not_in_code").map((f) => f.fingerprint).sort(),
+    );
+    expect(applyBaseline(head, base).findings).toEqual([]);
+  });
+
   it("changes when the first call site moves to another file", () => {
     const fingerprint = (options: CallOptions) => ofRule(audit({ plan: [planned("X")], calls: [call("Y", options)] }), "unplanned_event")[0]!.fingerprint;
     expect(fingerprint({ file: "src/a.ts", line: 3 })).toBe(fingerprint({ file: "src/a.ts", line: 90 }));
@@ -193,6 +230,42 @@ describe("ignore entries", () => {
   });
 });
 
+describe("ignore entries that match nothing", () => {
+  const plan = [planned("Signed Up", { method: "string!" })];
+  const calls = [call("Signed Up", { file: "src/legacy/a.ts" }), call("Signed Up", { file: "src/b.ts" })];
+  const warningsWith = (ignore: IgnoreEntry[], rules: NonNullable<AuditInput["config"]["rules"]> = {}) =>
+    audit({ plan, calls, config: config({ ignore, rules }) }).warnings;
+
+  it("are named in a warning, with a hint when a path lacks its repo name", () => {
+    expect(warningsWith([{ rule: "property_missing", path: "src/legacy/**" }, { event: "Signed Up" }])).toEqual([
+      'An `ignore` entry matched no finding: ignore[0] (rule "property_missing", path "src/legacy/**"). ' +
+        'A `path` is matched against "<repo>/<file>" of the call sites, starting with the repo name. Remove it if no longer needed.',
+    ]);
+    expect(warningsWith([{ event: "Old*" }, { property: "x" }])).toEqual([
+      '2 `ignore` entries matched no finding: ignore[0] (event "Old*"), ignore[1] (property "x"). Remove them if no longer needed.',
+    ]);
+  });
+
+  it("are not named when they matched a call site, even one that left its finding in", () => {
+    expect(warningsWith([{ rule: "property_missing", path: "web/src/legacy/**" }])).toEqual([]);
+    expect(warningsWith([{ rule: "property_missing", event: "Signed Up" }, { rule: "property_missing" }])).toEqual([]);
+  });
+
+  it("are not named when they matched a later call site of an event-level finding", () => {
+    const snake = ["user_signed_in", "workspace_created", "api_key_created", "webhook_failed", "export_finished"].map((n) => call(n, { repo: "api" }));
+    const billing = [call("Billing Updated", { repo: "api", file: "src/b.ts" }), call("Billing Updated", { repo: "api", file: "src/legacy/a.ts" })];
+    for (const order of [billing, [...billing].reverse()]) {
+      const report = audit({ calls: [...snake, ...order], config: config({ ignore: [{ rule: "naming_convention", path: "api/src/legacy/**" }] }) });
+      expect(ofRule(report, "naming_convention")).toHaveLength(1);
+      expect(report.warnings).toEqual([]);
+    }
+  });
+
+  it("are not named when their rule is turned off, since its findings never reach them", () => {
+    expect(warningsWith([{ rule: "property_missing" }], { property_missing: "off" })).toEqual([]);
+  });
+});
+
 describe("ignore globs", () => {
   it.each<[string, string, boolean]>([
     ["Signed*", "Signed Up", true],
@@ -219,6 +292,9 @@ describe("ignore globs", () => {
     ["web/**/a.ts", "web/a.ts", true],
     ["web/**/**/a.ts", "web/x/a.ts", true],
     ["./web/**", "web/a.ts", true],
+    // Paths start at the repo name; a leading slash would otherwise make the entry match nothing, silently.
+    ["/web/src/**", "web/src/a.ts", true],
+    ["//web/**", "web/a.ts", true],
     ["web\\src\\**", "web/src/a.ts", true],
     ["web/src/a.ts", "web/src/a.ts", true],
     ["web/src/a.ts", "api/src/a.ts", false],
@@ -306,9 +382,20 @@ describe("coverage", () => {
     ]);
   });
 
-  it("adds no coverage warnings without coverage, or with no repo in it", () => {
-    expect(audit({ calls: [] }).warnings).toEqual([]);
-    expect(audit({ calls: [] }).coverage).toBeUndefined();
+  it("says a report with repos but no call sites is not a clean pass, even without coverage", () => {
+    // Callers that pass no coverage (older surfaces, the MCP tools) must not get a quiet "no findings".
+    const empty = audit({ calls: [], plan: [planned("Signed Up")], config: config({ planCoverage: "partial" }) });
+    expect(empty.coverage).toBeUndefined();
+    expect(empty.warnings[0]).toBe("No tracking calls were found in the audited repos, so nothing in code was checked: this report is not a clean pass.");
+    const tests = audit({ calls: [call("Signed Up", { isTest: true })] });
+    expect(tests.warnings).toEqual([
+      "Only tests send tracking calls (1 call site), and tests are left out unless `includeTests` is set, so nothing in code was checked: this report is not a clean pass.",
+    ]);
+    expect(audit({ calls: [call("Signed Up")] }).warnings).toEqual([]);
+  });
+
+  it("adds no coverage warnings with no repo audited (a plan against data only)", () => {
+    expect(audit({ calls: [], config: config({ repos: [] }) }).warnings).toEqual([]);
     expect(audit({ calls: [], coverage: [], config: config({ repos: [] }) }).warnings).toEqual([]);
   });
 
@@ -330,6 +417,20 @@ describe("applyBaseline", () => {
     }
     expect({ ...result.summary, findings: undefined }).toEqual({ ...report.summary, findings: undefined });
     expect(result.warnings).toEqual(report.warnings);
+  });
+
+  it("warns when the baseline report was itself filtered by a baseline, whose findings then look new", () => {
+    // Saving `audit --baseline old.json --format json` as the next baseline drops what old.json knew.
+    const filtered = applyBaseline(report, { ...report, findings: report.findings.slice(0, 10) });
+    const result = applyBaseline(report, JSON.parse(JSON.stringify(filtered)) as AuditReport);
+    expect(result.findings).toEqual(report.findings.slice(0, 10));
+    expect(result.warnings).toEqual([
+      ...report.warnings,
+      "The baseline report was itself written with a baseline, which left out 10 findings, so those are reported as new here. " +
+        "Write the baseline from a run without `--baseline`.",
+    ]);
+    // A baseline from an unfiltered run, or a list of fingerprints, adds no warning.
+    expect(applyBaseline(report, report).warnings).toEqual(report.warnings);
   });
 
   it("accepts a list of fingerprints, and a baseline read back from JSON", () => {
@@ -392,3 +493,20 @@ function deepFreeze<T>(value: T): T {
   }
   return value;
 }
+
+describe("naming: destinations with GA4's name rules", () => {
+  const titled = ["Signed Up", "Project Created", "Invite Sent", "Report Downloaded", "Search Performed"].map((n) => call(n, { repo: "web" }));
+  const naming = (destinations: string[]) =>
+    ofRule(audit({ calls: [...titled, call("checkout_started", { repo: "web", destinations })] }), "naming_convention").map((f) => f.event);
+
+  it("does not hold calls that only send to GA4 or Firebase Analytics to Title Case", () => {
+    expect(naming(["ga4"])).toEqual([]);
+    expect(naming(["firebase"])).toEqual([]);
+    expect(naming(["ga4", "Firebase"])).toEqual([]);
+  });
+
+  it("still holds calls that also send elsewhere", () => {
+    expect(naming(["firebase", "mixpanel"])).toEqual(["checkout_started"]);
+    expect(naming([])).toEqual(["checkout_started"]);
+  });
+});

@@ -47,10 +47,18 @@ export const CALL_LEVEL_RULES: ReadonlySet<FindingRule> = new Set<FindingRule>([
 export class Suppression {
   readonly counts: Omit<NonNullable<AuditReport["suppressed"]>, "byBaseline"> = { byRuleConfig: 0, byIgnore: 0, byComment: 0 };
   private readonly entries: Entry[];
+  /**
+   * Whether each ignore entry matched a call site (or a finding without any),
+   * whether or not that left a finding out. A call site a comment already
+   * silences is not matched against the entries.
+   */
+  private readonly matched: boolean[];
+  /** Entries not matched yet. */
+  private unused: number;
 
   constructor(
     private readonly settings: RulesConfig["rules"] = {},
-    ignore: readonly IgnoreEntry[] = [],
+    private readonly ignore: readonly IgnoreEntry[] = [],
   ) {
     this.entries = ignore.map((e) => ({
       ...(e.rule ? { rule: e.rule } : {}),
@@ -58,6 +66,19 @@ export class Suppression {
       ...(e.property !== undefined ? { property: nameGlob(e.property) } : {}),
       ...(e.path !== undefined ? { path: pathGlob(e.path) } : {}),
     }));
+    this.matched = ignore.map(() => false);
+    this.unused = ignore.length;
+  }
+
+  /**
+   * Ignore entries that matched nothing in this audit (by index), leaving out
+   * those whose rule is turned off: its findings never reach the entries.
+   * Call after `apply`.
+   */
+  unmatched(): { index: number; entry: IgnoreEntry }[] {
+    return this.ignore.flatMap((entry, index) =>
+      this.matched[index] || (entry.rule && this.settings?.[entry.rule] === "off") ? [] : [{ index, entry }],
+    );
   }
 
   /**
@@ -104,21 +125,62 @@ export class Suppression {
 
   private findingSilenced(f: Finding, calls: readonly TrackingCall[]): Mechanism | undefined {
     const subject: Subject = { ...(f.event !== undefined ? { event: f.event } : {}), ...(f.property !== undefined ? { property: f.property } : {}) };
-    if (!calls.length) return this.entries.some((e) => !e.path && matches(e, f.rule, subject)) ? "ignore" : undefined;
+    if (!calls.length) return this.matching(f.rule, subject, (e) => !e.path) ? "ignore" : undefined;
     let byIgnore = false;
+    let all = true;
     for (const call of calls) {
       const why = this.silenced(f.rule, subject, call);
-      if (!why) return undefined;
       if (why === "ignore") byIgnore = true;
+      else if (!why) {
+        all = false;
+        // The finding stays; the rest of its call sites only tell which entries matched something.
+        if (this.unused === 0) break;
+      }
     }
-    return byIgnore ? "ignore" : "comment";
+    return !all ? undefined : byIgnore ? "ignore" : "comment";
   }
 
   private silenced(rule: FindingRule, subject: Subject, call: TrackingCall): Mechanism | undefined {
     if (call.suppress?.some((r) => r === "*" || r === rule)) return "comment";
+    if (!this.entries.length) return undefined;
     const where = `${call.location.repo}/${call.location.file}`;
-    return this.entries.some((e) => matches(e, rule, subject) && (!e.path || e.path(where))) ? "ignore" : undefined;
+    return this.matching(rule, subject, (e) => !e.path || e.path(where)) ? "ignore" : undefined;
   }
+
+  /** Whether any ignore entry matches; every entry that does is marked as used, not just the first. */
+  private matching(rule: FindingRule, subject: Subject, where: (e: Entry) => boolean): boolean {
+    let any = false;
+    this.entries.forEach((e, i) => {
+      if (!matches(e, rule, subject) || !where(e)) return;
+      any = true;
+      if (!this.matched[i]) {
+        this.matched[i] = true;
+        this.unused--;
+      }
+    });
+    return any;
+  }
+}
+
+/**
+ * A warning naming the ignore entries that matched nothing, so a mistyped
+ * entry (a path without its repo name, say) or one left over after a fix
+ * does not go unnoticed; undefined when every entry matched.
+ */
+export function unmatchedIgnoreWarning(unmatched: readonly { index: number; entry: IgnoreEntry }[]): string | undefined {
+  if (!unmatched.length) return undefined;
+  const shown = unmatched.slice(0, 5).map(({ index, entry }) => `ignore[${index}] (${describe(entry)})`);
+  const more = unmatched.length > shown.length ? ` and ${unmatched.length - shown.length} more` : "";
+  const paths = unmatched.some(({ entry }) => entry.path !== undefined) ? ' A `path` is matched against "<repo>/<file>" of the call sites, starting with the repo name.' : "";
+  return (
+    `${unmatched.length === 1 ? "An `ignore` entry" : `${unmatched.length} \`ignore\` entries`} matched no finding: ${shown.join(", ")}${more}.${paths} ` +
+    `Remove ${unmatched.length === 1 ? "it" : "them"} if no longer needed.`
+  );
+}
+
+function describe(entry: IgnoreEntry): string {
+  const fields = (["rule", "event", "property", "path"] as const).flatMap((k) => (entry[k] !== undefined ? [`${k} ${JSON.stringify(entry[k])}`] : []));
+  return fields.join(", ");
 }
 
 function matches(entry: Entry, rule: FindingRule, subject: Subject): boolean {

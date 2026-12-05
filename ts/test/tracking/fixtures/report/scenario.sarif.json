@@ -159,10 +159,10 @@
                 "text": "Event name breaks the naming convention"
               },
               "fullDescription": {
-                "text": "An event name does not follow the naming style configured for its repo (`repos[].naming`, else `naming`), or the style most names in its repo use. Namespace prefixes such as `area:` are ignored, and so are GA4's recommended event names (`purchase`, `sign_up`...) and, against styles GA4 cannot store (Title Case, Sentence case, lower case, kebab-case), calls that only send to GA4."
+                "text": "An event name does not follow the naming style configured for its repo (`repos[].naming`, else `naming`), or the style most names in its repo use. Namespace prefixes such as `area:` are ignored, and so are GA4's recommended event names (`purchase`, `sign_up`...) and, against styles GA4 cannot store (Title Case, Sentence case, lower case, kebab-case), calls that only send to GA4 or Firebase Analytics."
               },
               "help": {
-                "text": "An event name does not follow the naming style configured for its repo (`repos[].naming`, else `naming`), or the style most names in its repo use. Namespace prefixes such as `area:` are ignored, and so are GA4's recommended event names (`purchase`, `sign_up`...) and, against styles GA4 cannot store (Title Case, Sentence case, lower case, kebab-case), calls that only send to GA4."
+                "text": "An event name does not follow the naming style configured for its repo (`repos[].naming`, else `naming`), or the style most names in its repo use. Namespace prefixes such as `area:` are ignored, and so are GA4's recommended event names (`purchase`, `sign_up`...) and, against styles GA4 cannot store (Title Case, Sentence case, lower case, kebab-case), calls that only send to GA4 or Firebase Analytics."
               },
               "defaultConfiguration": {
                 "level": "note"

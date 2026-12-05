@@ -5,6 +5,7 @@ import { dataRules } from "./data.js";
 import { hygieneRules } from "./hygiene.js";
 import { parseInput } from "./input.js";
 import { planRules } from "./plan.js";
+import { unmatchedIgnoreWarning } from "./suppress.js";
 
 export { applyBaseline } from "./baseline.js";
 export { RULES, RULE_ORDER, SEVERITY_ORDER, type RuleInfo } from "./catalog.js";
@@ -42,12 +43,14 @@ export interface AuditInput {
  *   list is silenced. Findings without call sites are left out by an ignore entry
  *   without `path` that matches them;
  * - `config.planCoverage: partial` skips planned_not_in_code, with a warning.
- * What each mechanism left out is counted in `suppressed`.
+ * What each mechanism left out is counted in `suppressed`, and a warning names
+ * the ignore entries that matched nothing (unless their rule is turned off).
  *
- * With `coverage`, the report carries it and warns about repos with no files
- * scanned or no calls found, unsupported languages, analytics imports with no
- * recognised call, and candidate wrappers; when no call site is in scope at all
- * the first warning says the report is not a clean pass.
+ * When repos are configured (or coverage is given) but no call site is in
+ * scope, the first warning says the report is not a clean pass, with or
+ * without coverage. With `coverage`, the report carries it and warns about
+ * repos with no files scanned or no calls found, unsupported languages,
+ * analytics imports with no recognised call, and candidate wrappers.
  *
  * Summary counts: `distinctEvents` counts exact names plus template patterns;
  * `unresolvedCallSites` counts calls whose exact name is unknown (dynamic,
@@ -62,9 +65,11 @@ export function runAudit(input: AuditInput): AuditReport {
   const all = [...planRules(ctx), ...dataRules(ctx), ...hygieneRules(ctx)].sort(compareFindings);
   makeUnique(all);
   const findings = ctx.suppression.apply(all, callsBehind).sort(compareFindings);
+  const unmatched = unmatchedIgnoreWarning(ctx.suppression.unmatched());
+  if (unmatched) ctx.warnings.push(unmatched);
   const bySeverity: Record<Finding["severity"], number> = { error: 0, warning: 0, info: 0 };
   for (const f of findings) bySeverity[f.severity]++;
-  const coverage = parsed.coverage ? coverageWarnings(parsed.coverage, { inScope: ctx.calls.length, total: parsed.calls.length }) : [];
+  const coverage = coverageWarnings(parsed.coverage ?? [], { inScope: ctx.calls.length, total: parsed.calls.length, repos: parsed.config.repos.length });
   return {
     generatedAt: parsed.generatedAt,
     summary: {

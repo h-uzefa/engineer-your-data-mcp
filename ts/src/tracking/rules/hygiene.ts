@@ -31,8 +31,9 @@ export function hygieneRules(ctx: Context): Finding[] {
  *
  * Names a vendor fixes are not the team's to style: GA4's recommended events
  * (`purchase`, `add_to_cart`, `sign_up`...) are never reported, and calls that
- * only send to GA4 are not held to styles GA4 cannot store (Title Case,
- * Sentence case, lower case, kebab-case). Neither counts when inferring a style.
+ * only send to GA4 or Firebase Analytics are not held to styles they cannot
+ * store (Title Case, Sentence case, lower case, kebab-case). Neither counts
+ * when inferring a style.
  *
  * The fix never asks for a blind rename: renaming an event that is already
  * collected splits its history unless the destination maps the old name.
@@ -101,9 +102,15 @@ function namingRules(ctx: Context): Finding[] {
   return findings;
 }
 
-/** A call whose only destination is GA4, which stores names of letters, digits and underscores only. */
+/**
+ * Destinations with GA4's event-name rules (letters, digits and underscores only):
+ * GA4 itself and Firebase Analytics, which is GA4 for apps and rejects the same names.
+ */
+const GA4_NAMING = new Set(["ga4", "firebase"]);
+
+/** A call whose only destinations store names of letters, digits and underscores only (GA4, Firebase Analytics). */
 function onlyGa4(call: TrackingCall): boolean {
-  return call.destinations.length > 0 && call.destinations.every((d) => d.toLowerCase() === "ga4");
+  return call.destinations.length > 0 && call.destinations.every((d) => GA4_NAMING.has(d.toLowerCase()));
 }
 
 /**
@@ -279,6 +286,7 @@ function unresolvedRules(ctx: Context): Finding[] {
           `Define ${expr} with a string value in an audited repo. If it comes from an installed package, list the package ` +
           "under `resolvePackages` in the audit config; if it comes from another repo, add that repo to the audit.",
         calls,
+        unsuppressed: all,
         identity,
       });
     }
@@ -288,6 +296,7 @@ function unresolvedRules(ctx: Context): Finding[] {
         message: `${callee} builds its event name from the template ${expr} (pattern ${code(event.pattern)}) at ${where}; without a tracking plan it is only matched against exported data.`,
         fix: "Add a tracking plan so the pattern is checked against planned names, or send one literal name per event.",
         calls,
+        unsuppressed: all,
         identity,
       });
     }
@@ -295,6 +304,7 @@ function unresolvedRules(ctx: Context): Finding[] {
       message: `The event name ${expr} passed to ${callee} could not be resolved at ${where}, so ${calls.length === 1 ? "it is" : "they are"} not checked.`,
       fix: "Pass a string literal, or a constant defined with a string value in an audited repo.",
       calls,
+      unsuppressed: all,
       identity,
     });
   });

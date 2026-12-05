@@ -159,6 +159,11 @@ export function compareLocation(a: SourceLocation, b: SourceLocation): number {
   return compareText(a.repo, b.repo) || compareText(a.file, b.file) || a.line - b.line || a.column - b.column;
 }
 
+/** The location `locations` would list first. */
+function firstLocation(calls: readonly TrackingCall[]): SourceLocation {
+  return calls.reduce((min, c) => (compareLocation(c.location, min) < 0 ? c.location : min), calls[0]!.location);
+}
+
 /** Sorted, de-duplicated and capped call locations for `evidence.calls`. */
 export function locations(calls: readonly TrackingCall[]): SourceLocation[] {
   const unique = new Map(calls.map((c) => [c.id, c.location]));
@@ -175,6 +180,13 @@ type FindingFields = Omit<Finding, "fingerprint" | "rule" | "severity" | "eviden
    * one property, say). Only used for the fingerprint.
    */
   identity?: string;
+  /**
+   * Every call site of a per-call-site finding, before suppressed ones were
+   * taken out of `calls`: the fingerprint takes its first file from these, so
+   * silencing (or un-silencing) a call site does not make a known finding look
+   * new to a baseline.
+   */
+  unsuppressed?: readonly TrackingCall[];
 };
 
 /** Every call site behind each finding built here, including those past the evidence cap. */
@@ -189,7 +201,10 @@ export function callsBehind(f: Finding): readonly TrackingCall[] {
  * Stable identity of a finding: SHA-1 (first 16 hex digits) of its rule,
  * event, property, destination, the repo and file of its first call site (in
  * evidence order: repo, file, line, column) and its `identity`, if any. Line
- * numbers are left out, so it survives code moving around a file.
+ * numbers are left out, so it survives code moving around a file. For a
+ * per-call-site finding the first call site is taken before suppressed ones
+ * are left out of its evidence, so a suppression comment or ignore entry
+ * added later does not turn it into a new finding.
  */
 export function fingerprintOf(
   f: Pick<Finding, "rule" | "event" | "property" | "destination">,
@@ -207,7 +222,7 @@ export function sha1(text: string): string {
 
 /** Build a finding with the rule's severity, normalised evidence and its fingerprint. */
 export function finding(rule: FindingRule, fields: FindingFields): Finding {
-  const { calls, plan, observed, identity, ...rest } = fields;
+  const { calls, plan, observed, identity, unsuppressed, ...rest } = fields;
   const evidence: Finding["evidence"] = {};
   if (calls?.length) evidence.calls = locations(calls);
   if (plan) evidence.plan = { name: plan.name, source: plan.source };
@@ -219,7 +234,8 @@ export function finding(rule: FindingRule, fields: FindingFields): Finding {
       ...(observed.lastSeen ? { lastSeen: observed.lastSeen } : {}),
     };
   }
-  const fingerprint = fingerprintOf({ rule, ...rest }, evidence.calls?.[0], identity);
+  const first = unsuppressed?.length ? firstLocation(unsuppressed) : evidence.calls?.[0];
+  const fingerprint = fingerprintOf({ rule, ...rest }, first, identity);
   const built: Finding = { fingerprint, rule, severity: RULES[rule].severity, ...rest, evidence };
   if (calls?.length) CALLS_BEHIND.set(built, calls);
   return built;

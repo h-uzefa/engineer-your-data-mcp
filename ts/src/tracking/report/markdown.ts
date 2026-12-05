@@ -1,4 +1,4 @@
-import { needsAttention, sortCandidates, unsupportedSummary, wrapperYaml } from "../rules/coverage.js";
+import { NOT_A_CLEAN_PASS, needsAttention, sortCandidates, unsupportedSummary, wrapperYaml } from "../rules/coverage.js";
 import { MAX_EVIDENCE_CALLS, RULE_ORDER, RULES, SEVERITY_ORDER } from "../rules/index.js";
 import { parseReport } from "../rules/input.js";
 import { code } from "../rules/names.js";
@@ -75,9 +75,10 @@ function header(report: AuditReport): string[] {
   const { summary } = report;
   const lines = ["## Tracking audit", ""];
   if (nothingInCode(report)) {
+    const see = (report.coverage ?? []).some(needsAttention) ? "the coverage below" : "the input warnings below";
     lines.push(
       "> [!WARNING]",
-      "> No tracking calls were found in the audited code, so nothing in code was checked. This is not a clean pass: see the coverage below.",
+      `> No tracking calls were found in the audited code, so nothing in code was checked. This is not a clean pass: see ${see}.`,
       "",
     );
   }
@@ -94,8 +95,13 @@ function header(report: AuditReport): string[] {
   return lines;
 }
 
+/**
+ * No call site was in scope although code was audited: the report carries
+ * coverage, or the rules warned that it is not a clean pass (they do whenever
+ * repos are configured, coverage or not).
+ */
 function nothingInCode(report: AuditReport): boolean {
-  return Boolean(report.coverage?.length) && report.summary.callSites === 0;
+  return report.summary.callSites === 0 && (Boolean(report.coverage?.length) || report.warnings.some((w) => w.endsWith(NOT_A_CLEAN_PASS)));
 }
 
 function noFindings(report: AuditReport): string {
@@ -256,5 +262,6 @@ function longestRun(text: string): number {
 }
 
 function footer(report: AuditReport): string {
-  return `<sub>Generated ${report.generatedAt} by engineer-your-data.</sub>`;
+  // A report read back from JSON can carry any text here; keep the cap a guarantee.
+  return `<sub>Generated ${clip(oneLine(report.generatedAt), 100)} by engineer-your-data.</sub>`;
 }

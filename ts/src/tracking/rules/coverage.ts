@@ -41,26 +41,32 @@ export function wrapperYaml(wrapper: AuditConfig["wrappers"][number]): string {
   return stringify(wrapper, { collectionStyle: "flow", lineWidth: 0 }).trim();
 }
 
+/** How the warning that nothing in code was checked ends; the Markdown report looks for it. */
+export const NOT_A_CLEAN_PASS = "so nothing in code was checked: this report is not a clean pass.";
+
 /**
  * Warnings that keep a thin or empty code result from passing silently: first
- * one when no call site was found at all (the report is then not a clean
- * pass), then per repo, in coverage order: no files scanned, no calls found,
- * files in unsupported languages, analytics imports with no recognised call,
- * and one summary of the candidate wrappers with a suggested config entry.
- * Parse failures are left to the extractor's own warnings. Without any repo
- * coverage (no repos audited) there is nothing to warn about.
+ * one when no call site is in scope although repos were audited (the report is
+ * then not a clean pass), with or without coverage, then per repo, in coverage
+ * order: no files scanned, no calls found, files in unsupported languages,
+ * analytics imports with no recognised call, and one summary of the candidate
+ * wrappers with a suggested config entry. Parse failures are left to the
+ * extractor's own warnings. With no repo configured and no coverage (a plan
+ * against data only) there is nothing to warn about.
  */
-export function coverageWarnings(coverage: readonly RepoCoverage[], calls: { inScope: number; total: number }): string[] {
+export function coverageWarnings(coverage: readonly RepoCoverage[], calls: { inScope: number; total: number; repos: number }): string[] {
   const warnings: string[] = [];
-  if (calls.inScope === 0 && coverage.length) {
-    const files = coverage.reduce((sum, c) => sum + c.filesScanned, 0);
+  if (calls.inScope === 0 && (coverage.length || calls.repos)) {
+    const files = coverage.length ? coverage.reduce((sum, c) => sum + c.filesScanned, 0) : undefined;
     const why =
       files === 0
         ? "No source files were scanned in the audited repos"
         : calls.total > 0
           ? `Only tests send tracking calls (${count(calls.total, "call site")}), and tests are left out unless \`includeTests\` is set`
-          : `No tracking calls were found in ${count(files, "scanned file")}`;
-    warnings.push(`${why}, so nothing in code was checked: this report is not a clean pass.`);
+          : files === undefined
+            ? "No tracking calls were found in the audited repos"
+            : `No tracking calls were found in ${count(files, "scanned file")}`;
+    warnings.push(`${why}, ${NOT_A_CLEAN_PASS}`);
   }
 
   for (const c of coverage) {

@@ -3,7 +3,7 @@ import { parse } from "yaml";
 import { destinationLines, FINGERPRINT_KEY, MAX_MARKDOWN_CHARS, toMarkdown, toSarif } from "../../src/tracking/report/index.js";
 import { applyBaseline, runAudit, type AuditInput } from "../../src/tracking/rules/index.js";
 import type { AuditReport } from "../../src/tracking/types.js";
-import { call, candidate, config, coverage, input, planned } from "./fixtures/rules/factory.js";
+import { call, candidate, config, coverage, input, observed, planned } from "./fixtures/rules/factory.js";
 import { scenario } from "./fixtures/rules/scenario.js";
 import { sarifProblems } from "./fixtures/report/sarif-check.js";
 
@@ -34,6 +34,16 @@ describe("toMarkdown: coverage", () => {
     expect(md).toContain("> No tracking calls were found in the audited code, so nothing in code was checked. This is not a clean pass");
     expect(md).toContain("No findings, but nothing in code was checked: see the warning above.");
     expect(md).not.toMatch(/^No findings\.$/m);
+  });
+
+  it("warns the same way without coverage, when repos were audited but no call site was found", () => {
+    const plain = toMarkdown(audit({ calls: [], plan: [planned("Signed Up")], config: config({ planCoverage: "partial" }) }));
+    expect(plain).toContain("> No tracking calls were found in the audited code, so nothing in code was checked. This is not a clean pass: see the input warnings below.");
+    expect(plain).toContain("No findings, but nothing in code was checked: see the warning above.");
+    expect(plain).not.toMatch(/^No findings\.$/m);
+    expect(plain).not.toContain("### Coverage");
+    // A plan checked against data alone, with no repo, is a clean pass when nothing is wrong.
+    expect(toMarkdown(audit({ calls: [], config: config({ repos: [] }) }))).toMatch(/^No findings\.$/m);
   });
 
   it("puts a coverage table near the top, before the warnings", () => {
@@ -91,6 +101,11 @@ describe("toMarkdown: coverage", () => {
     expect(md.length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
     expect(md).toContain("### Coverage");
     expect(md).toContain("_…and 280 more repos_");
+  });
+
+  it("stays under the cap whatever a report read back from JSON carries in generatedAt", () => {
+    const report = { ...audit({ calls: [call("Signed Up")] }), generatedAt: "x".repeat(MAX_MARKDOWN_CHARS + 1_000) };
+    expect(toMarkdown(report).length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
   });
 
   it("falls back to the counts and rule table when even the shortest listing is too long", () => {
@@ -167,12 +182,156 @@ describe("toSarif: fingerprints, version and coverage", () => {
     expect(sarifProblems(log, { requireLocations: true })).toEqual([]);
   });
 
+  it("places results at line 1 when a plan or destination name is also an Object property", () => {
+    // `constructor` and `toString` are inherited by every object; looking them up must not yield a function.
+    const report = audit({
+      calls: [call("Signed Up")],
+      plan: [planned("constructor"), planned("toString")],
+      observed: [observed("hasOwnProperty", "valueOf", 40)],
+    });
+    const log = toSarif(report, { anchorFile: "tracking.config.yaml", anchorLines: {}, planFile: { path: "plan.yaml" }, planLines: { toString: 7 } });
+    const lines = log.runs[0]!.results.flatMap((r) => (r.properties?.event ? [`${r.ruleId} ${String(r.properties.event)} ${r.locations![0]!.physicalLocation.region.startLine}`] : []));
+    expect(lines).toEqual(
+      expect.arrayContaining(["planned_not_in_code constructor 1", "planned_not_in_code toString 7", "planned_not_observed constructor 1", "observed_not_in_code hasOwnProperty 1"]),
+    );
+    expect(sarifProblems(JSON.parse(JSON.stringify(log)), { requireLocations: true })).toEqual([]);
+    const bad = toSarif(report, { anchorFile: "c.yaml", anchorLines: { valueOf: Number.NaN }, planFile: { path: "p.yaml" }, planLines: { constructor: 2.5 } });
+    expect(sarifProblems(JSON.parse(JSON.stringify(bad)), { requireLocations: true })).toEqual([]);
+  });
+
   it("locates a result at its first 10 call sites, as code scanning accepts", () => {
     const calls = Array.from({ length: 15 }, (_, i) => call("Logged In", { line: i + 1 }));
     const log = toSarif(audit({ calls, plan: [planned("Signed Up")] }));
     const unplanned = log.runs[0]!.results.find((r) => r.ruleId === "unplanned_event")!;
     expect(unplanned.locations).toHaveLength(10);
     expect(sarifProblems(log)).toEqual([]);
+  });
+});
+
+/**
+ * The properties SARIF 2.1.0 defines for each object the reporter writes. The
+ * official schema sets `additionalProperties: false` on all of them (a
+ * property bag is the only open object), so any other key makes a log invalid.
+ */
+const SARIF_KEYS: Record<string, string[]> = {
+  log: ["$schema", "version", "runs", "inlineExternalProperties", "properties"],
+  run: ["tool", "invocations", "originalUriBaseIds", "results", "artifacts", "automationDetails", "baselineGuid", "columnKind", "properties"],
+  tool: ["driver", "extensions", "properties"],
+  driver: ["name", "guid", "organization", "product", "fullName", "version", "semanticVersion", "informationUri", "downloadUri", "rules", "notifications", "properties"],
+  rule: ["id", "guid", "name", "shortDescription", "fullDescription", "messageStrings", "defaultConfiguration", "helpUri", "help", "relationships", "properties"],
+  configuration: ["enabled", "level", "rank", "parameters", "properties"],
+  multiformat: ["text", "markdown", "properties"],
+  message: ["text", "markdown", "id", "arguments", "properties"],
+  invocation: ["executionSuccessful", "startTimeUtc", "endTimeUtc", "exitCode", "toolExecutionNotifications", "toolConfigurationNotifications", "commandLine", "properties"],
+  notification: ["message", "level", "locations", "descriptor", "associatedRule", "timeUtc", "exception", "threadId", "properties"],
+  artifactLocation: ["uri", "uriBaseId", "index", "description", "properties"],
+  result: ["ruleId", "ruleIndex", "rule", "kind", "level", "message", "locations", "partialFingerprints", "fingerprints", "relatedLocations", "baselineState", "rank", "guid", "properties"],
+  location: ["id", "physicalLocation", "logicalLocations", "message", "annotations", "relationships", "properties"],
+  physicalLocation: ["artifactLocation", "region", "contextRegion", "address", "properties"],
+  region: ["startLine", "startColumn", "endLine", "endColumn", "charOffset", "charLength", "byteOffset", "byteLength", "snippet", "message", "sourceLanguage", "properties"],
+};
+
+/** Keys that SARIF 2.1.0 does not define on the object where they appear, as "path: key". */
+function unknownSarifKeys(log: unknown): string[] {
+  const out: string[] = [];
+  const obj = (v: unknown) => v as Record<string, unknown>;
+  const check = (value: unknown, kind: string, where: string) => {
+    for (const key of Object.keys(obj(value))) if (!SARIF_KEYS[kind]!.includes(key)) out.push(`${where}: ${key}`);
+  };
+  check(log, "log", "log");
+  obj(log).runs && (obj(log).runs as unknown[]).forEach((run, r) => {
+    const at = `runs[${r}]`;
+    check(run, "run", at);
+    const tool = obj(obj(run).tool);
+    check(tool, "tool", `${at}.tool`);
+    const driver = obj(tool.driver);
+    check(driver, "driver", `${at}.tool.driver`);
+    (driver.rules as unknown[]).forEach((rule, i) => {
+      const rw = `${at}.tool.driver.rules[${i}]`;
+      check(rule, "rule", rw);
+      for (const k of ["shortDescription", "fullDescription", "help"]) if (obj(rule)[k]) check(obj(rule)[k], "multiformat", `${rw}.${k}`);
+      if (obj(rule).defaultConfiguration) check(obj(rule).defaultConfiguration, "configuration", `${rw}.defaultConfiguration`);
+    });
+    (obj(run).invocations as unknown[]).forEach((inv, i) => {
+      check(inv, "invocation", `${at}.invocations[${i}]`);
+      ((obj(inv).toolExecutionNotifications as unknown[]) ?? []).forEach((n, j) => {
+        check(n, "notification", `${at}.invocations[${i}].toolExecutionNotifications[${j}]`);
+        check(obj(n).message, "message", `${at}.invocations[${i}].toolExecutionNotifications[${j}].message`);
+      });
+    });
+    for (const [base, value] of Object.entries(obj(obj(run).originalUriBaseIds ?? {}))) {
+      check(value, "artifactLocation", `${at}.originalUriBaseIds.${base}`);
+      if (obj(value).description) check(obj(value).description, "message", `${at}.originalUriBaseIds.${base}.description`);
+    }
+    (obj(run).results as unknown[]).forEach((result, i) => {
+      const rw = `${at}.results[${i}]`;
+      check(result, "result", rw);
+      check(obj(result).message, "message", `${rw}.message`);
+      for (const value of Object.values(obj(obj(result).partialFingerprints ?? {}))) if (typeof value !== "string") out.push(`${rw}.partialFingerprints: non-string`);
+      ((obj(result).locations as unknown[]) ?? []).forEach((loc, j) => {
+        check(loc, "location", `${rw}.locations[${j}]`);
+        const physical = obj(obj(loc).physicalLocation);
+        check(physical, "physicalLocation", `${rw}.locations[${j}].physicalLocation`);
+        check(physical.artifactLocation, "artifactLocation", `${rw}.locations[${j}].physicalLocation.artifactLocation`);
+        check(physical.region, "region", `${rw}.locations[${j}].physicalLocation.region`);
+      });
+    });
+  });
+  return out;
+}
+
+describe("toSarif: SARIF 2.1.0 structure", () => {
+  const report = runAudit({ ...scenario(), coverage: thin });
+  const logs = {
+    bare: toSarif(report),
+    "repos under the checkout": toSarif(report, {
+      version: "1.2.3",
+      repoRoots: { web: "apps/web", api: "." },
+      anchorFile: "tracking.config.yaml",
+      anchorLines: { mixpanel: 4 },
+      planFile: { path: "plans/tracking-plan.yaml" },
+      planLines: { "Report Downloaded": 12 },
+    }),
+    "a repo and the plan outside the checkout": toSarif(report, {
+      version: "main@4f2a",
+      repoRoots: { web: "" },
+      repoUris: { api: "file:///srv/checkouts/api/" },
+      anchorFile: { uri: "file:///home/ci/configs/tracking%20audit.yaml" },
+      planFile: { uri: "file:///home/ci/plans/plan.yaml" },
+    }),
+  };
+
+  it.each(Object.entries(logs))("uses only properties the spec defines: %s", (_, log) => {
+    const json = JSON.parse(JSON.stringify(log)) as unknown;
+    expect(unknownSarifKeys(json)).toEqual([]);
+    expect(sarifProblems(json)).toEqual([]);
+  });
+
+  it.each(Object.entries(logs))("writes only relative URIs with declared bases, and a fingerprint per result: %s", (_, log) => {
+    const run = log.runs[0]!;
+    const text = JSON.stringify(log);
+    expect(text).not.toMatch(/file:/);
+    expect(text).not.toContain("/srv/");
+    expect(text).not.toContain("/home/");
+    for (const r of run.results) {
+      expect(r.partialFingerprints?.[FINGERPRINT_KEY]).toMatch(/^[0-9a-f]{16}$/);
+      for (const l of r.locations ?? []) {
+        const { uri, uriBaseId } = l.physicalLocation.artifactLocation;
+        expect(uri).not.toMatch(/^[a-z][a-z0-9+.-]*:|^\//i);
+        expect(Object.keys(run.originalUriBaseIds ?? {})).toContain(uriBaseId);
+      }
+    }
+    expect(new Set(run.results.map((r) => r.partialFingerprints![FINGERPRINT_KEY])).size).toBe(run.results.length);
+  });
+
+  it("names the outside files by their file name under their own bases", () => {
+    const run = logs["a repo and the plan outside the checkout"].runs[0]!;
+    const uris = new Set(run.results.flatMap((r) => (r.locations ?? []).map((l) => `${l.physicalLocation.artifactLocation.uriBaseId} ${l.physicalLocation.artifactLocation.uri}`)));
+    expect(uris).toContain("PLANROOT plan.yaml");
+    expect(uris).toContain("CONFIGROOT tracking%20audit.yaml");
+    expect([...uris].some((u) => u.startsWith("api src/"))).toBe(true);
+    expect([...uris].some((u) => u.startsWith("%SRCROOT% src/"))).toBe(true);
+    expect(Object.keys(run.originalUriBaseIds!).sort()).toEqual(["%SRCROOT%", "CONFIGROOT", "PLANROOT", "api"]);
   });
 });
 
@@ -191,6 +350,15 @@ describe("destinationLines", () => {
       "  - { destination: posthog, format: posthog, source: more/*.json }",
     ].join("\n");
     expect(destinationLines(config)).toEqual({ posthog: 3, mixpanel: 5, amplitude: 9 });
+  });
+
+  it("keeps destinations named like Object properties", () => {
+    const text = "observed:\n  - { destination: __proto__, format: generic, source: a.json }\n  - { destination: constructor, format: generic, source: b.json }\n";
+    const lines = destinationLines(text);
+    expect(Object.hasOwn(lines, "__proto__")).toBe(true);
+    expect(lines["__proto__"]).toBe(2);
+    expect(lines.constructor).toBe(3);
+    expect(Object.keys(lines)).toEqual(["__proto__", "constructor"]);
   });
 
   it("reads JSON configs too", () => {

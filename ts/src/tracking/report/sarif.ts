@@ -140,9 +140,9 @@ export function toSarif(report: AuditReport, options: SarifOptions = {}): SarifL
   };
   const anchorFile = typeof options.anchorFile === "string" ? { path: options.anchorFile } : options.anchorFile;
   const fallback = (f: Finding): SarifLocation | undefined => {
-    if (f.evidence.plan && options.planFile) return fileLocation(options.planFile, PLAN_ROOT, options.planLines?.[f.evidence.plan.name] ?? 1);
+    if (f.evidence.plan && options.planFile) return fileLocation(options.planFile, PLAN_ROOT, lineIn(options.planLines, f.evidence.plan.name));
     const destination = f.destination ?? f.evidence.observed?.destination;
-    return anchorFile ? fileLocation(anchorFile, CONFIG_ROOT, (destination && options.anchorLines?.[destination]) || 1) : undefined;
+    return anchorFile ? fileLocation(anchorFile, CONFIG_ROOT, lineIn(options.anchorLines, destination)) : undefined;
   };
   const results = findings.map((f) => result(f, placeOf, fallback));
 
@@ -228,6 +228,16 @@ function location(c: SourceLocation, place: Place): SarifLocation {
       region: { startLine: c.line, ...(c.column >= 1 ? { startColumn: c.column } : {}) },
     },
   };
+}
+
+/**
+ * The line `lines` gives for `key`, else 1. Only own entries count: names come
+ * from plans and data, and an event called `constructor` must not pick up
+ * `Object.prototype.constructor` (a `null` startLine makes the log invalid).
+ */
+function lineIn(lines: Record<string, number> | undefined, key: string | undefined): number {
+  const line = lines && key !== undefined && Object.hasOwn(lines, key) ? lines[key] : undefined;
+  return typeof line === "number" && Number.isInteger(line) && line >= 1 ? line : 1;
 }
 
 /**
