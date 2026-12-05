@@ -58,9 +58,9 @@ The first blind score was 63.9% (92 of 144): two `sendGTMEvent` calls were missi
 |---|---|
 | `repo...` | Only these repos, e.g. `node eval/run.mjs hoppscotch budibase` |
 | `--json <file>` | Also write the full report: per-repo counts for both modes, totals per corpus set, and every missed, spurious, misnamed, mis-kinded call and property difference |
-| `--min-recall <0-1>` | Exit 1 when the first-run recall over all repos is below the threshold |
+| `--min-recall <0-1>` | Exit 1 when the first-run recall over all repos is below the threshold; exit 2 when the selected repos have no labelled calls (`node eval/run.mjs mattermost`), since there is no recall to compare |
 
-Exit codes: `0` scored, `1` below `--min-recall`, `2` nothing could be scored (no build, `EYD_CORPUS` unset, a repo missing from every corpus folder or present in two, corpus at the wrong commit, extractor not implemented, failing or returning calls that break the `TrackingCall` contract, such as absolute file paths). Before extracting anything, `run.mjs` checks that each checkout is at the labelled commit (read from its `.git`, when there is one) and that every labelled line still calls the labelled callee, so a checkout at the wrong commit fails fast instead of producing meaningless numbers.
+Exit codes: `0` scored, `1` below `--min-recall`, `2` nothing could be scored (no build, `EYD_CORPUS` unset, `--min-recall` on repos without labelled calls, a repo missing from every corpus folder or present in two, corpus at the wrong commit, extractor not implemented, failing or returning calls that break the `TrackingCall` contract, such as absolute file paths). Before extracting anything, `run.mjs` checks that each checkout is at the labelled commit (read from its `.git`, when there is one) and that every labelled line still calls the labelled callee, so a checkout at the wrong commit fails fast instead of producing meaningless numbers.
 
 Each repo is extracted alone, with `includeTests: true` (labels include calls in tests) and no destinations: once with no wrappers declared (first run) and once with the golden file's `wrappers`. A repo that declares none is extracted once and reported in both rows.
 
@@ -105,7 +105,7 @@ Labelled by reading the code and following constants across files by hand (impor
 
 ### Blind round 2
 
-lobehub, mattermost and papermark were labelled by reading their source only, before the extractor was built or run on them and without looking at any output for them; the labels were committed before the first run. Nothing in the extractor, its tests or its history refers to them. Keep them that way: a fix motivated by a miss here makes the repo part of the training set, so label a fresh blind set when that happens, as round 3 did to held-out round 1.
+lobehub, mattermost and papermark were labelled by reading their source only, before the extractor was built or run on them and without looking at any output for them; the labels were committed before the first run. Nothing in the extractor, its tests or its history refers to them. Keep them that way: a fix motivated by a miss here makes the repo part of the training set, so label a fresh blind set when that happens, as round 3 did to held-out round 1. `test/tracking/eval.test.ts` fails when anything under `src/` or `test/` (other than the eval tests) names a `blind2` repo, which also catches support for its own packages (`@lobehub/analytics`); a change that needs one moves that repo out of `blind2` first.
 
 One correction followed the first run: the papermark labels had missed two Google Tag Manager calls (`sendGTMEvent({ event })` from `@next/third-parties`), one of them in a labelled file, which the report's candidate wrappers pointed at. The code shows they are call sites under the rules below, so they were added in a commit of their own and `sendGTMEvent` declared; the extractor misses both on the first run, so the correction lowered its score (63.9% to 63.0%). No other label was changed after the run. Their samples:
 
@@ -182,7 +182,7 @@ Labels are pinned to a commit, so they never go stale by themselves. To move a r
 | near_duplicate_names | 2 | 1 | 1 | 0 | 0 | 100.0% | 100.0% |
 | unresolved_event_name | 23 | 23 | 18 | 2 | 3 | 78.3% | 91.3% |
 
-Measured with the audit at commit be81a79, with no stale labels (at 6deecb8, 46 `naming_convention` and 1 `near_duplicate_names` fired). Precision is real / labelled, and the last column (`lenient` in the output) counts debatable findings as real; the per-rule rows are the estimates (the total that `findings.mjs` also prints mixes rules sampled at different rates).
+Measured with the audit at commit be81a79 and again at 1297012 (unchanged), with no stale labels (at 6deecb8, 46 `naming_convention` and 1 `near_duplicate_names` fired). Precision is real / labelled, and the last column (`lenient` in the output) counts debatable findings as real; the per-rule rows are the estimates (the total that `findings.mjs` also prints mixes rules sampled at different rates).
 
 **What the labels mean.** Each sampled finding was checked against the code at its call sites (and, for property findings, at every call site of the event):
 

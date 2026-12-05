@@ -5,7 +5,8 @@
  * modes per repo: first run (no declared wrappers, the headline) and with the
  * wrappers the golden file declares. See README.md. Exit codes: 0 done,
  * 1 first-run recall below --min-recall, 2 nothing could be measured (bad
- * arguments, no build, corpus mismatch, extractor missing or failing).
+ * arguments, no build, corpus mismatch, extractor missing or failing,
+ * --min-recall on repos without labelled calls).
  */
 import { access, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -255,7 +256,12 @@ async function main(argv) {
   }
 
   const recall = totals.firstRun.all.metrics.recall;
-  if (cli.minRecall !== undefined && (recall === null || recall < cli.minRecall)) {
+  if (cli.minRecall !== undefined && recall === null) {
+    // Only look-alike files (such as mattermost's): nothing to gate on, which is not a low score.
+    console.error("--min-recall can't be checked: the selected repos have no labelled calls, so there is no recall to compare.");
+    return 2;
+  }
+  if (cli.minRecall !== undefined && recall !== null && recall < cli.minRecall) {
     console.error(`First-run recall ${percent(recall)} is below --min-recall ${percent(cli.minRecall)}`);
     return 1;
   }

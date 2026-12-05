@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -465,5 +465,26 @@ describe("golden labels", () => {
 
   it("rejects an unknown repo name", async () => {
     await expect(loadGoldens(GOLDEN_DIR, ["nope"])).rejects.toThrow("No golden labels for nope");
+  });
+
+  it("keep blind round 2 out of the extractor and its tests", async () => {
+    // eval/README.md: a fix motivated by a blind repo makes it part of the training set. Code or
+    // tests naming one (its repo or its own packages, such as @lobehub/analytics) mean the set
+    // is no longer blind: move it out of "blind2" and label a fresh blind set instead.
+    const blind = (await loadGoldens(GOLDEN_DIR)).filter((g) => corpusOf(g) === "blind2").map((g) => g.repo.toLowerCase());
+    expect(blind).toEqual(["lobehub", "mattermost", "papermark"]);
+    const root = fileURLToPath(new URL("../..", import.meta.url));
+    const hits: string[] = [];
+    for (const top of ["src", "test"]) {
+      for (const entry of await readdir(path.join(root, top), { recursive: true })) {
+        const file = `${top}/${entry.split(path.sep).join("/")}`;
+        // The eval tests list the golden repos by name on purpose.
+        if (/^test\/tracking\/eval[\w-]*\.test\.ts$/.test(file)) continue;
+        if (!(await stat(path.join(root, file))).isFile()) continue;
+        const text = (await readFile(path.join(root, file), "utf8")).toLowerCase();
+        hits.push(...blind.filter((repo) => text.includes(repo)).map((repo) => `${file} names ${repo}`));
+      }
+    }
+    expect(hits).toEqual([]);
   });
 });

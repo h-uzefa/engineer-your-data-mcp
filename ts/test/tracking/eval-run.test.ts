@@ -157,6 +157,29 @@ describe("run.mjs", () => {
     expect((await exec(["--min-recall", "0.5"], [original, heldout])).code).toBe(0);
   });
 
+  it("refuses --min-recall when the selected repos have no labelled calls, instead of calling an unmeasured recall too low", async () => {
+    const { root, original, exec } = await sandbox();
+    // Like mattermost: look-alike files only, so there is no recall to gate on.
+    const empty = { ...golden("empty", "blind2"), files: [{ file: "src/app.ts", calls: [] }] };
+    await writeFile(path.join(root, "eval", "golden", "empty.json"), JSON.stringify(empty));
+    await mkdir(path.join(original, "empty", "src"), { recursive: true });
+    await copyFile(APP, path.join(original, "empty", "src", "app.ts"));
+    const report = path.join(root, "out", "empty.json");
+
+    const result = await exec(["empty", "--min-recall", "0.5", "--json", report], [original]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("--min-recall can't be checked: the selected repos have no labelled calls");
+    expect(result.stderr).not.toContain("is below");
+    // The scores that could be measured are still printed and written.
+    expect(result.stdout).toContain("blind2 (1 repo, 0 labelled calls)");
+    // The stub's first-run call lands in a look-alike file: a false positive, still scored.
+    const totals = JSON.parse(await readFile(report, "utf8")).totals.firstRun.all;
+    expect(totals.counts).toMatchObject({ golden: 0, extracted: 1, matched: 0 });
+    expect(totals.metrics).toMatchObject({ recall: null, precision: 0 });
+    // Without the gate the same run is fine.
+    expect((await exec(["empty"], [original])).code).toBe(0);
+  });
+
   it("refuses a repo missing from every root or present in two", async () => {
     const { original, heldout, exec } = await sandbox();
     const missing = await exec([], [original]);
