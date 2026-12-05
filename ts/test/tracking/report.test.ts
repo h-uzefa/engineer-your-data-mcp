@@ -228,7 +228,7 @@ describe("toSarif", () => {
     expect(sarifProblems(toSarif(report), { requireLocations: true }).length).toBeGreaterThan(0);
   });
 
-  it("writes repos in repoUris with absolute file URIs and no base", () => {
+  it("writes repos outside the checkout relative to their own base, never as absolute file URIs", () => {
     const log = toSarif(
       makeReport([
         { rule: "unplanned_event", severity: "warning", event: "A", message: "m", evidence: { calls: [at("web", "src/a b.ts", 3)] } },
@@ -238,9 +238,20 @@ describe("toSarif", () => {
     ).runs[0]!;
     expect(log.results.map((r) => r.locations![0]!.physicalLocation.artifactLocation)).toEqual([
       { uri: "src/a%20b.ts", uriBaseId: "%SRCROOT%" },
-      { uri: "file:///private/tmp/corpus/api/lib/b.ts" },
+      { uri: "lib/b.ts", uriBaseId: "api" },
     ]);
-    expect(Object.keys(log.originalUriBaseIds ?? {})).toEqual(["%SRCROOT%"]);
+    expect(log.originalUriBaseIds).toEqual({
+      "%SRCROOT%": { description: { text: "Root of the repository the audit ran in." } },
+      api: { description: { text: 'Root of the "api" repository in the audit config, outside the repository the audit ran in.' } },
+    });
+    expect(JSON.stringify(log)).not.toContain("file:");
+  });
+
+  it("gives a lone repo outside the checkout its own base instead of %SRCROOT%", () => {
+    const log = toSarif(makeReport([{ rule: "unplanned_event", severity: "warning", event: "A", message: "m", evidence: { calls: [at("api", "lib/b.ts", 4)] } }]), {
+      repoUris: { api: "file:///srv/api" },
+    }).runs[0]!;
+    expect(log.results[0]!.locations![0]!.physicalLocation.artifactLocation).toEqual({ uri: "lib/b.ts", uriBaseId: "api" });
   });
 
   it("points results about a planned event at its line in the plan, and data results at their destination in the config", () => {
@@ -259,14 +270,19 @@ describe("toSarif", () => {
     expect(byRule).toContain("planned_not_in_code Report Downloaded -> plans/tracking-plan.yaml:40");
     expect(byRule).toContain("planned_not_observed Report Downloaded -> plans/tracking-plan.yaml:40");
     expect(byRule).toContain("observed_not_in_code Old Onboarding Step -> tracking.config.yaml:12");
-    // A plan entry without a known line falls back to the top of the plan; an absolute plan URI is kept as is.
+    // A plan entry without a known line falls back to the top of the plan; a plan outside the checkout keeps only its name.
     const elsewhere = toSarif(
-      makeReport([{ rule: "planned_not_in_code", severity: "warning", event: "X", message: "m", evidence: { plan: { name: "X", source: "yaml" } } }]),
-      { anchorFile: "c.yaml", planFile: { uri: "file:///plans/plan.yaml" } },
+      makeReport([
+        { rule: "planned_not_in_code", severity: "warning", event: "X", message: "m", evidence: { plan: { name: "X", source: "yaml" } } },
+        { rule: "observed_not_in_code", severity: "warning", event: "Y", destination: "posthog", message: "m", evidence: {} },
+      ]),
+      { anchorFile: { uri: "file:///etc/audit/tracking%20config.yaml" }, anchorLines: { posthog: 7 }, planFile: { uri: "file:///plans/plan.yaml" } },
     ).runs[0]!;
-    expect(elsewhere.results[0]!.locations).toEqual([
-      { physicalLocation: { artifactLocation: { uri: "file:///plans/plan.yaml" }, region: { startLine: 1 } } },
+    expect(elsewhere.results.map((r) => r.locations)).toEqual([
+      [{ physicalLocation: { artifactLocation: { uri: "plan.yaml", uriBaseId: "PLANROOT" }, region: { startLine: 1 } } }],
+      [{ physicalLocation: { artifactLocation: { uri: "tracking%20config.yaml", uriBaseId: "CONFIGROOT" }, region: { startLine: 7 } } }],
     ]);
+    expect(Object.keys(elsewhere.originalUriBaseIds ?? {})).toEqual(["CONFIGROOT", "PLANROOT"]);
     expect(sarifProblems({ ...toSarif(makeReport([])), runs: [elsewhere] }, { requireLocations: true })).toEqual([]);
   });
 

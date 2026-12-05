@@ -74,6 +74,61 @@ export function isAutoEvent(name: string): boolean {
 }
 
 /**
+ * GA4's recommended event names, from Google's event reference. GA4 only fills its
+ * built-in reports (ecommerce, lead and game funnels) when events use these exact
+ * names, so they are never held to a team's own naming style.
+ */
+export const GA4_RECOMMENDED_EVENTS: ReadonlySet<string> = new Set([
+  "ad_impression",
+  "add_payment_info",
+  "add_shipping_info",
+  "add_to_cart",
+  "add_to_wishlist",
+  "begin_checkout",
+  "campaign_details",
+  "close_convert_lead",
+  "close_unconvert_lead",
+  "disqualify_lead",
+  "earn_virtual_currency",
+  "exception",
+  "generate_lead",
+  "join_group",
+  "level_end",
+  "level_start",
+  "level_up",
+  "login",
+  "page_view",
+  "post_score",
+  "purchase",
+  "qualify_lead",
+  "refund",
+  "remove_from_cart",
+  "screen_view",
+  "search",
+  "select_content",
+  "select_item",
+  "select_promotion",
+  "share",
+  "sign_up",
+  "spend_virtual_currency",
+  "tutorial_begin",
+  "tutorial_complete",
+  "unlock_achievement",
+  "view_cart",
+  "view_item",
+  "view_item_list",
+  "view_promotion",
+  "view_search_results",
+  "working_lead",
+]);
+
+/**
+ * Styles GA4 cannot store: its event names may only hold letters, digits and
+ * underscores, so a call that only sends to GA4 is never asked to use them.
+ */
+export const STYLES_GA4_REJECTS: ReadonlySet<NamingStyle> = new Set(["Title Case", "Sentence case", "lower case", "kebab-case"]);
+
+/**
  * Split a namespace prefix such as `ai_gateway:` or `App: ` off a name, so
  * `ai_gateway:api_key_created` is judged as `api_key_created`.
  */
@@ -210,6 +265,13 @@ function oneEditApart(a: string, b: string): boolean {
 export const MIN_LENGTH_FOR_TYPO = 8;
 
 /**
+ * Longer keys are only matched up to case, spacing and punctuation: event
+ * names are far shorter, and indexing the typos of a key takes time and memory
+ * quadratic in its length (a few generated names of 100,000 characters took minutes).
+ */
+export const MAX_LENGTH_FOR_TYPO = 200;
+
+/**
  * How far apart two names are when they look like the same event, else
  * undefined: 0 when equal once case, spaces and punctuation are ignored,
  * 1 for a one-character typo.
@@ -221,7 +283,7 @@ export const MIN_LENGTH_FOR_TYPO = 8;
 export function similarity(a: string, b: string, ka = nameKey(a), kb = nameKey(b), typoMinLength = MIN_LENGTH_FOR_TYPO): 0 | 1 | undefined {
   if (a === b || !ka || !kb) return undefined;
   if (ka === kb) return 0;
-  if (Math.min(ka.length, kb.length) < typoMinLength || !oneEditApart(ka, kb)) return undefined;
+  if (Math.min(ka.length, kb.length) < typoMinLength || Math.max(ka.length, kb.length) > MAX_LENGTH_FOR_TYPO || !oneEditApart(ka, kb)) return undefined;
   if (ka.replace(/\p{N}+/gu, "") === kb.replace(/\p{N}+/gu, "") || differInOneShortWord(a, b)) return undefined;
   return 1;
 }
@@ -289,7 +351,7 @@ export class NameIndex {
 /** The key itself and every string with one character removed. */
 function deletions(key: string, typoMinLength: number): Set<string> {
   const out = new Set([key]);
-  if (key.length >= typoMinLength) for (let i = 0; i < key.length; i++) out.add(key.slice(0, i) + key.slice(i + 1));
+  if (key.length >= typoMinLength && key.length <= MAX_LENGTH_FOR_TYPO) for (let i = 0; i < key.length; i++) out.add(key.slice(0, i) + key.slice(i + 1));
   return out;
 }
 
@@ -316,7 +378,7 @@ export function patternMatcher(pattern: string): NameMatcher | undefined {
  * start it and the last end it; the parts between are found left to right,
  * since the leftmost match leaves the most room for the rest.
  */
-function wildcardMatch(parts: readonly string[], name: string): boolean {
+export function wildcardMatch(parts: readonly string[], name: string): boolean {
   const first = parts[0]!;
   if (parts.length === 1) return name === first;
   const last = parts.at(-1)!;

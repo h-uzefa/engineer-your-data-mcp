@@ -1,11 +1,13 @@
 import type {
   AuditConfig,
+  CandidateWrapper,
   EventNameRef,
   ObservedEvent,
   ObservedProperty,
   PlannedEvent,
   PlannedProperty,
   PropertyRef,
+  RepoCoverage,
   TrackingCall,
   ValueKind,
 } from "../../../../src/tracking/types.js";
@@ -24,6 +26,8 @@ export interface CallOptions {
   open?: boolean;
   isTest?: boolean;
   destinations?: string[];
+  /** Rules a `// tracking-audit-ignore` comment at the call silences. */
+  suppress?: TrackingCall["suppress"];
 }
 
 let nextLine = 1;
@@ -46,6 +50,7 @@ export function call(event: string | EventNameRef, options: CallOptions = {}): T
     properties: Object.entries(options.props ?? {}).map(([name, value]) => prop(name, value)),
     propertiesOpen: options.open ?? false,
     isTest: options.isTest ?? false,
+    ...(options.suppress ? { suppress: options.suppress } : {}),
   };
 }
 
@@ -115,4 +120,30 @@ export const GENERATED_AT = "2026-12-01T12:00:00Z";
 
 export function input(parts: Partial<AuditInput> = {}): AuditInput {
   return { calls: [], config: config(), generatedAt: GENERATED_AT, ...parts };
+}
+
+/** Coverage of a repo that was read fully and sends events, with `overrides`. */
+export function coverage(repo: string, overrides: Partial<RepoCoverage> = {}): RepoCoverage {
+  return {
+    repo,
+    filesScanned: 120,
+    unsupportedFiles: {},
+    parseFailures: 0,
+    callSites: 10,
+    wrappersDiscovered: 1,
+    silentAnalyticsImports: [],
+    candidateWrappers: [],
+    ...overrides,
+  };
+}
+
+/** A function that looks like a tracking call, taking the event name in `property` of its first argument. */
+export function candidate(callee: string, callSites: number, property = "type"): CandidateWrapper {
+  return {
+    callee,
+    callSites,
+    example: { repo: "web", file: "src/editor/save.ts", line: 42, column: 3 },
+    reason: `${callSites} calls pass an event-like name in property \`${property}\``,
+    suggestedWrapper: { callee, event: { arg: 0, property } },
+  };
 }

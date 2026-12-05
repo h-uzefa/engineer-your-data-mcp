@@ -3,13 +3,17 @@ import { UserError } from "../../engine/workspace.js";
 import type {
   AuditConfig,
   AuditReport,
+  CandidateWrapper,
   DestinationTransform,
   EventNameRef,
+  Finding,
   FindingRule,
+  IgnoreEntry,
   NamingStyle,
   ObservedEvent,
   PlannedEvent,
   PropertyRef,
+  RepoCoverage,
   SourceLocation,
   Thresholds,
   TrackingCall,
@@ -22,6 +26,9 @@ import { NAMING_STYLES } from "./names.js";
 // no longer satisfy fails the type check instead of drifting silently.
 
 const valueKind = z.enum(["string", "number", "boolean", "null", "object", "array", "unknown"] satisfies ValueKind[]);
+const ruleId = z.enum(Object.keys(RULES) as [FindingRule, ...FindingRule[]]);
+const severity = z.enum(["error", "warning", "info"] satisfies Finding["severity"][]);
+const namingStyle = z.enum(NAMING_STYLES as readonly [NamingStyle, ...NamingStyle[]]);
 const plannedKind = z.enum(["string", "number", "boolean", "object", "array"]);
 const scalar = z.union([z.string(), z.number(), z.boolean()]);
 
@@ -56,6 +63,7 @@ const trackingCall: z.ZodType<TrackingCall> = z.object({
   properties: z.array(propertyRef),
   propertiesOpen: z.boolean(),
   isTest: z.boolean(),
+  suppress: z.array(z.union([ruleId, z.literal("*")])).optional(),
 });
 
 const plannedEvent: z.ZodType<PlannedEvent> = z.object({
@@ -100,11 +108,14 @@ const transform: z.ZodType<DestinationTransform> = z.discriminatedUnion("type", 
 
 /** The parts of `AuditConfig` the rules read. */
 export interface RulesConfig {
-  repos: { name: string; group?: string }[];
+  repos: { name: string; group?: string; naming?: NamingStyle | "off" }[];
   destinations: AuditConfig["destinations"];
   naming?: NamingStyle;
   includeTests: boolean;
   thresholds?: Partial<Thresholds>;
+  rules?: AuditConfig["rules"];
+  ignore?: IgnoreEntry[];
+  planCoverage?: "full" | "partial";
 }
 
 /** Defaults for `AuditConfig.thresholds`. */
@@ -116,12 +127,58 @@ const thresholds: z.ZodType<Partial<Thresholds>> = z.object({
   typoMinLength: z.number().int().min(1).optional(),
 });
 
+const ignoreEntry: z.ZodType<IgnoreEntry> = z
+  .object({
+    rule: ruleId.optional(),
+    event: z.string().min(1).optional(),
+    property: z.string().min(1).optional(),
+    path: z.string().min(1).optional(),
+    reason: z.string().optional(),
+  })
+  // An entry with nothing to match would leave out every finding.
+  .refine((e) => e.rule !== undefined || e.event !== undefined || e.property !== undefined || e.path !== undefined, {
+    message: "an ignore entry needs at least one of rule, event, property or path",
+  });
+
 const rulesConfig: z.ZodType<RulesConfig> = z.object({
-  repos: z.array(z.object({ name: z.string(), group: z.string().optional() })),
+  repos: z.array(z.object({ name: z.string(), group: z.string().optional(), naming: z.union([namingStyle, z.literal("off")]).optional() })),
   destinations: z.record(z.string(), z.object({ transforms: z.array(transform), ignoreEvents: z.array(z.string()).optional() })),
-  naming: z.enum(NAMING_STYLES as readonly [NamingStyle, ...NamingStyle[]]).optional(),
+  naming: namingStyle.optional(),
   includeTests: z.boolean(),
   thresholds: thresholds.optional(),
+  rules: z.partialRecord(ruleId, z.union([severity, z.literal("off")])).optional(),
+  ignore: z.array(ignoreEntry).optional(),
+  planCoverage: z.enum(["full", "partial"]).optional(),
+});
+
+const count = z.number().int().min(0);
+const argIndex = z.number().int().min(0);
+
+const wrapper: z.ZodType<AuditConfig["wrappers"][number]> = z.object({
+  callee: z.string().min(1),
+  event: z.object({ arg: argIndex, property: z.string().optional() }),
+  properties: z.object({ arg: argIndex, property: z.string().optional() }).optional(),
+  destinations: z.array(z.string()).optional(),
+  returnedBy: z.string().optional(),
+});
+
+const candidateWrapper: z.ZodType<CandidateWrapper> = z.object({
+  callee: z.string(),
+  callSites: count,
+  example: sourceLocation,
+  reason: z.string(),
+  suggestedWrapper: wrapper,
+});
+
+const repoCoverage: z.ZodType<RepoCoverage> = z.object({
+  repo: z.string(),
+  filesScanned: count,
+  unsupportedFiles: z.record(z.string(), count),
+  parseFailures: count,
+  callSites: count,
+  wrappersDiscovered: count,
+  silentAnalyticsImports: z.array(z.string()),
+  candidateWrappers: z.array(candidateWrapper),
 });
 
 const auditInput = z.object({
@@ -131,6 +188,7 @@ const auditInput = z.object({
   config: rulesConfig,
   generatedAt: z.iso.datetime({ offset: true }),
   warnings: z.array(z.string()).optional(),
+  coverage: z.array(repoCoverage).optional(),
 });
 
 export interface ParsedInput {
@@ -140,6 +198,7 @@ export interface ParsedInput {
   config: RulesConfig;
   generatedAt: string;
   warnings?: string[];
+  coverage?: RepoCoverage[];
 }
 
 /** Validate audit input, which may come from JSON (MCP, CI), with a readable error. */
@@ -147,7 +206,6 @@ export function parseInput(input: unknown): ParsedInput {
   return parse(auditInput, input, "audit input");
 }
 
-const count = z.number().int().min(0);
 const auditReport: z.ZodType<AuditReport> = z.object({
   generatedAt: z.string(),
   summary: z.object({
@@ -160,8 +218,9 @@ const auditReport: z.ZodType<AuditReport> = z.object({
   }),
   findings: z.array(
     z.object({
-      rule: z.enum(Object.keys(RULES) as [FindingRule, ...FindingRule[]]),
-      severity: z.enum(["error", "warning", "info"]),
+      fingerprint: z.string().min(1).optional(),
+      rule: ruleId,
+      severity,
       event: z.string().optional(),
       property: z.string().optional(),
       destination: z.string().optional(),
@@ -176,6 +235,8 @@ const auditReport: z.ZodType<AuditReport> = z.object({
   ),
   // Reports written before warnings were part of the contract have none.
   warnings: z.array(z.string()).default([]),
+  coverage: z.array(repoCoverage).optional(),
+  suppressed: z.object({ byRuleConfig: count, byIgnore: count, byComment: count, byBaseline: count }).optional(),
 });
 
 /** Validate a report before rendering it, since it may be read back from JSON. */

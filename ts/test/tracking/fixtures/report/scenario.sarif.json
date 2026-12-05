@@ -159,10 +159,10 @@
                 "text": "Event name breaks the naming convention"
               },
               "fullDescription": {
-                "text": "An event name does not follow the configured naming style, or the style most names in its repo use. Namespace prefixes such as `area:` are ignored."
+                "text": "An event name does not follow the naming style configured for its repo (`repos[].naming`, else `naming`), or the style most names in its repo use. Namespace prefixes such as `area:` are ignored, and so are GA4's recommended event names (`purchase`, `sign_up`...) and, against styles GA4 cannot store (Title Case, Sentence case, lower case, kebab-case), calls that only send to GA4."
               },
               "help": {
-                "text": "An event name does not follow the configured naming style, or the style most names in its repo use. Namespace prefixes such as `area:` are ignored."
+                "text": "An event name does not follow the naming style configured for its repo (`repos[].naming`, else `naming`), or the style most names in its repo use. Namespace prefixes such as `area:` are ignored, and so are GA4's recommended event names (`purchase`, `sign_up`...) and, against styles GA4 cannot store (Title Case, Sentence case, lower case, kebab-case), calls that only send to GA4."
               },
               "defaultConfiguration": {
                 "level": "note"
@@ -259,6 +259,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "94abdf0f25a502b1"
+          },
           "properties": {
             "event": "Signed Up",
             "property": "method",
@@ -289,6 +292,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "7a7c93bdf66cd8ca"
+          },
           "properties": {
             "event": "Invite Sent",
             "property": "count",
@@ -319,6 +325,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "18f435822d1dd368"
+          },
           "properties": {
             "event": "Signed Up",
             "property": "method",
@@ -349,6 +358,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "9dae7a42b86d72d4"
+          },
           "properties": {
             "event": "Billing Updated"
           }
@@ -398,6 +410,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "22c511ac1dcc1618"
+          },
           "properties": {
             "event": "Search Performed"
           }
@@ -423,6 +438,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "59767eb982dcdcce"
+          },
           "properties": {
             "event": "Sign Up Completed"
           }
@@ -448,6 +466,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "47ee99f031a451db"
+          },
           "properties": {
             "event": "Signup Completed"
           }
@@ -473,6 +494,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "11e6350b91db8014"
+          },
           "properties": {
             "event": "api_key_created"
           }
@@ -498,6 +522,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "3a096a30fbd96e22"
+          },
           "properties": {
             "event": "export_finished"
           }
@@ -523,6 +550,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "aa074e0ef41ce042"
+          },
           "properties": {
             "event": "settings_saved"
           }
@@ -548,6 +578,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "bbb83400debe8a63"
+          },
           "properties": {
             "event": "webhook_failed"
           }
@@ -573,6 +606,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "0fd5cd6b48fd60e3"
+          },
           "properties": {
             "event": "workspace_deleted"
           }
@@ -598,6 +634,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "cc05f7bad582554a"
+          },
           "properties": {
             "event": "Legacy Export Clicked",
             "plan": {
@@ -612,6 +651,9 @@
           "level": "warning",
           "message": {
             "text": "`Report Downloaded` is in the tracking plan but no audited call site sends it. 3 call sites with unresolved event names may send it. Fix: Instrument `Report Downloaded`, or mark it deprecated in the plan if it is no longer needed."
+          },
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "e3b800e2c115bb3f"
           },
           "properties": {
             "event": "Report Downloaded",
@@ -642,6 +684,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "c02b328224f9965a"
+          },
           "properties": {
             "event": "Project Created",
             "property": "projectName",
@@ -672,6 +717,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "dad7118edfaceef9"
+          },
           "properties": {
             "event": "Checkout Started",
             "destination": "mixpanel",
@@ -688,6 +736,9 @@
           "message": {
             "text": "`Report Downloaded` is planned for `mixpanel` but did not arrive in its exported data (2026-11-01 to 2026-11-30). No audited call site sends it either. Fix: Instrument `Report Downloaded` first, or mark it deprecated in the plan."
           },
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "0f11a966cd2161a1"
+          },
           "properties": {
             "event": "Report Downloaded",
             "destination": "mixpanel",
@@ -703,6 +754,9 @@
           "level": "warning",
           "message": {
             "text": "`Old Onboarding Step` arrived at `mixpanel` (30 events, last seen 2026-11-30) but no audited call site sends it. 3 call sites with unresolved event names may send it. Fix: Add the repo that sends it to the audit, or stop sending it if it is obsolete."
+          },
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "40d97e1d9f119475"
           },
           "properties": {
             "event": "Old Onboarding Step",
@@ -736,6 +790,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "9a105f3db6bdaf75"
+          },
           "properties": {
             "event": "Project Created",
             "property": "project_id",
@@ -785,6 +842,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "fa790ccf2ff4b391"
+          },
           "properties": {
             "event": "Signed Up",
             "property": "plan",
@@ -806,7 +866,7 @@
           "ruleIndex": 9,
           "level": "note",
           "message": {
-            "text": "`Billing Updated` does not follow snake_case, the style of 5 of 6 event names in `api`. Fix: Rename it to `billing_updated`."
+            "text": "`Billing Updated` does not follow snake_case, the style of 5 of 6 event names in `api`. Fix: Use `billing_updated` for new events; to rename an existing event, add an alias or a rename in the destination so its history is kept."
           },
           "locations": [
             {
@@ -822,6 +882,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "5b3d2b568964bd64"
+          },
           "properties": {
             "event": "Billing Updated"
           }
@@ -831,7 +894,7 @@
           "ruleIndex": 9,
           "level": "note",
           "message": {
-            "text": "`settings_saved` does not follow Title Case, the style of 8 of 9 event names in `web`. Fix: Rename it to `Settings Saved`."
+            "text": "`settings_saved` does not follow Title Case, the style of 8 of 9 event names in `web`. Fix: Use `Settings Saved` for new events; to rename an existing event, add an alias or a rename in the destination so its history is kept."
           },
           "locations": [
             {
@@ -847,6 +910,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "cffe18b2a7b7ca14"
+          },
           "properties": {
             "event": "settings_saved"
           }
@@ -856,7 +922,7 @@
           "ruleIndex": 10,
           "level": "note",
           "message": {
-            "text": "`Sign Up Completed` (1 call site) and `Signup Completed` (1 call site) differ only in case, spacing or punctuation, so one event is likely tracked under 2 names. Fix: Use `Sign Up Completed` everywhere and rename `Signup Completed`, unless they really are different events."
+            "text": "`Sign Up Completed` (1 call site) and `Signup Completed` (1 call site) differ only in case, spacing or punctuation, so one event is likely tracked under 2 names. Fix: Use `Sign Up Completed` everywhere and rename `Signup Completed`, unless they really are different events; add an alias or a rename in the destination so the history of the old names is kept."
           },
           "locations": [
             {
@@ -872,6 +938,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "ab66adefcc3f44cd"
+          },
           "properties": {
             "event": "Sign Up Completed"
           }
@@ -897,6 +966,9 @@
               }
             }
           ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "861c13832b81bcd2"
+          },
           "properties": {
             "event": "Search Performed",
             "property": "results"
@@ -907,7 +979,7 @@
           "ruleIndex": 12,
           "level": "note",
           "message": {
-            "text": "`EVENTS.TOUR_DONE` passed to `analytics.track` did not resolve to a string at 1 call site, so it is not checked. Fix: Define `EVENTS.TOUR_DONE` with a string value in an audited repo; if it comes from a shared package, add that repo to the audit config."
+            "text": "`EVENTS.TOUR_DONE` passed to `analytics.track` did not resolve to a string at 1 call site, so it is not checked. Fix: Define `EVENTS.TOUR_DONE` with a string value in an audited repo. If it comes from an installed package, list the package under `resolvePackages` in the audit config; if it comes from another repo, add that repo to the audit."
           },
           "locations": [
             {
@@ -922,7 +994,10 @@
                 }
               }
             }
-          ]
+          ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "a568e8e8dc54564a"
+          }
         },
         {
           "ruleId": "unresolved_event_name",
@@ -956,7 +1031,10 @@
                 }
               }
             }
-          ]
+          ],
+          "partialFingerprints": {
+            "trackingAuditFingerprint/v1": "2a52848e48078d2f"
+          }
         }
       ]
     }

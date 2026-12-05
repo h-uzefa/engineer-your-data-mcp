@@ -1,10 +1,12 @@
-import type { AuditConfig, AuditReport, Finding, ObservedEvent, PlannedEvent, TrackingCall } from "../types.js";
-import { buildContext, compareFindings } from "./context.js";
+import type { AuditConfig, AuditReport, Finding, ObservedEvent, PlannedEvent, RepoCoverage, TrackingCall } from "../types.js";
+import { buildContext, callsBehind, compareFindings, sha1 } from "./context.js";
+import { coverageWarnings } from "./coverage.js";
 import { dataRules } from "./data.js";
 import { hygieneRules } from "./hygiene.js";
 import { parseInput } from "./input.js";
 import { planRules } from "./plan.js";
 
+export { applyBaseline } from "./baseline.js";
 export { RULES, RULE_ORDER, SEVERITY_ORDER, type RuleInfo } from "./catalog.js";
 export { MAX_EVIDENCE_CALLS } from "./context.js";
 
@@ -17,6 +19,8 @@ export interface AuditInput {
   generatedAt: string;
   /** Problems reading the inputs, carried into the report as they are. */
   warnings?: string[];
+  /** What the extractor could and could not read per repo; copied to the report and turned into warnings. */
+  coverage?: RepoCoverage[];
 }
 
 /**
@@ -28,6 +32,23 @@ export interface AuditInput {
  * and "not in code" rules need at least one configured repo or call. Test
  * calls are ignored unless `config.includeTests`.
  *
+ * Every finding gets a `fingerprint` (see `fingerprintOf`), unique within the
+ * report. Then, in this order:
+ * - `config.rules`: a rule set to "off" is left out, a severity replaces the rule's own;
+ * - `// tracking-audit-ignore` comments (`TrackingCall.suppress`) and `config.ignore`
+ *   entries silence call sites. Findings of the rules in `CALL_LEVEL_RULES` drop
+ *   the silenced call sites (their messages count only the rest) and are left out
+ *   when none remain; other findings are left out only when every call site they
+ *   list is silenced. Findings without call sites are left out by an ignore entry
+ *   without `path` that matches them;
+ * - `config.planCoverage: partial` skips planned_not_in_code, with a warning.
+ * What each mechanism left out is counted in `suppressed`.
+ *
+ * With `coverage`, the report carries it and warns about repos with no files
+ * scanned or no calls found, unsupported languages, analytics imports with no
+ * recognised call, and candidate wrappers; when no call site is in scope at all
+ * the first warning says the report is not a clean pass.
+ *
  * Summary counts: `distinctEvents` counts exact names plus template patterns;
  * `unresolvedCallSites` counts calls whose exact name is unknown (dynamic,
  * unresolved constants, templates); `observedEvents` counts distinct names
@@ -38,9 +59,12 @@ export interface AuditInput {
 export function runAudit(input: AuditInput): AuditReport {
   const parsed = parseInput(input);
   const ctx = buildContext(parsed);
-  const findings = [...planRules(ctx), ...dataRules(ctx), ...hygieneRules(ctx)].sort(compareFindings);
+  const all = [...planRules(ctx), ...dataRules(ctx), ...hygieneRules(ctx)].sort(compareFindings);
+  makeUnique(all);
+  const findings = ctx.suppression.apply(all, callsBehind).sort(compareFindings);
   const bySeverity: Record<Finding["severity"], number> = { error: 0, warning: 0, info: 0 };
   for (const f of findings) bySeverity[f.severity]++;
+  const coverage = parsed.coverage ? coverageWarnings(parsed.coverage, { inScope: ctx.calls.length, total: parsed.calls.length }) : [];
   return {
     generatedAt: parsed.generatedAt,
     summary: {
@@ -52,6 +76,22 @@ export function runAudit(input: AuditInput): AuditReport {
       findings: bySeverity,
     },
     findings,
-    warnings: [...(parsed.warnings ?? [])],
+    warnings: [...coverage, ...(parsed.warnings ?? []), ...ctx.warnings],
+    ...(parsed.coverage ? { coverage: parsed.coverage } : {}),
+    suppressed: { ...ctx.suppression.counts, byBaseline: 0 },
   };
+}
+
+/**
+ * Fingerprints are built to differ, but a repeat would make a baseline hide
+ * both findings; later ones (in report order) get a derived fingerprint.
+ */
+function makeUnique(findings: Finding[]): void {
+  const seen = new Map<string, number>();
+  for (const f of findings) {
+    const fingerprint = f.fingerprint!;
+    const n = seen.get(fingerprint) ?? 0;
+    seen.set(fingerprint, n + 1);
+    if (n) f.fingerprint = sha1(`${fingerprint}#${n}`);
+  }
 }
