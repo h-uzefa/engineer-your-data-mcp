@@ -264,6 +264,8 @@ export interface AuditConfig {
      * (directly or through a type alias or object type in the same file), and no other `capture(...)`.
      */
     returnedBy?: string;
+    /** Repos (by `repos[].name`) this wrapper applies to; default every repo in the config. */
+    repos?: string[];
   }[];
   /**
    * Destination names are compared case-insensitively across code, plan, config and observed data.
@@ -342,9 +344,12 @@ export type FindingRule =
 
 export interface Finding {
   /**
-   * Stable identity for baselines and SARIF partialFingerprints: a hash of rule, event, property,
-   * destination and the repo/file of the first call site, but not line numbers, so it survives
-   * unrelated edits. Set by runAudit on every finding it returns.
+   * Stable identity for baselines and SARIF partialFingerprints, so it survives unrelated edits.
+   * Findings about an event as a whole (e.g. unplanned_event, property_missing across call sites,
+   * naming_convention, planned_* and observed_*) hash rule, event, property, destination and the
+   * repo or group only: fixing one of several call sites, or moving code, must not make the rest
+   * look new. Findings inherently about one call site (unresolved_event_name) also hash its
+   * repo/file, never line numbers. Set by runAudit on every finding it returns.
    */
   fingerprint?: string;
   rule: FindingRule;
@@ -387,6 +392,18 @@ export interface AuditReport {
   warnings: string[];
   /** Per-repo coverage; set by runAudit whenever extraction coverage was passed in. */
   coverage?: RepoCoverage[];
+  /**
+   * Set by applyBaseline: how many findings were already in the baseline and how many are new,
+   * so "no new findings" is distinguishable from "no baseline applied".
+   */
+  baseline?: { knownFindings: number; newFindings: number };
   /** Findings left out, by mechanism, so a quiet report is explainable. */
-  suppressed?: { byRuleConfig: number; byIgnore: number; byComment: number; byBaseline: number };
+  suppressed?: {
+    byRuleConfig: number;
+    byIgnore: number;
+    byComment: number;
+    byBaseline: number;
+    /** Each config ignore entry with how many findings it removed, so ignores (and their reasons) stay reviewable. */
+    ignored?: { entry: IgnoreEntry; matched: number }[];
+  };
 }
