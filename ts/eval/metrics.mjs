@@ -257,7 +257,8 @@ export function evaluateRepo(golden, calls) {
       else result.wrongKinds.push({ file, line, expected: g.kind, actual: a.event.kind });
 
       const goldenProps = new Set(g.properties);
-      const actualProps = new Set(a.properties.map((p) => p.name));
+      // Labels list the keys written at the call site, not those a wrapper adds (`addedBy`).
+      const actualProps = new Set(a.properties.filter((p) => !p.addedBy).map((p) => p.name));
       const missing = [...goldenProps].filter((p) => !actualProps.has(p));
       const extra = [...actualProps].filter((p) => !goldenProps.has(p));
       counts.goldenProperties += goldenProps.size;

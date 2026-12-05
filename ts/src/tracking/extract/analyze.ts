@@ -22,6 +22,7 @@ import { extractScripts } from "./files.js";
 import { GTAG, isServerPackage, isSinkFunction, isSinkMethod, sdkForGlobal, sdkForPackage, type Destination } from "./sdks.js";
 import {
   lineStartsOf,
+  paramKey,
   type CallRecord,
   type ExportEntry,
   type FileSummary,
@@ -60,7 +61,7 @@ export function analyzeFile(file: FileRef, text: string, options: AnalyzeOptions
   let code = text;
   let filename = file.abs;
   if (/\.(vue|svelte)$/.test(file.abs)) {
-    const scripts = extractScripts(text, options.handlers);
+    const scripts = extractScripts(text, options.handlers, file.abs.endsWith(".vue") ? "vue" : "svelte");
     if (!scripts) return { ok: true, summary: emptySummary(file, text) };
     code = scripts.code;
     filename = `${file.abs}.${scripts.lang}`;
@@ -105,6 +106,7 @@ function emptySummary(file: FileRef, text: string): FileSummary {
     sdkImports: new Set(),
     sdkServer: new Set(),
     classes: new Map(),
+    returns: new Map(),
   };
 }
 
@@ -166,6 +168,8 @@ const MAX_DEPTH = 12;
 const MAX_ARGS = 6;
 /** Calls whose result is the object passed in: lets `Object.freeze({...})` and `defineEvents({...})` registries resolve. */
 const PASS_THROUGH = /^(Object\.(freeze|seal)|define[A-Z]\w*)$/;
+/** Utility types whose members are those of their first type argument (narrowed, but never renamed). */
+const UTILITY_TYPES = new Set(["Omit", "Pick", "Partial", "Required", "Readonly", "NonNullable"]);
 /** Calls that return the function they're given: higher-order components and React's `useCallback`. */
 const FUNCTION_WRAPPERS = /^((React\.)?(forwardRef|memo|useCallback)|observer)$/;
 
@@ -179,6 +183,8 @@ class Analyzer {
   private readonly meta = new Map<number, FnMeta>();
   /** Type aliases and interfaces declared in this file, by name: what typed parameters resolve through. */
   private readonly typeDecls = new Map<string, Node>();
+  /** Parameter defaults by function, recorded while binding parameters (see {@link FnInfo.defaults}). */
+  private readonly paramDefaults = new Map<number, Map<string, Val>>();
 
   constructor(
     file: FileRef,
@@ -312,7 +318,8 @@ class Analyzer {
     }
   }
 
-  private bindParams(fn: Fn, scope: Scope): void {
+  /** `contextual`: parameter types the function gets from where it is written, when its own parameters are untyped. */
+  private bindParams(fn: Fn, scope: Scope, contextual?: readonly (Node | undefined)[]): void {
     let index = 0;
     for (const p of fn.params as ParamPattern[]) {
       if (index === 0 && p.type === "Identifier" && p.name === "this") continue;
@@ -325,7 +332,7 @@ class Analyzer {
           });
         else this.bindPattern(p.argument, "other", scope, undefined, []);
       } else if (p.type === "TSParameterProperty") this.bindParam(p.parameter, fn.start, index, [], scope);
-      else this.bindParam(p, fn.start, index, [], scope);
+      else this.bindParam(p, fn.start, index, [], scope, contextual?.[index]);
       index++;
     }
   }
@@ -341,10 +348,15 @@ class Analyzer {
       case "Identifier":
         this.bind(scope, p.name, { k: "param", param: { fn, index, path, rest: false }, types: type ? this.typeRefNames(type) : [], typeNode: type });
         break;
-      case "AssignmentPattern":
+      case "AssignmentPattern": {
         this.visit(p.right, scope);
+        // `(name = "Default")` or `({ eventName = "Default" })`: what a caller leaving the argument out sends.
+        let defaults = this.paramDefaults.get(fn);
+        if (!defaults) this.paramDefaults.set(fn, (defaults = new Map()));
+        defaults.set(paramKey(index, path), this.summarize(p.right, scope, 1));
         this.bindParam(p.left, fn, index, path, scope, type);
         break;
+      }
       case "ObjectPattern":
         for (const prop of p.properties) {
           // `({ eventName, ...rest })`: `rest` is the same argument minus the named keys, so forwarding it
@@ -379,9 +391,15 @@ class Analyzer {
         return undefined;
       }
       case "TSTypeReference": {
-        const decl = type.typeName.type === "Identifier" ? this.typeDecls.get(type.typeName.name) : undefined;
+        const name = type.typeName.type === "Identifier" ? type.typeName.name : undefined;
+        // `Omit<Props, "x">`, `Partial<Props>`...: the members come from the first type argument.
+        const first = type.typeArguments?.params[0];
+        if (name && first && UTILITY_TYPES.has(name)) return this.memberType(first, key, depth + 1);
+        const decl = name === undefined ? undefined : this.typeDecls.get(name);
         return decl && this.memberType(decl, key, depth + 1);
       }
+      case "TSParenthesizedType":
+        return this.memberType(type.typeAnnotation, key, depth + 1);
       case "TSIntersectionType":
         for (const t of type.types) {
           const found = this.memberType(t, key, depth + 1);
@@ -391,6 +409,55 @@ class Analyzer {
       default:
         return undefined;
     }
+  }
+
+  /**
+   * The declared parameter types of a function type, `(capture: Capture, flag: boolean) => void`, through
+   * parentheses, `| undefined` and local aliases.
+   */
+  private paramTypes(type: Node, depth = 0): (Node | undefined)[] | undefined {
+    if (depth > MAX_DEPTH) return undefined;
+    switch (type.type) {
+      case "TSFunctionType":
+        return (type.params as ParamPattern[]).map((p) =>
+          p.type === "RestElement" ? undefined : ((p as { typeAnnotation?: TSTypeAnnotation | null }).typeAnnotation?.typeAnnotation ?? undefined),
+        );
+      case "TSParenthesizedType":
+        return this.paramTypes(type.typeAnnotation, depth + 1);
+      case "TSUnionType":
+        for (const t of type.types) {
+          const found = this.paramTypes(t, depth + 1);
+          if (found) return found;
+        }
+        return undefined;
+      case "TSTypeReference": {
+        const decl = type.typeName.type === "Identifier" ? this.typeDecls.get(type.typeName.name) : undefined;
+        return decl && decl.type !== "TSInterfaceBody" ? this.paramTypes(decl, depth + 1) : undefined;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** The declared type of a local function's parameter `index`, e.g. a component's props type. */
+  private declaredParamType(name: string, scope: Scope, index: number): Node | undefined {
+    const b = this.lookup(scope, name);
+    const p = b?.k === "fn" ? (b.fnNode?.params[index] as ParamPattern | undefined) : undefined;
+    if (!p || p.type === "RestElement") return undefined;
+    const target = p.type === "TSParameterProperty" ? p.parameter : p.type === "AssignmentPattern" ? p.left : p;
+    return (target as { typeAnnotation?: TSTypeAnnotation | null }).typeAnnotation?.typeAnnotation ?? undefined;
+  }
+
+  /**
+   * Contextual typing: an untyped callback written where a typed one is expected takes the expected parameter
+   * types, so `captureOpen={(capture) => capture("x")}` on a component whose props declare
+   * `captureOpen: (capture: ReturnType<typeof useCapture>) => void` binds `capture` like an annotation would.
+   */
+  private visitContextual(node: Node, expected: Node | undefined, scope: Scope): void {
+    const fn = isExpression(node) ? unwrap(node) : undefined;
+    const types = fn && isFunction(fn) && expected ? this.paramTypes(expected) : undefined;
+    if (fn && isFunction(fn) && types) this.visitFunction(fn, scope, fn.type === "FunctionExpression" ? fn.id?.name : undefined, undefined, undefined, types);
+    else this.visit(node, scope);
   }
 
   /** Class or interface names a type refers to, through local aliases: `Telemetry`, `Telemetry | null`. */
@@ -480,12 +547,28 @@ class Analyzer {
       case "AssignmentExpression":
         this.visitAssignment(node.left, node.right, scope);
         return;
-      case "CallExpression":
+      case "CallExpression": {
         this.onCall(node, scope);
-        break;
-      case "JSXOpeningElement":
+        const callee = unwrap(node.callee);
+        if (callee.type !== "Identifier" || !node.arguments.some((a) => isFunction(a.type === "SpreadElement" ? a : unwrap(a)))) break;
+        // `withCapture((capture) => ...)` where `withCapture` declares its callback's parameter types.
+        this.visit(node.callee, scope);
+        if (node.typeArguments) this.visit(node.typeArguments, scope);
+        node.arguments.forEach((arg, i) => this.visitContextual(arg, arg.type === "SpreadElement" ? undefined : this.declaredParamType(callee.name, scope, i), scope));
+        return;
+      }
+      case "JSXOpeningElement": {
         this.onJsx(node, scope);
-        break;
+        const props = node.name.type === "JSXIdentifier" ? this.declaredParamType(node.name.name, scope, 0) : undefined;
+        if (!props) break;
+        this.visit(node.name, scope);
+        for (const attr of node.attributes) {
+          const value = attr.type === "JSXAttribute" && attr.value?.type === "JSXExpressionContainer" ? attr.value.expression : undefined;
+          if (attr.type !== "JSXAttribute" || attr.name.type !== "JSXIdentifier" || !value || value.type === "JSXEmptyExpression") this.visit(attr, scope);
+          else this.visitContextual(value, this.memberType(props, attr.name.name, 0), scope);
+        }
+        return;
+      }
       case "ImportExpression":
         if (node.source.type === "Literal" && typeof node.source.value === "string") this.noteImport(node.source.value);
         break;
@@ -620,12 +703,19 @@ class Analyzer {
     this.visit(right, scope);
   }
 
-  private visitFunction(fn: Fn, scope: Scope, name: string | undefined, owner?: string, thisCtx?: ThisCtx): void {
+  private visitFunction(
+    fn: Fn,
+    scope: Scope,
+    name: string | undefined,
+    owner?: string,
+    thisCtx?: ThisCtx,
+    contextual?: readonly (Node | undefined)[],
+  ): void {
     const id = fn.start;
     const ownerTypes = thisCtx?.cls && thisCtx.cls.name === owner && thisCtx.cls.types.length ? thisCtx.cls.types : undefined;
     this.meta.set(id, { name, owner, ownerTypes, display: owner && name ? `${owner}.${name}` : (name ?? "(anonymous)") });
     const inner = this.child(scope);
-    this.bindParams(fn, inner);
+    this.bindParams(fn, inner, contextual);
     const isArrow = fn.type === "ArrowFunctionExpression";
     if (!isArrow) this.thisStack.push(thisCtx ?? {});
     this.fnStack.push(id);
@@ -813,6 +903,8 @@ class Analyzer {
     if (!info) {
       const meta = this.meta.get(id) ?? { display: "(anonymous)" };
       info = { id, name: meta.name, owner: meta.owner, ownerTypes: meta.ownerTypes, display: meta.display, at: id, flows: [] };
+      const defaults = this.paramDefaults.get(id);
+      if (defaults) info.defaults = defaults;
       this.summary.fns.set(id, info);
     }
     return info;
@@ -858,19 +950,22 @@ class Analyzer {
       // `getServerPosthog().capture(...)`: the factory's module (or, for a local factory, what it returns) says what this is.
       const fn = unwrap(obj.callee);
       const fb = fn.type === "Identifier" ? this.lookup(scope, fn.name) : undefined;
-      if (fb?.k === "import") return { k: "other", context: recvText, source: fb.source };
-      const classes = fb?.k === "fn" && fb.fnNode ? returnedClasses(fb.fnNode, []) : [];
+      if (fb?.k === "import") return { k: "other", context: recvText, source: fb.source, imported: fb.imported };
+      const classes = fb?.k === "fn" && fb.fnNode ? this.returnedClasses(fb.fnNode, []) : [];
       return classes.length ? { k: "hint", classes, context: recvText } : { k: "other", context: recvText };
     }
     if (obj.type !== "Identifier") return { k: "other", context: recvText };
     const b = this.lookup(scope, obj.name);
     if (!b) return { k: "other", context: recvText };
     if (b.k === "import") return { k: "import", source: b.source!, imported: b.imported! };
-    if (b.top && (b.k === "const" || b.k === "class" || b.k === "fn")) return { k: "local", name: obj.name };
-    const classes = [...(b.types ?? [])];
     const init = b.init && b.init.type !== "TSEnumDeclaration" ? unwrapAwait(b.init) : undefined;
+    // A module-level const holding a factory's result (`const client = getClient()`) is typed by the factory, like a local one.
+    const factoryCall = init?.type === "CallExpression" && unwrap(init.callee).type === "Identifier" && !PASS_THROUGH.test(exprText(init.callee));
+    if (b.top && (b.k === "const" || b.k === "class" || b.k === "fn") && !factoryCall) return { k: "local", name: obj.name };
+    const classes = [...(b.types ?? [])];
     let context = recvText;
     let source: string | undefined;
+    let imported: string | undefined;
     if (init?.type === "NewExpression" && init.callee.type === "Identifier") classes.push(init.callee.name);
     else if (init?.type === "CallExpression") {
       const fn = unwrap(init.callee);
@@ -878,12 +973,14 @@ class Analyzer {
       const root = rootIdent(fn);
       const rb = root ? this.lookup(b.scope, root) : undefined;
       if (rb?.k === "import") source = rb.source;
+      // `const c = getClient()` with `getClient` imported: what it returns is read in its module.
+      if (rb?.k === "import" && fn.type === "Identifier" && !b.path?.length) imported = rb.imported;
       // Singletons: `const a = Analytics.getInstance()`.
       if (fn.type === "MemberExpression" && root && /^[A-Z]/.test(root)) classes.push(root);
       // A local factory: `const { instance } = buildTelemetry()` where it returns `{ instance: new Telemetry() }`.
-      if (fn.type === "Identifier" && rb?.k === "fn" && rb.fnNode) classes.push(...returnedClasses(rb.fnNode, b.path ?? []));
+      if (fn.type === "Identifier" && rb?.k === "fn" && rb.fnNode) classes.push(...this.returnedClasses(rb.fnNode, b.path ?? []));
     }
-    return classes.length ? { k: "hint", classes, context, source } : { k: "other", context, source };
+    return classes.length ? { k: "hint", classes, context, source, imported } : { k: "other", context, source, imported };
   }
 
   private summarizeArgs(node: CallExpression, scope: Scope): Val[] {
@@ -954,6 +1051,14 @@ class Analyzer {
     if (node.type !== "Identifier") return undefined;
     const b = this.lookup(scope, node.name);
     return b?.k === "import" ? { source: b.source!, imported: b.imported! } : undefined;
+  }
+
+  /** {@link returnedClasses}, also following module-level instances: `() => shared` after `const shared = new Telemetry()`. */
+  private returnedClasses(fn: Fn, path: readonly string[]): string[] {
+    return returnedClasses(fn, path, (name) => {
+      const b = this.module.vars.get(name);
+      return b?.k === "const" && b.init && b.init.type !== "TSEnumDeclaration" && !b.path?.length ? b.init : undefined;
+    });
   }
 
   /** A module-level helper like `getClient = () => client` whose returned value is an SDK client. */
@@ -1073,6 +1178,15 @@ class Analyzer {
         }
         const component = componentOf(node);
         if (component) return { k: "fn", id: component.start, s, e };
+        // `transform(row)` where `transform` is a parameter: the caller's function decides the value.
+        const fn = unwrap(node.callee);
+        const fb = fn.type === "Identifier" ? this.lookup(scope, fn.name) : undefined;
+        if (fb?.k === "param" && !fb.top) return { k: "dyn", kind: "unknown", s, e, relay: "callback" };
+        // `this.queue.shift()`: an event queued earlier (by the wrapper's own calls, already reported) being replayed.
+        if (fn.type === "MemberExpression" && /^(shift|pop)$/.test(memberName(fn) ?? "")) {
+          const queue = unwrap(fn.object);
+          if (queue.type === "MemberExpression" && unwrap(queue.object).type === "ThisExpression") return { k: "dyn", kind: "unknown", s, e, relay: "queue" };
+        }
         return { k: "dyn", kind: "unknown", s, e };
       }
       case "TSAsExpression":
@@ -1168,9 +1282,13 @@ class Analyzer {
         case "import":
           top = { k: "import", source: b.source!, imported: b.imported! };
           break;
-        case "fn":
+        case "fn": {
           top = { k: "fn", id: b.fnNode!.start };
+          const classes = this.returnedClasses(b.fnNode!, []);
+          const sdk = this.returnsSdk(b.fnNode!, 0);
+          if (classes.length || sdk) this.summary.returns.set(b.fnNode!.start, { classes, sdk, server: !!sdk && this.summary.sdkServer.has(sdk) });
           break;
+        }
         case "class":
           top = { k: "class" };
           break;
@@ -1253,6 +1371,10 @@ class Analyzer {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+function isExpression(node: Node): node is Expression {
+  return node.type !== "SpreadElement" && node.type !== "JSXEmptyExpression";
+}
 
 function isFunction(node: Node): node is Fn {
   return node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "FunctionDeclaration";
@@ -1368,7 +1490,7 @@ function patternNames(p: BindingPattern): string[] {
  * `() => new Telemetry()`, or `{ instance }` after `const instance = new Telemetry()`.
  * Reads the function's own body only (not nested functions), without following calls.
  */
-export function returnedClasses(fn: Fn, path: readonly string[]): string[] {
+export function returnedClasses(fn: Fn, path: readonly string[], outer?: (name: string) => Expression | undefined): string[] {
   const body = fn.body;
   if (!body) return [];
   const returned: Expression[] = [];
@@ -1393,12 +1515,14 @@ export function returnedClasses(fn: Fn, path: readonly string[]): string[] {
   };
   if (body.type === "BlockStatement") for (const stmt of body.body) walk(stmt, 0);
   else returned.push(body);
+  // Parameters shadow module-level names: `(client) => client` returns what the caller passed.
+  const params = new Set((fn.params as ParamPattern[]).flatMap((p) => patternNames((p.type === "TSParameterProperty" ? p.parameter : p.type === "RestElement" ? p.argument : p) as BindingPattern)));
   const classes = new Set<string>();
   const resolve = (expr: Expression, rest: readonly string[], depth: number): void => {
     if (depth > MAX_DEPTH) return;
     const e = unwrapAwait(expr);
     if (e.type === "Identifier") {
-      const init = declared.get(e.name);
+      const init = declared.get(e.name) ?? (params.has(e.name) ? undefined : outer?.(e.name));
       if (init) resolve(init, rest, depth + 1);
     } else if (!rest.length) {
       if (e.type === "NewExpression" && e.callee.type === "Identifier") classes.add(e.callee.name);
@@ -1499,6 +1623,13 @@ export function selectPath(val: Val, path: readonly string[], s: number, e: numb
         v = found;
         break;
       }
+      // A member of a function result or a conditional (`const { event } = yield call(worker)`) is computed, not a
+      // constant that failed to resolve.
+      case "dyn":
+        return u.relay ? { k: "dyn", kind: "unknown", s, e, relay: u.relay } : { k: "dyn", kind: "unknown", s, e };
+      case "alt":
+      case "new":
+        return { k: "dyn", kind: "unknown", s, e };
       default:
         return { k: "unres", s, e };
     }

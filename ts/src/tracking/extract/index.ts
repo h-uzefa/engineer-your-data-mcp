@@ -190,6 +190,7 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
     return hit;
   };
   const calls: TrackingCall[] = [];
+  const doubtful: { call: TrackingCall; callee: string }[] = [];
   const byAbs = new Map(indexed.map((s) => [s.abs, s]));
   const scanned = new Set(repos.flatMap((r) => [...r.scanned]));
   await forEachText(
@@ -210,11 +211,30 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
         const spec = wrappers.match(summary, rec, true);
         const call = spec && buildCall(project, wrappers, summary, text, rec, spec);
         if (!call) continue;
+        if (spec.doubtful) {
+          doubtful.push({ call, callee: spec.doubtful });
+          continue;
+        }
         calls.push(call);
         perRepo.get(meta.repo)!.callSites++;
       }
     },
   );
+  // Declared one-word callees bound to a readable function that sends nothing count only when that name is never a
+  // factory's tracking function elsewhere; otherwise the declaration means those, and `returnedBy` says so exactly.
+  const dropped = new Map<string, number>();
+  for (const d of doubtful) {
+    if (wrappers.factoryBound.has(d.callee)) {
+      dropped.set(d.callee, (dropped.get(d.callee) ?? 0) + 1);
+      continue;
+    }
+    calls.push(d.call);
+    perRepo.get(d.call.location.repo)!.callSites++;
+  }
+  for (const [callee, n] of dropped)
+    diagnostics.notes.push(
+      `${n} call${n === 1 ? "" : "s"} of declared \`${callee}\` left out: bound to a function that sends nothing, while \`${callee}\` elsewhere is a factory's tracking function (set \`returnedBy\` to choose)`,
+    );
   const callsDone = performance.now();
   diagnostics.timings.callsMs = Math.round(callsDone - wrappersDone);
 

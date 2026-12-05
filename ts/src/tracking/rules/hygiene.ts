@@ -191,7 +191,8 @@ function inconsistentPropertyRules(ctx: Context): Finding[] {
     if (closed.length < 2) continue;
     const sets = new Map<string, { props: string[]; calls: TrackingCall[] }>();
     for (const call of closed) {
-      const props = [...new Set(call.properties.map((p) => p.name).filter((p) => !p.startsWith("$")))].sort(compareText);
+      // Keys a wrapper adds are the same at every call site through it, so only the keys written at the call compare.
+      const props = [...new Set(call.properties.filter((p) => !p.addedBy).map((p) => p.name).filter((p) => !p.startsWith("$")))].sort(compareText);
       const key = props.join("\u0000");
       const set = sets.get(key) ?? { props, calls: [] };
       set.calls.push(call);

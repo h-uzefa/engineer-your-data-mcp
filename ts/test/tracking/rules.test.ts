@@ -159,6 +159,21 @@ describe("property rules", () => {
       },
     ]);
 
+    it("counts keys a wrapper adds as sent, and leaves their planning to the wrapper", () => {
+      // `track(name, props)` sending `{ ...props, method: "email", source }`: neither key is written at the call site.
+      const viaWrapper = signedUp({ plan: "free" });
+      viaWrapper.properties.push(
+        { name: "method", valueKind: "string", literal: "email", addedBy: "track" },
+        { name: "source", valueKind: "unknown", addedBy: "track" },
+      );
+      expect(findingsOf({ plan, calls: [viaWrapper] }, "property_missing")).toEqual([]);
+      expect(findingsOf({ plan, calls: [viaWrapper] }, "property_unplanned")).toEqual([]);
+      // Its value is still checked against the plan.
+      viaWrapper.properties[1] = { name: "method", valueKind: "string", literal: "sms", addedBy: "track" };
+      viaWrapper.properties.splice(2);
+      expect(findingsOf({ plan, calls: [viaWrapper] }, "property_type_mismatch").map(subject)).toEqual(["Signed Up.method"]);
+    });
+
     it("is an error grouping every call site", () => {
       const found = findingsOf({ plan, calls: [signedUp({}), signedUp({ plan: "x" })] }, "property_missing");
       expect(found).toHaveLength(1);
@@ -632,6 +647,13 @@ describe("inconsistent_properties", () => {
       expected: ["Search"],
     },
   ]);
+
+  it("compares only the keys written at the call sites, not those a wrapper adds", () => {
+    const direct = call("Search", { props: { q: "a" } });
+    const wrapped = call("Search", { props: { q: "b" } });
+    wrapped.properties.push({ name: "source", valueKind: "string", literal: "header", addedBy: "trackSearch" });
+    expect(findingsOf({ calls: [direct, wrapped] }, "inconsistent_properties")).toEqual([]);
+  });
 
   it("lists the variants and points at the minority call sites", () => {
     const [f] = findingsOf(

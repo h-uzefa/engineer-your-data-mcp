@@ -188,7 +188,7 @@ describe("event names", () => {
   it("reads names from an object argument, and the other keys as properties", async () => {
     const call = await at("app-repo/src/checkout.ts", "object-arg");
     expect(call.event).toEqual({ kind: "literal", name: "Checkout Completed" });
-    expect(call.properties.map((p) => p.name)).toEqual(["total", "currency"]);
+    expect(call.properties.filter((p) => !p.addedBy).map((p) => p.name)).toEqual(["total", "currency"]);
     expect(call.propertiesOpen).toBe(false);
   });
 });
@@ -196,7 +196,7 @@ describe("event names", () => {
 describe("properties", () => {
   it("records literal kinds and values; shorthand and expressions are unknown; spreads open the list", async () => {
     const call = await at("app-repo/src/checkout.ts", "reexport");
-    expect(call.properties).toEqual([
+    expect(call.properties.filter((p) => !p.addedBy)).toEqual([
       { name: "plan", valueKind: "string", literal: "pro" },
       { name: "seats", valueKind: "number", literal: 3 },
       { name: "trial", valueKind: "boolean", literal: false },
@@ -209,7 +209,7 @@ describe("properties", () => {
 
   it("records structural kinds for arrays, objects and templates", async () => {
     const call = await at("app-repo/src/checkout.ts", "enum");
-    expect(Object.fromEntries(call.properties.map((p) => [p.name, p.valueKind]))).toEqual({
+    expect(Object.fromEntries(call.properties.filter((p) => !p.addedBy).map((p) => [p.name, p.valueKind]))).toEqual({
       step: "number",
       id: "unknown",
       ok: "unknown",
@@ -222,8 +222,17 @@ describe("properties", () => {
 
   it("has no properties and a closed list when none are passed", async () => {
     const call = await at("app-repo/src/checkout.ts", "nested");
-    expect(call.properties).toEqual([]);
+    expect(call.properties.filter((p) => !p.addedBy)).toEqual([]);
     expect(call.propertiesOpen).toBe(false);
+  });
+
+  it("adds the keys a wrapper adds itself, marked with the wrapper, through chains of wrappers", async () => {
+    // The SDK repo's `trackEvent` sends `{ ...properties, sdk_version: "1.0.0" }`; the app calls it directly and through its own wrappers.
+    const added = { name: "sdk_version", valueKind: "string", literal: "1.0.0", addedBy: "trackEvent" };
+    for (const marker of ["nested", "object-arg", "reexport", "enum"]) {
+      const call = await at("app-repo/src/checkout.ts", marker);
+      expect(call.properties.filter((p) => p.addedBy)).toEqual([added]);
+    }
   });
 });
 
@@ -560,7 +569,11 @@ describe("wrapper shapes", () => {
       },
     });
     const plain = r.calls.find((c) => c.callee === "TrackedButton");
-    expect(plain).toMatchObject({ event: { kind: "literal", name: "Plain Click" }, properties: [] });
+    // `label` is not sent; `source` is, added by the component.
+    expect(plain).toMatchObject({
+      event: { kind: "literal", name: "Plain Click" },
+      properties: [{ name: "source", valueKind: "string", literal: "button", addedBy: "TrackedButton" }],
+    });
     const spread = r.calls.find((c) => c.callee === "SpreadButton");
     expect(spread).toMatchObject({ event: { kind: "literal", name: "Spread Click" }, properties: [{ name: "plan", valueKind: "string", literal: "pro" }] });
   });
@@ -953,5 +966,330 @@ describe("declared wrappers with one-word callees", () => {
     // Another factory: the declaration doesn't apply, and discovery still finds the call on its own.
     const other = await declared("useOther");
     expect(other.calls.find((c) => c.location.file === "src/Page.tsx")!.destinations).toEqual(["posthog"]);
+  });
+});
+
+describe("relays, defaults and computed members", () => {
+  it("leaves out a relay whose whole event object comes from a callback the caller passes in", async () => {
+    const r = await extractInline("relay", {
+      app: {
+        "src/export.ts": [
+          `import { PostHog } from "posthog-node";`,
+          `const build = (row: { id: string }) => ({ distinctId: row.id, event: "row exported" });`,
+          `export async function exportRows(posthog: PostHog, rows: AsyncIterable<{ id: string }>, transform: (row: { id: string }) => Parameters<PostHog["capture"]>[0]) {`,
+          `  for await (const row of rows) posthog.capture(transform(row));`,
+          `  for await (const row of rows) { const message = transform(row); posthog.capture(message); }`,
+          `  for await (const row of rows) posthog.capture(build(row));`,
+          `}`,
+        ].join("\n"),
+        "src/browser.ts": [
+          `import posthog from "posthog-js";`,
+          `export function clicked(getName: () => string) { posthog.capture(getName(), { a: 1 }); }`,
+        ].join("\n"),
+      },
+    });
+    // Built by a module function, the call is still instrumentation (with a name we can't see); a callback in the
+    // name position only is a dynamic name, not a relay of whole events.
+    expect(r.calls.map((c) => [c.location.file, c.location.line, c.event.kind])).toEqual([
+      ["src/browser.ts", 2, "dynamic"],
+      ["src/export.ts", 6, "dynamic"],
+    ]);
+  });
+
+  it("reports the wrapper's default name for callers that leave the event out", async () => {
+    const r = await extractInline("defaults", {
+      app: {
+        "src/useOnUpgrade.tsx": [
+          `import posthog from "posthog-js";`,
+          `export const useOnUpgrade = (props: { logEventName?: string; logEventData?: object }) => {`,
+          `  const { logEventName, logEventData } = props;`,
+          `  const onUpgrade = () => posthog.capture(logEventName || "UPGRADE_CLICKED", logEventData);`,
+          `  return { onUpgrade };`,
+          `};`,
+          `const DEFAULT_EVENT = "Button clicked";`,
+          `export function TrackedButton({ eventName = DEFAULT_EVENT, label }: { eventName?: string; label: string }) {`,
+          `  return <button onClick={() => posthog.capture(eventName, { label })}>{label}</button>;`,
+          `}`,
+          `export function Quiet({ eventName }: { eventName?: string }) {`,
+          `  return <button onClick={() => posthog.capture(eventName ?? undefined)} />;`,
+          `}`,
+        ].join("\n"),
+        "src/Page.tsx": [
+          `import { useOnUpgrade, TrackedButton, Quiet } from "./useOnUpgrade";`,
+          `export function Page() {`,
+          `  const a = useOnUpgrade({ logEventName: "BRANDING_UPGRADE", logEventData: { source: "banner" } });`,
+          `  const b = useOnUpgrade({ logEventData: { source: "settings" } });`,
+          `  return <>`,
+          `    <TrackedButton label="Save" />`,
+          `    <TrackedButton eventName="Saved" label="Save" />`,
+          `    <Quiet />`,
+          `  </>;`,
+          `}`,
+        ].join("\n"),
+      },
+    });
+    const page = r.calls.filter((c) => c.location.file === "src/Page.tsx");
+    expect(page.map((c) => [c.location.line, c.event])).toEqual([
+      [3, { kind: "literal", name: "BRANDING_UPGRADE" }],
+      [4, { kind: "reference", expression: "(default of useOnUpgrade)", name: "UPGRADE_CLICKED", definedAt: { repo: "app", file: "src/useOnUpgrade.tsx", line: 4, column: 59 } }],
+      [6, { kind: "reference", expression: "(default of TrackedButton)", name: "Button clicked", definedAt: { repo: "app", file: "src/useOnUpgrade.tsx", line: 7, column: 23 } }],
+      [7, { kind: "literal", name: "Saved" }],
+    ]);
+    // The properties the caller passes still count when the name is the default.
+    expect(page[1]!.properties.map((p) => p.name)).toEqual(["source"]);
+  });
+
+  it("types an untyped callback from the props or parameter type it is written against", async () => {
+    const r = await extractInline("contextual", {
+      app: {
+        "src/useCapture.ts": [
+          `import posthog from "posthog-js";`,
+          `export function useCapture() {`,
+          `  return (event: string, properties?: Record<string, unknown>) => posthog.capture(event, properties);`,
+          `}`,
+        ].join("\n"),
+        "src/DeleteButton.tsx": [
+          `import { useCapture } from "./useCapture";`,
+          `type Shared = { title: string };`,
+          `type Props = Omit<Shared, "x"> & {`,
+          `  captureOpen?: ((capture: ReturnType<typeof useCapture>, isTable: boolean) => void) | undefined;`,
+          `};`,
+          `function DeleteButton({ captureOpen }: Props) {`,
+          `  const capture = useCapture();`,
+          `  return <button onClick={() => captureOpen?.(capture, false)} />;`,
+          `}`,
+          `export function DeleteMonitor() {`,
+          `  return <DeleteButton title="x" captureOpen={(capture, isTable) => capture("monitor:delete_open", { source: isTable ? "table" : "page" })} />;`,
+          `}`,
+          `function withCapture(run: (capture: ReturnType<typeof useCapture>) => void) { run(useCapture()); }`,
+          `withCapture((capture) => capture("monitor:bulk_delete"));`,
+          `withCapture(function (capture) { capture("monitor:bulk_archive"); });`,
+        ].join("\n"),
+      },
+    });
+    expect(eventNames(r).sort()).toEqual(["monitor:bulk_archive", "monitor:bulk_delete", "monitor:delete_open"]);
+    expect(r.calls.every((c) => c.destinations.includes("posthog"))).toBe(true);
+  });
+
+  it("calls a member of a computed value dynamic, and keeps a constant event definition read through `.name` a reference", async () => {
+    const r = await extractInline("computed-members", {
+      app: {
+        "src/events.ts": `export const EVENTS = { OPENED: { name: "Workflow opened" } } as const;\n`,
+        "src/track.ts": [
+          `import posthog from "posthog-js";`,
+          `export function track(event: { name: string }, properties?: object) { posthog.capture(event.name, properties); }`,
+        ].join("\n"),
+        "src/saga.ts": [
+          `import posthog from "posthog-js";`,
+          `import { track } from "./track";`,
+          `import { EVENTS } from "./events";`,
+          `declare function call(fn: unknown): { event: string };`,
+          `export function* replay(worker: unknown) {`,
+          `  const { event } = yield call(worker);`,
+          `  posthog.capture(event);`,
+          `  const response = call(worker);`,
+          `  posthog.capture(response.event);`,
+          `  track(EVENTS.OPENED, { id: 1 });`,
+          `}`,
+        ].join("\n"),
+      },
+    });
+    expect(r.calls.map((c) => c.event)).toEqual([
+      { kind: "dynamic", expression: "event" },
+      { kind: "dynamic", expression: "response.event" },
+      { kind: "reference", expression: "EVENTS.OPENED", name: "Workflow opened", definedAt: { repo: "app", file: "src/events.ts", line: 1, column: 41 } },
+    ]);
+  });
+
+  it("analyses Vue bindings and interpolations and Svelte expressions, not only event handlers", async () => {
+    const r = await extractInline("markup-expressions", {
+      app: {
+        "src/useTelemetry.ts": [
+          `import posthog from "posthog-js";`,
+          `export function useTelemetry() {`,
+          `  return { track(event: string, properties?: object) { posthog.capture(event, properties); return ""; } };`,
+          `}`,
+        ].join("\n"),
+        "src/Toolbar.vue": [
+          `<template>`,
+          `  <Menu :on-select="(item) => telemetry.track('Menu selected', { item })" :options="{ a: 1, b: 2 }" />`,
+          `  <p v-if="ready && telemetry.track('Toolbar shown')">{{ telemetry.track("Label rendered") }}</p>`,
+          `  <i :title="telemetry.track">{{ count }}</i>`,
+          `</template>`,
+          `<script setup lang="ts">`,
+          `import { useTelemetry } from "./useTelemetry";`,
+          `const telemetry = useTelemetry();`,
+          `const ready = true;`,
+          `const count = 1;`,
+          `</script>`,
+        ].join("\n"),
+        "src/Card.svelte": [
+          `<script>`,
+          `  import posthog from "posthog-js";`,
+          `  let items = [];`,
+          `</script>`,
+          `<Item onselect={() => posthog.capture("Item selected", { n: { deep: 1 } })} />`,
+          `{#each items as item}`,
+          `  <span>{posthog.capture("Item rendered") || item}</span>`,
+          `{/each}`,
+          `<b on:click={() => posthog.capture("Bold clicked")}>{label}</b>`,
+        ].join("\n"),
+      },
+    });
+    const at = (c: TrackingCall) => `${c.location.file}:${c.location.line}:${c.location.column}`;
+    expect(r.calls.map((c) => [at(c), eventNames({ ...r, calls: [c] })[0]])).toEqual([
+      ["src/Card.svelte:5:23", "Item selected"],
+      ["src/Card.svelte:7:10", "Item rendered"],
+      ["src/Card.svelte:9:20", "Bold clicked"],
+      ["src/Toolbar.vue:2:31", "Menu selected"],
+      ["src/Toolbar.vue:3:21", "Toolbar shown"],
+      ["src/Toolbar.vue:3:58", "Label rendered"],
+    ]);
+    expect(r.calls.find((c) => c.event.kind === "literal" && c.event.name === "Menu selected")!.properties.map((p) => p.name)).toEqual(["item"]);
+    expect(r.diagnostics.failures).toEqual([]);
+  });
+});
+
+describe("receivers made by factories in other modules", () => {
+  it("types a receiver by what an imported factory returns: an SDK client or an instance of a wrapper class", async () => {
+    const r = await extractInline("imported-factories", {
+      app: {
+        "src/analytics.ts": [
+          `import posthog from "posthog-js";`,
+          `export class AnalyticsClient {`,
+          `  track(name: string, props?: object) { posthog.capture(name, props); }`,
+          `}`,
+        ].join("\n"),
+        "src/client.ts": [
+          `import { PostHog } from "posthog-node";`,
+          `import { AnalyticsClient } from "./analytics";`,
+          `const client = new PostHog("key");`,
+          `export const getPostHog = () => client;`,
+          `export function makeClient() { return new PostHog("key"); }`,
+          `export function getClient() { return new AnalyticsClient(); }`,
+          `const shared = new AnalyticsClient();`,
+          `export const sharedClient = () => shared;`,
+          `export const passThrough = (shared: unknown) => shared;`,
+        ].join("\n"),
+        "src/use.ts": [
+          `import { getPostHog, makeClient, getClient, sharedClient, passThrough } from "./client";`,
+          `const moduleClient = getClient();`,
+          `export function run(userId: string) {`,
+          `  getPostHog().capture({ distinctId: userId, event: "via getter" });`,
+          `  const ph = makeClient();`,
+          `  ph.capture({ distinctId: userId, event: "via factory" });`,
+          `  const c = getClient();`,
+          `  c.track("via class factory");`,
+          `  sharedClient().track("via shared instance");`,
+          `  moduleClient.track("via module-level result");`,
+          `  passThrough({}).track("not a client");`,
+          `}`,
+        ].join("\n"),
+      },
+    });
+    const use = r.calls.filter((c) => c.location.file === "src/use.ts");
+    expect(use.map((c) => [eventNames({ ...r, calls: [c] })[0], c.via, c.destinations])).toEqual([
+      ["via getter", [], ["posthog"]],
+      ["via factory", [], ["posthog"]],
+      ["via class factory", ["AnalyticsClient.track"], ["posthog"]],
+      ["via shared instance", ["AnalyticsClient.track"], ["posthog"]],
+      ["via module-level result", ["AnalyticsClient.track"], ["posthog"]],
+    ]);
+  });
+});
+
+describe("event objects chosen by a conditional, and replayed queues", () => {
+  it("lists the names of a conditional between two event objects", async () => {
+    const r = await extractInline("alt-objects", {
+      app: {
+        "src/telemetry.ts": [
+          `import { PostHog } from "posthog-node";`,
+          `export enum PostHogEventTypes { DelegationSet = "Delegation Set", DelegationDeleted = "Delegation Deleted" }`,
+          `const client = new PostHog("key");`,
+          `export function emit(req: { userId: string }, event: { event: PostHogEventTypes; properties?: object }) {`,
+          `  client.capture({ distinctId: req.userId, ...event });`,
+          `}`,
+        ].join("\n"),
+        "src/router.ts": [
+          `import { emit, PostHogEventTypes } from "./telemetry";`,
+          `declare function load(): { event: PostHogEventTypes };`,
+          `export function save(req: { userId: string }, saved: boolean) {`,
+          `  emit(req, saved ? { event: PostHogEventTypes.DelegationSet, properties: { a: 1 } } : { event: PostHogEventTypes.DelegationDeleted });`,
+          `  const other = load();`,
+          `  emit(req, saved ? { event: PostHogEventTypes.DelegationSet } : other);`,
+          `}`,
+        ].join("\n"),
+      },
+    });
+    const router = r.calls.filter((c) => c.location.file === "src/router.ts");
+    // Partly unknown (`: other`), it stays dynamic without a partial list.
+    expect(router.map((c) => [c.event.kind, c.event.kind === "dynamic" ? c.event.alternatives : "n/a"])).toEqual([
+      ["dynamic", ["Delegation Deleted", "Delegation Set"]],
+      ["dynamic", undefined],
+    ]);
+  });
+
+  it("leaves out a wrapper replaying its own queue, whose callers are the call sites", async () => {
+    const r = await extractInline("queue-replay", {
+      app: {
+        "src/segment.ts": [
+          `import { AnalyticsBrowser } from "@segment/analytics-next";`,
+          `export class SegmentSingleton {`,
+          `  private queue: { name: string; data: object }[] = [];`,
+          `  private analytics?: AnalyticsBrowser;`,
+          `  private flush() {`,
+          `    while (this.queue.length > 0) {`,
+          `      const event = this.queue.shift();`,
+          `      if (event) this.track(event.name, event.data);`,
+          `    }`,
+          `  }`,
+          `  track(name: string, data: object) {`,
+          `    if (!this.analytics) { this.queue.push({ name, data }); return; }`,
+          `    this.analytics.track(name, data);`,
+          `  }`,
+          `}`,
+          `export const segment = new SegmentSingleton();`,
+          `segment.track("Page loaded", { a: 1 });`,
+        ].join("\n"),
+      },
+    });
+    expect(eventNames(r)).toEqual(["Page loaded"]);
+  });
+});
+
+describe("declared one-word callees and anonymous factory functions", () => {
+  const files = {
+    "src/useCapture.ts": [
+      `import posthog from "posthog-js";`,
+      `export function useCapture() {`,
+      `  return (event: string, properties?: object) => posthog.capture(event, properties);`,
+      `}`,
+    ].join("\n"),
+    "src/Page.tsx": [
+      `import { useCapture } from "./useCapture";`,
+      `export function Page() {`,
+      `  const capture = useCapture();`,
+      `  capture("page:opened");`,
+      `  return null;`,
+      `}`,
+    ].join("\n"),
+    "src/gestures.ts": [
+      `const captured: unknown[] = [];`,
+      `function capture(element: unknown, pointerId: string) { captured.push([element, pointerId]); }`,
+      `export const onDown = () => capture("pointer-down", "pointer-1");`,
+    ].join("\n"),
+  };
+  const declared = { wrappers: [{ callee: "capture", event: { arg: 0 } }] };
+
+  it("leave out a same-named local function that sends nothing when the name is a factory's tracking function", async () => {
+    const r = await extractInline("bare-anonymous", { app: files }, declared);
+    expect(eventNames(r)).toEqual(["page:opened"]);
+    expect(r.diagnostics.notes.some((n) => n.includes("declared `capture` left out"))).toBe(true);
+  });
+
+  it("keep it when nothing else of that name tracks, since the declaration then means that function", async () => {
+    const { "src/Page.tsx": _page, ...rest } = files;
+    const r = await extractInline("bare-only-local", { app: rest }, declared);
+    expect(r.calls.map((c) => [c.location.file, c.callee])).toEqual([["src/gestures.ts", "capture"]]);
   });
 });

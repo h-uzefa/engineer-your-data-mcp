@@ -59,6 +59,12 @@ export interface PropertyRef {
   valueKind: ValueKind;
   /** The literal value, when it is a short string/number/boolean literal. */
   literal?: string | number | boolean | null;
+  /**
+   * The wrapper that adds this key, when the call site doesn't write it (`track(name, props)` sending
+   * `{ ...props, source }`). It is sent all the same, so a plan requiring it is satisfied; whether the
+   * plan lists it is the wrapper's concern, not each call site's.
+   */
+  addedBy?: string;
 }
 
 export interface TrackingCall {

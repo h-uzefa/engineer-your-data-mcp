@@ -174,15 +174,19 @@ export function globToRegExp(glob: string): RegExp {
  * keeping newlines and offsets, so positions in the parsed code are
  * positions in the original file.
  *
- * With `handlers`, event handlers in the markup it accepts are kept as well,
- * each as a block statement in place (`@click="track('x')"` becomes
- * `;{track('x')}` at the same offsets), so calls made from the template are
- * analysed in the scope of the component's script. Handlers that do not parse
- * on their own are left out rather than breaking the file.
+ * With `handlers`, the markup expressions it accepts are kept as well, so calls
+ * made from the template are analysed in the scope of the component's script:
+ * event handlers as a block statement in place (`@click="track('x')"` becomes
+ * `;{track('x')}` at the same offsets), and bindings and interpolations as an
+ * expression statement (`:on-save="() => track('x')"` becomes
+ * `;(() => track('x'))`, `{{ label(track('x')) }}` becomes `;( label(track('x')) ) `,
+ * and Svelte's `{expr}` becomes `;expr;`). Expressions that do not parse on
+ * their own are left out rather than breaking the file.
  */
 export function extractScripts(
   text: string,
   handlers?: (expression: string) => boolean,
+  flavor?: "vue" | "svelte",
 ): { code: string; lang: "ts" | "tsx" | "js" | "jsx" } | undefined {
   const blocks: { start: number; end: number; lang: string }[] = [];
   /** Whole `<script>` and `<style>` elements: markup handlers are only looked for outside them. */
@@ -210,14 +214,27 @@ export function extractScripts(
   if (handlers) {
     for (const m of text.matchAll(/<style\b[\s\S]*?<\/style\s*>/gi)) elements.push([m.index, m.index + m[0].length]);
     const inside = (offset: number) => elements.some(([a, b]) => offset >= a && offset < b);
-    for (const h of markupHandlers(text)) {
-      if (inside(h.eq)) continue;
+    let taken = -1;
+    for (const h of markupExpressions(text, flavor)) {
+      // Svelte's `on:click={...}` is also a `{...}` expression: the first (the handler) wins.
+      if (h.open[0]! <= taken || inside(h.start)) continue;
       const expression = text.slice(h.start, h.end);
-      if (!handlers(expression) || !parsesAsBlock(expression, lang)) continue;
-      chars[h.eq] = ";";
-      chars[h.start - 1] = "{";
+      if (!handlers(expression) || !parses(expression, h.form, lang)) continue;
+      if (h.form === "block") {
+        chars[h.open[0]!] = ";";
+        chars[h.open[1]!] = "{";
+        chars[h.close[0]!] = "}";
+      } else if (h.form === "expression") {
+        chars[h.open[0]!] = ";";
+        chars[h.open[1]!] = "(";
+        chars[h.close[0]!] = ")";
+        if (h.close[1] !== undefined) chars[h.close[1]] = " ";
+      } else {
+        chars[h.open[0]!] = ";";
+        chars[h.close[0]!] = ";";
+      }
       for (let i = h.start; i < h.end; i++) chars[i] = text[i]!;
-      chars[h.end] = "}";
+      taken = h.close.at(-1)!;
       injected++;
     }
     // A statement that follows the last handler must not continue it: `{...}` then `(x)` is fine, but be safe.
@@ -228,24 +245,66 @@ export function extractScripts(
 }
 
 /**
- * Event handlers in Vue (`@click="..."`, `v-on:click="..."`) and Svelte
- * (`on:click={...}`) markup: the offset of the `=`, and of the expression,
- * whose delimiters sit at `start - 1` and `end`.
+ * An expression in Vue or Svelte markup, at `start`-`end`. `open` and `close` are the offsets of the characters
+ * around it that become the statement's delimiters: for a `block` (event handlers, which may hold several
+ * statements) and an `expression`, the `=` and the quote or brace before it, and the quote, brace or `}}` after
+ * it; for a `bare` Svelte `{expr}` in text, its braces.
  */
-function markupHandlers(text: string): { eq: number; start: number; end: number }[] {
-  const out: { eq: number; start: number; end: number }[] = [];
-  for (const m of text.matchAll(/(?<=\s)(?:@|v-on:)[\w\-:.[\]]+\s*(=)\s*(["'])/g)) {
-    const start = m.index + m[0].length;
-    const end = text.indexOf(m[2]!, start);
-    if (end === -1) continue;
-    out.push({ eq: m.index + m[0].lastIndexOf("="), start, end });
-  }
+interface MarkupExpression {
+  form: "block" | "expression" | "bare";
+  open: number[];
+  close: number[];
+  start: number;
+  end: number;
+}
+
+/**
+ * Expressions in Vue and Svelte markup, in file order: event handlers (`@click="..."`, `v-on:click="..."`,
+ * `on:click={...}`), Vue bindings and directives (`:prop="..."`, `v-bind:prop`, `v-if`, `v-show`, `v-model`...),
+ * Vue interpolations (`{{ ... }}`) and Svelte expressions (`prop={...}`, `{...}` in text, but not `{#if}` blocks).
+ */
+function markupExpressions(text: string, flavor: "vue" | "svelte" | undefined): MarkupExpression[] {
+  const out: MarkupExpression[] = [];
+  const quoted = (re: RegExp, form: MarkupExpression["form"]) => {
+    for (const m of text.matchAll(re)) {
+      const start = m.index + m[0].length;
+      const end = text.indexOf(m[2]!, start);
+      if (end !== -1) out.push({ form, open: [m.index + m[0].lastIndexOf("="), start - 1], close: [end], start, end });
+    }
+  };
+  quoted(/(?<=\s)(?:@|v-on:)[\w\-:.[\]]+\s*(=)\s*(["'])/g, "block");
   for (const m of text.matchAll(/(?<=\s)on:[\w|]+\s*(=)\s*\{/g)) {
     const start = m.index + m[0].length;
     const end = closingBrace(text, start);
-    if (end !== undefined) out.push({ eq: m.index + m[0].lastIndexOf("="), start, end });
+    if (end !== undefined) out.push({ form: "block", open: [m.index + m[0].lastIndexOf("="), start - 1], close: [end], start, end });
   }
-  return out.sort((a, b) => a.eq - b.eq);
+  if (flavor !== "svelte") vueExpressions(text, out, quoted);
+  if (flavor !== "vue") svelteExpressions(text, out);
+  // Earliest first; for the same `{`, a handler (block) before the generic expression.
+  const rank = { block: 0, expression: 1, bare: 2 };
+  return out.sort((a, b) => a.open[0]! - b.open[0]! || rank[a.form] - rank[b.form]);
+}
+
+function vueExpressions(text: string, out: MarkupExpression[], quoted: (re: RegExp, form: MarkupExpression["form"]) => void): void {
+  quoted(/(?<=\s)(?::|v-bind:)[\w\-:.[\]]+\s*(=)\s*(["'])/g, "expression");
+  quoted(/(?<=\s)v-(?:if|else-if|show|model|html|text)(?::[\w\-.[\]]+)?(?:\.[\w-]+)*\s*(=)\s*(["'])/g, "expression");
+  for (const m of text.matchAll(/\{\{([\s\S]*?)\}\}/g)) {
+    const start = m.index + 2;
+    const end = start + m[1]!.length;
+    out.push({ form: "expression", open: [m.index, m.index + 1], close: [end, end + 1], start, end });
+  }
+}
+
+function svelteExpressions(text: string, out: MarkupExpression[]): void {
+  // `prop={...}` and `{...}` in text; not `{#if}`, `{:else}`, `{/if}` or `{@html}` blocks, nor a `{` next to another.
+  for (const m of text.matchAll(/(?<![{$])\{(?![{#:/@])/g)) {
+    const start = m.index + 1;
+    const end = closingBrace(text, start);
+    if (end === undefined || text[end + 1] === "}") continue;
+    const eq = /=\s*$/.exec(text.slice(Math.max(0, m.index - 8), m.index));
+    if (eq) out.push({ form: "expression", open: [m.index - eq[0].length, m.index], close: [end], start, end });
+    else out.push({ form: "bare", open: [m.index], close: [end], start, end });
+  }
 }
 
 /** Offset of the `}` closing a `{` just before `start`, skipping strings and nested braces. */
@@ -269,9 +328,10 @@ function closingBrace(text: string, start: number): number | undefined {
   return undefined;
 }
 
-function parsesAsBlock(expression: string, lang: string): boolean {
+function parses(expression: string, form: MarkupExpression["form"], lang: string): boolean {
+  const code = form === "block" ? `{${expression}\n}` : form === "expression" ? `;(${expression}\n)` : `;${expression}\n;`;
   try {
-    const result = parseSync(lang === "ts" || lang === "tsx" ? "handler.ts" : "handler.js", `{${expression}\n}`);
+    const result = parseSync(lang === "ts" || lang === "tsx" ? "handler.ts" : "handler.js", code);
     return !result.errors.some((e) => e.severity === "Error");
   } catch {
     return false;

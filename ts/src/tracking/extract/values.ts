@@ -41,7 +41,12 @@ export type Val =
   | { k: "spread"; val: Val; s: number; e: number }
   /** One of several values (`a ? b : c`, `a ?? b`). */
   | { k: "alt"; options: Val[]; s: number; e: number }
-  | { k: "dyn"; kind: ValueKind; s: number; e: number };
+  /**
+   * Anything else. `relay` marks a value the code passes on rather than builds: `callback`, the result of
+   * calling a function the enclosing function received as a parameter (`transform(row)`), or `queue`, an
+   * item taken out of a class's own queue (`this.queue.shift()`), and members of either.
+   */
+  | { k: "dyn"; kind: ValueKind; s: number; e: number; relay?: "callback" | "queue" };
 
 /** How a call's callee was bound where it was written. */
 export type Target =
@@ -71,10 +76,11 @@ export type Receiver =
   /**
    * Class names known from a type annotation or `new X()`. `context` is the
    * receiver text plus the factory that produced it (`useTelemetry telemetry`),
-   * `source` that factory's import.
+   * `source` that factory's import and `imported` its name there, when the
+   * receiver is the factory's whole result (`getClient()`, `const c = getClient()`).
    */
-  | { k: "hint"; classes: string[]; context?: string; source?: string }
-  | { k: "other"; context?: string; source?: string };
+  | { k: "hint"; classes: string[]; context?: string; source?: string; imported?: string }
+  | { k: "other"; context?: string; source?: string; imported?: string };
 
 export interface CallRecord {
   /** Offset of the call expression. */
@@ -96,6 +102,16 @@ export interface FnInfo {
   at: number;
   /** Calls (anywhere inside, including nested callbacks) whose arguments use this function's parameters. */
   flows: CallRecord[];
+  /**
+   * Default values of parameters, keyed by parameter index and property path (`0` for `(name = "X")`,
+   * `0.eventName` for `({ eventName = "X" })`): what a caller that leaves the argument out sends.
+   */
+  defaults?: Map<string, Val>;
+}
+
+/** Key of a parameter (and property path into it) in {@link FnInfo.defaults}. */
+export function paramKey(index: number, path: readonly string[]): string {
+  return [index, ...path].join(".");
 }
 
 export type TopBinding =
@@ -130,6 +146,19 @@ export interface FileSummary {
   sdkServer: Set<Destination>;
   /** Classes declared here and what they extend or implement, for typed receivers. */
   classes: Map<string, string[]>;
+  /**
+   * What module-level functions return, by function id, when it is known: instances of classes
+   * (`() => new Telemetry()`, or a module-level instance) or an SDK client (`() => client`), so a
+   * receiver produced by calling the function in another module is typed like one created there.
+   */
+  returns: Map<number, Returned>;
+}
+
+/** What a function returns: instances of `classes`, or a client of `sdk` (`server` when the server flavour). */
+export interface Returned {
+  classes: string[];
+  sdk?: Destination;
+  server: boolean;
 }
 
 export function lineStartsOf(text: string): number[] {

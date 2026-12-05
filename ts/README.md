@@ -94,7 +94,7 @@ Product analytics drifts. Events get renamed in code but not in the tracking pla
 | Code and plan | Events sent but not planned; deprecated events still sent; planned events no code sends; properties not in the plan, required properties missing, literal values of the wrong type |
 | Plan, code and data | Planned events that never arrived; events that arrive but no code sends (events SDKs collect by themselves, such as `$pageview`, Amplitude `session_start` or GA4 `page_view`, excepted); deprecated events still arriving; properties arriving with mixed or unexpected types |
 
-A conditional name whose branches are all known (`isNew ? "Item Created" : "Item Updated"`) counts as each of its names. Event handlers in Vue and Svelte markup (`@click="track('Opened')"`) are read along with the component's script. The report also lists **input warnings**: files that could not be parsed, declared wrappers that matched nothing, export rows without a name or timestamp. They can hide findings, so the Markdown report, the JSON (`warnings`), SARIF (tool notifications) and the MCP tool all carry them.
+A conditional name whose branches are all known (`isNew ? "Item Created" : "Item Updated"`) counts as each of its names. Markup in Vue and Svelte components (`@click="track('Opened')"`, `:on-select="() => track('Selected')"`, `{{ }}` and Svelte `{...}` expressions) is read along with the component's script. The report also lists **input warnings**: files that could not be parsed, declared wrappers that matched nothing, export rows without a name or timestamp. They can hide findings, so the Markdown report, the JSON (`warnings`), SARIF (tool notifications) and the MCP tool all carry them.
 
 ### Configure
 

@@ -43,6 +43,7 @@ const propertyRef: z.ZodType<PropertyRef> = z.object({
   name: z.string(),
   valueKind,
   literal: z.union([scalar, z.null()]).optional(),
+  addedBy: z.string().optional(),
 });
 
 const trackingCall: z.ZodType<TrackingCall> = z.object({

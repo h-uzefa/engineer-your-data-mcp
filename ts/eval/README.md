@@ -49,7 +49,7 @@ Only files listed in a golden file are scored; calls the extractor finds elsewhe
 | resolved (`resolution_rate`) | matched calls with a resolved name / matched calls |
 | bounded (`bounded_rate`) | matched calls with a resolved name, or a conditional with its complete list of `alternatives` / matched calls |
 | kinds (`kind_accuracy`) | event kind (`literal`, `reference`, `template`, `dynamic`) equals the golden kind / matched calls |
-| props R / props P | property keys found on both sides, over golden keys / over extracted keys, across matched calls |
+| props R / props P | property keys found on both sides, over golden keys / over extracted keys, across matched calls; keys a wrapper adds (`addedBy`) are not scored |
 
 A resolved name is `event.name` of a `literal`, or of a `reference` that resolved. Templates and dynamic names never count as resolved. The JSON report also counts `guessed`: matched calls given a name although the golden name is unknowable, which the design says must not happen. Totals are micro-averaged (counts summed across repos, then divided).
 
@@ -105,8 +105,12 @@ No source code is copied into the labels; `note` fields describe a pattern in wo
 - **callee**: as written, including `?.`. Informational; matching uses it only to break ties.
 - **kind**: `literal` for a string literal (or a template without interpolation); `reference` for an identifier, member chain or enum member that resolves to a constant, including n8n registry entries whose `.name` is what gets sent; `template` for a template literal with interpolation; `dynamic` for everything else: parameters, props, ternaries, `||` defaults, `let` variables, computed members such as `EVENTS[key]`, function results.
 - **name**: the string actually sent when it can be determined statically, else `null` (always `null` for `template` and `dynamic`).
-- **properties**: keys written in the object literal that becomes the event's properties at the call site. For object-argument calls (`logEvent({ type: "X", platform })`) every key except the one holding the event name; for shapes like `{ event, distinctId, properties: { ... } }` the keys of `properties`. Spread and computed keys are not listed, nor keys a wrapper adds. An identifier or function result in the properties position gives `[]`.
+- **properties**: keys written in the object literal that becomes the event's properties at the call site. For object-argument calls (`logEvent({ type: "X", platform })`) every key except the one holding the event name; for shapes like `{ event, distinctId, properties: { ... } }` the keys of `properties`. Spread and computed keys are not listed, nor keys a wrapper adds (the extractor reports those with `addedBy`, and scoring leaves them out). An identifier or function result in the properties position gives `[]`.
 - **Files with no calls** are look-alikes (non-analytics `track`/`capture`/`logEvent`, OpenTelemetry, error reporting, type-only files) and wrapper bodies; any call extracted there is a false positive.
+
+### Where the labels and the extractor deliberately differ
+
+The labels keep a call whose name comes from a component prop or a hook option set by its callers as a `dynamic` call site where it is sent (`capture(trackingEventName)` inside `ActionButton`). The extractor treats such a component or hook as a wrapper and reports its callers instead (`<ActionButton trackingEventName="prompts:new_form_open">`), with their resolved names, because that is what a tracking plan can be checked against. Neither is wrong; the scores count it against the extractor. At the pinned commits this accounts for every miss and every false positive: appsmith `TemplatesLayoutWithFilters.tsx:67` and `useOnUpgrade.ts:36` (missed) and `AuthPage.tsx:108` (the `useOnUpgrade({ logEventName })` caller, a false positive because that file is sampled), and langfuse `ActionButton.tsx:99` and `JumpToPlaygroundDropdownMenuController.tsx:156` (missed). The cost of the extractor's choice: a caller it can't link, such as an `ActionButton` rendered from a configuration array (`toolbarActions: [{ trackingEventName: ... }]`), is not reported anywhere.
 
 ### Updating labels
 

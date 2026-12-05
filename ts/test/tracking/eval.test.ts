@@ -146,6 +146,14 @@ describe("evaluateRepo", () => {
     ]);
   });
 
+  it("scores the keys written at the call site, not those a wrapper adds, as the labels do", () => {
+    const wrapped = call("src/a.ts", 10, literal("Signed Up"), ["plan"]);
+    wrapped.properties.push({ name: "sdk_version", valueKind: "string", literal: "1.0.0", addedBy: "trackEvent" });
+    const result = evaluateRepo(g, [wrapped]);
+    expect(result.counts).toMatchObject({ extractedProperties: 1, propertiesCorrect: 1 });
+    expect(result.wrongProperties).toEqual([]);
+  });
+
   it("does not match calls more than one line away", () => {
     const result = evaluateRepo(g, [call("src/a.ts", 12, literal("Signed Up"))]);
     expect(result.counts.matched).toBe(0);

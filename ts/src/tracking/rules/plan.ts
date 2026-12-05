@@ -129,7 +129,8 @@ class PropertyChecks {
       if (name.startsWith("$")) continue;
       const defs = targets.flatMap((t) => t.properties.filter((p) => p.name === name));
       if (!defs.length) {
-        this.add("property_unplanned", event, name, "", call, targets);
+        // A key a wrapper adds to every event it sends is planned once (as a common property), not per event.
+        if (!prop.addedBy) this.add("property_unplanned", event, name, "", call, targets);
         continue;
       }
       if (prop.valueKind === "unknown") continue;

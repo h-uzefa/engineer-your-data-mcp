@@ -2,7 +2,7 @@ import type { AuditConfig } from "../types.js";
 import { objectKey } from "./analyze.js";
 import { isServerPackage, isSinkMethod, objectKeys, sdkForName, sdkForPackage, type Destination } from "./sdks.js";
 import type { Project } from "./symbols.js";
-import { unwrapLocal, type CallRecord, type FileSummary, type FnInfo, type Target, type Val } from "./values.js";
+import { paramKey, unwrapLocal, type CallRecord, type FileSummary, type FnInfo, type Receiver, type Returned, type Target, type Val } from "./values.js";
 
 export interface ArgPath {
   arg: number;
@@ -26,6 +26,25 @@ export interface Wrapper {
   destinations: Set<string>;
   /** This wrapper first, then the wrappers it calls, down to the SDK. */
   via: string[];
+  /**
+   * What the wrapper sends when a caller leaves the event argument out, in its own file: the default of the
+   * parameter (`{ eventName = "X" }`) or the other side of `eventName || "X"`. Empty when it sends nothing then.
+   */
+  fallback: Val[];
+  /** Property keys the wrapper (or one it calls) adds to what its callers pass (`{ ...props, source }`). */
+  added: AddedProperty[];
+}
+
+/**
+ * A key a wrapper adds: with a value of its own (`app: "web"`), or one read from its caller's arguments
+ * (`{ source }` with `source` a parameter or an option of one).
+ */
+export interface AddedProperty {
+  name: string;
+  /** Who adds it, for `PropertyRef.addedBy`. */
+  by: string;
+  val?: Val;
+  param?: ArgPath;
 }
 
 /** How to read a matched call: which argument holds the name and properties, and where it ends up. */
@@ -37,6 +56,11 @@ export interface CallSpec {
   wrapper?: Wrapper;
   /** Strength of the evidence: 3 SDK or configured, 2 resolved binding, 1 name with analytics receiver, 0 name only. */
   rank: number;
+  /**
+   * The declared one-word callee, when the call is bound to a readable function that sends nothing: it counts
+   * only if that name is never a factory's result read as a wrapper elsewhere (see {@link Wrappers.factoryBound}).
+   */
+  doubtful?: string;
 }
 
 type ConfigWrapper = AuditConfig["wrappers"][number];
@@ -68,6 +92,11 @@ export class Wrappers {
   /** Calls matched by name but refused by the false-positive guard (final pass only). */
   readonly rejected: { file: FileSummary; rec: CallRecord }[] = [];
   readonly configHits = new Map<string, number>();
+  /**
+   * Declared one-word callees seen bound to a factory's result that discovery reads as a wrapper
+   * (`const capture = useCapture()` where `useCapture` returns an anonymous tracking function).
+   */
+  readonly factoryBound = new Set<string>();
   /** Repo → the other repos its files import from, computed on first use. */
   private readonly repoDeps = new Map<string, Set<string>>();
 
@@ -117,7 +146,7 @@ export class Wrappers {
 
   /** Is `fn` a wrapper, given the wrappers known so far? Its strongest-evidence call decides how it's read. */
   private infer(file: FileSummary, fn: FnInfo): Wrapper | undefined {
-    let best: { rank: number; spec: CallSpec; event: EventPath; properties?: ArgPath } | undefined;
+    let best: { rank: number; spec: CallSpec; event: EventPath; properties?: ArgPath; fallback: Val[]; added: AddedProperty[] } | undefined;
     const destinations = new Set<string>();
     let properties: ArgPath | undefined;
     for (const rec of fn.flows) {
@@ -136,7 +165,14 @@ export class Wrappers {
       const event: EventPath = { arg: flow.index, property: flow.path[0] };
       const nameKeys = flow.path.length === 0 ? [...new Set([...flow.nameKeys, ...(spec.event.nameKeys ?? [])])] : flow.nameKeys;
       if (nameKeys.length) event.nameKeys = nameKeys;
-      if (!best || spec.rank > best.rank) best = { rank: spec.rank, spec, event, properties: pflow };
+      // Sent when the argument is left out: the parameter's default, or the values next to it (`name || "X"`).
+      // Without a name among them (`name ?? undefined`, `name || ""`) nothing is sent; with one, every value is kept, so a
+      // default that is partly unknown (`name || (x ? "A" : compute())`) stays unknown instead of becoming "A".
+      const declared = fn.defaults?.get(paramKey(flow.index, flow.path));
+      const others = [...leaves(ev, []), ...(declared ? leaves(declared, []) : [])].filter((l) => !(l.k === "param" && l.fn === fn.id) && l.k !== "null");
+      const nameLike = (l: Val) => l.k === "ref" || l.k === "tpl" || l.k === "concat" || (l.k === "str" && l.v !== "");
+      const fallback = others.some(nameLike) ? others.filter((l) => !(l.k === "str" && l.v === "")) : [];
+      if (!best || spec.rank > best.rank) best = { rank: spec.rank, spec, event, properties: pflow, fallback, added: this.addedBy(file, fn, rec, spec, props) };
     }
     if (!best) return undefined;
     return {
@@ -150,7 +186,34 @@ export class Wrappers {
       properties: best.properties ?? properties,
       destinations,
       via: [fn.display, ...best.spec.via],
+      fallback: best.fallback,
+      added: best.added,
     };
+  }
+
+  /**
+   * Keys `fn` adds in the call `rec` it sends through: the keys of an object literal it passes as the properties,
+   * plus those the wrapper it calls adds, read through this call's arguments.
+   */
+  private addedBy(file: FileSummary, fn: FnInfo, rec: CallRecord, spec: CallSpec, props: Val | undefined): AddedProperty[] {
+    const out: AddedProperty[] = [];
+    const own = (name: string, val: Val, by: string) => {
+      const u = unwrapLocal(val);
+      // From the caller's arguments; any other value (a constant, or something only known at run time) is the wrapper's own.
+      if (u.k === "param" && u.fn === fn.id && u.path.length <= 1) out.push({ name, by, param: { arg: u.index, property: u.path[0] } });
+      else out.push({ name, by, val });
+    };
+    const obj = props && unwrapLocal(props);
+    if (obj?.k === "obj") for (const [name, val] of obj.props) own(name, val, fn.display);
+    for (const inner of spec.wrapper?.added ?? []) {
+      if (out.some((a) => a.name === inner.name)) continue;
+      if (inner.val) out.push(inner);
+      else {
+        const v = inner.param && this.valueAt(file, rec.args, inner.param);
+        if (v) own(inner.name, v, inner.by);
+      }
+    }
+    return out;
   }
 
   private reindex(wrappers: Map<string, Wrapper>): void {
@@ -193,16 +256,23 @@ export class Wrappers {
         // its destinations are a deliberate statement (a backend forwarding events, say); the layout is discovery's.
         if (bound && bound.rank >= 2)
           return hit(configured.wrapper.destinations ? { ...bound, destinations: configured.wrapper.destinations } : bound);
-      } else if (bare && rec.target.k === "ident" && this.precise(file, rec.target) === "none" && this.byName.get(configured.callee)?.length) {
+      }
+      let doubtful = false;
+      if (rec.callee === configured.callee && bare && rec.target.k === "ident") {
         // `capture("x")` bound to a function the audit can read that sends nothing (a local test helper also
         // called `capture`), while other functions of that name do send events: the declaration means those.
-        return undefined;
+        // When the functions that send are anonymous, returned by a factory, whether any are is known only once
+        // every file is read, so the call is kept as doubtful and settled then.
+        if (this.precise(file, rec.target) === "none") {
+          if (this.byName.get(configured.callee)?.length) return undefined;
+          doubtful = true;
+        } else if (final && rec.target.bind.k === "result" && this.discovered(file, rec, false)?.wrapper) this.factoryBound.add(configured.wrapper.callee);
       }
       const spec = this.configSpec(file, rec, configured);
       // `capture({ distinctId, event, properties })` doesn't fit a `capture(name, props)` declaration: an object
       // literal is not a name. Discovery may know the call (a posthog-node style wrapper); otherwise it isn't one.
       if (!this.fits(file, rec, spec)) return hit(this.discovered(file, rec, final));
-      return hit(spec);
+      return hit(doubtful ? { ...spec, doubtful: configured.wrapper.callee } : spec);
     }
     return this.discovered(file, rec, final);
   }
@@ -214,6 +284,9 @@ export class Wrappers {
     if (t.k === "member") {
       const client = this.importedClient(file, t);
       if (client) return isSinkMethod(client.dest, t.method) ? this.sdkSpec(file, rec, client.dest, false, 3, client.server) : undefined;
+      // `getPostHog().capture(...)` or `const ph = makeClient()` with the factory imported from a module where it returns a client.
+      const made = this.factoryReturn(file, t.recv);
+      if (made?.sdk) return isSinkMethod(made.sdk, t.method) ? this.sdkSpec(file, rec, made.sdk, false, 3, made.server) : undefined;
     }
     if (t.k === "ident" && t.bind.k === "method" && t.bind.source) {
       // `capture: PostHog["capture"]`, typed as an SDK client's method.
@@ -303,6 +376,14 @@ export class Wrappers {
     return d && "file" in d && d.val.k === "sdk" ? d.val : undefined;
   }
 
+  /** What an imported factory returns, for a receiver that is its whole result (see {@link FileSummary.returns}). */
+  private factoryReturn(file: FileSummary, recv: Receiver): Returned | undefined {
+    if ((recv.k !== "other" && recv.k !== "hint") || !recv.source || !recv.imported) return undefined;
+    const r = this.project.importBinding(file, recv.source, recv.imported);
+    if (!r || !("file" in r) || r.val.k !== "fn") return undefined;
+    return r.file.returns.get(r.val.id);
+  }
+
   /** `server`: the client is the server SDK flavour, whose calls take one object; defaults to what this file imports. */
   private sdkSpec(
     file: FileSummary,
@@ -359,7 +440,10 @@ export class Wrappers {
         return r ? this.methodOf(r, t.method, file) : undefined;
       }
       case "hint":
-        return this.classMethod(recv.classes, t.method, file);
+      case "other": {
+        const classes = [...(recv.k === "hint" ? recv.classes : []), ...(this.factoryReturn(file, recv)?.classes ?? [])];
+        return classes.length ? this.classMethod(classes, t.method, file) : undefined;
+      }
       default:
         return undefined;
     }
@@ -555,8 +639,18 @@ export class Wrappers {
       }
     }
     if (!v || p.property === undefined) return v;
+    return this.propertyOf(file, v, p.property, 0);
+  }
+
+  /** Property `key` of a value: an object literal, a constant, a parameter, or each branch of a conditional. */
+  private propertyOf(file: FileSummary, v: Val, key: string, depth: number): Val | undefined {
     const u = unwrapLocal(v);
-    if (u.k === "param") return { ...u, path: [...u.path, p.property] };
+    if (u.k === "param") return { ...u, path: [...u.path, key] };
+    // `send(saved ? { event: SET, ... } : { event: DELETED, ... })`: each branch's key, so the names stay alternatives.
+    if (u.k === "alt" && depth < 6) {
+      const options = u.options.map((o) => this.propertyOf(file, o, key, depth + 1));
+      return options.every((o) => o !== undefined) ? { k: "alt", options: options as Val[], s: v.s, e: v.e } : { k: "dyn", kind: "unknown", s: v.s, e: v.e };
+    }
     const obj = this.object(file, v);
     if (!obj) {
       // A literal of another type can't carry the key (`track("x")` vs a `track({ event })` wrapper);
@@ -564,7 +658,10 @@ export class Wrappers {
       if (["str", "tpl", "concat", "num", "bool", "null", "arr", "fn"].includes(u.k)) return undefined;
       return { k: "dyn", kind: "unknown", s: v.s, e: v.e };
     }
-    const found = objectKey(obj, p.property);
+    const found = objectKey(obj, key);
+    // `track(EVENTS.SIGNED_UP)` for a wrapper sending `event.name`: still a reference to the constant, read where it is
+    // defined, not a literal written at the call.
+    if (found && u.k === "ref" && unwrapLocal(found).k !== "obj") return { k: "ref", root: u.root, path: [...u.path, key], s: v.s, e: v.e };
     if (found) return found;
     // Not in the literal: absent, unless a spread we can't see might supply it.
     const hidden = obj.open || obj.spreads.some((sp) => !["obj", "param", "ref"].includes(unwrapLocal(sp).k));
@@ -587,7 +684,9 @@ function specOf(w: Wrapper, rank: number): CallSpec {
 
 /** What a wrapper resolves to, for detecting the end of discovery. */
 function fingerprint(w: Wrapper | undefined): string {
-  return w ? JSON.stringify([w.event, w.properties, [...w.destinations].sort(), w.via]) : "";
+  return w
+    ? JSON.stringify([w.event, w.properties, [...w.destinations].sort(), w.via, w.fallback.map((f) => [f.k, f.s, f.e]), w.added.map((a) => [a.name, a.param])])
+    : "";
 }
 
 interface Evidence {

@@ -3,7 +3,7 @@ import type { EventNameRef, PropertyRef, SourceLocation, TrackingCall, ValueKind
 import type { Project } from "./symbols.js";
 import { position, unwrapLocal, type CallRecord, type FileSummary, type Val } from "./values.js";
 import { objectKey } from "./analyze.js";
-import { isParamFlow, type CallSpec, type Wrappers } from "./wrappers.js";
+import { isParamFlow, type CallSpec, type Wrapper, type Wrappers } from "./wrappers.js";
 
 const MAX_EXPRESSION = 200;
 const MAX_LITERAL = 200;
@@ -29,17 +29,31 @@ export function buildCall(
   rec: CallRecord,
   spec: CallSpec,
 ): TrackingCall | undefined {
+  // A relay passes on events it did not build: the whole event object comes from a function the caller passed in
+  // (`capture(transform(row))` in a job exporting rows to a customer's own analytics project), or the event is replayed
+  // from the wrapper's own queue (`const e = this.queue.shift(); this.track(e.name)`), whose callers were reported.
+  const whole = spec.event.property !== undefined ? rec.args[spec.event.arg] : undefined;
+  const relayed = whole && unwrapLocal(whole);
+  if (relayed?.k === "dyn" && relayed.relay) return undefined;
   let ev = wrappers.valueAt(file, rec.args, spec.event);
-  // An event object, `track({ name: "X", ... })` for a wrapper reading `.name`: the name is that key. When the
-  // key holds a parameter (`capture({ distinctId, event, properties })` in a wrapper), the call only forwards it.
-  const obj = ev && unwrapLocal(ev);
-  const key = obj?.k === "obj" ? spec.event.nameKeys?.find((k) => objectKey(obj, k) !== undefined) : undefined;
-  const named = obj?.k === "obj" && key !== undefined ? objectKey(obj, key) : undefined;
-  if (!ev || isParamFlow(named ?? ev)) return undefined;
-  // Written in place, the name is what the key holds; a constant event definition stays a reference.
-  if (ev.k === "obj" && named) ev = named;
-  const text = (v: Val) => collapse(source.slice(v.s, v.e));
-  const event = eventName(project, file, ev, spec.event.nameKeys ?? [], text);
+  const replayed = ev && unwrapLocal(ev);
+  if (replayed?.k === "dyn" && replayed.relay === "queue") return undefined;
+  let event: EventNameRef;
+  if (!ev) {
+    // Left out: the wrapper's default name when it has one (`{ eventName = "X" }`, `eventName || "X"`), else no event.
+    if (!spec.wrapper?.fallback.length) return undefined;
+    event = fallbackName(project, spec.wrapper);
+  } else {
+    // An event object, `track({ name: "X", ... })` for a wrapper reading `.name`: the name is that key. When the
+    // key holds a parameter (`capture({ distinctId, event, properties })` in a wrapper), the call only forwards it.
+    const obj = unwrapLocal(ev);
+    const key = obj.k === "obj" ? spec.event.nameKeys?.find((k) => objectKey(obj, k) !== undefined) : undefined;
+    const named = obj.k === "obj" && key !== undefined ? objectKey(obj, key) : undefined;
+    if (isParamFlow(named ?? ev)) return undefined;
+    // Written in place, the name is what the key holds; a constant event definition stays a reference.
+    if (ev.k === "obj" && named) ev = named;
+    event = eventName(project, file, ev, spec.event.nameKeys ?? [], (v: Val) => collapse(source.slice(v.s, v.e)));
+  }
 
   let props: Val | undefined;
   let exclude: string | undefined;
@@ -59,6 +73,12 @@ export function buildCall(
     if (next && unwrapLocal(next).k === "obj") props = next;
   }
   const { properties, open } = propertiesOf(wrappers, file, props, exclude);
+  // Keys the wrapper adds itself, with the caller's value when it passes it on (`{ source }` from an option).
+  for (const a of spec.wrapper?.added ?? []) {
+    if (properties.some((p) => p.name === a.name)) continue;
+    const val = a.val ?? (a.param && wrappers.valueAt(file, rec.args, a.param));
+    if (val) properties.push({ ...propertyRef(a.name, unwrapLocal(val)), addedBy: a.by });
+  }
   const location = locationOf(file, rec.at);
   return {
     id: callId(location),
@@ -95,6 +115,21 @@ function eventName(project: Project, file: FileSummary, val: Val, nameKeys: stri
   if (u.k === "unres" || u.k === "this") return { kind: "reference", expression };
   const alternatives = alternativeNames(project, file, u);
   return alternatives ? { kind: "dynamic", expression, alternatives } : { kind: "dynamic", expression };
+}
+
+/**
+ * The name a wrapper sends when its caller leaves the event out. A single constant resolves like any reference,
+ * defined in the wrapper; several are alternatives; anything unknown leaves it dynamic.
+ */
+function fallbackName(project: Project, wrapper: Wrapper): EventNameRef {
+  const expression = `(default of ${wrapper.display})`;
+  const resolved = wrapper.fallback.map((v) => project.stringOf(wrapper.file, v));
+  const names = [...new Set(resolved.map((r) => r?.value))];
+  if (resolved.every((r) => r !== undefined)) {
+    if (names.length === 1) return { kind: "reference", expression, name: names[0]!, definedAt: locationOf(resolved[0]!.file, resolved[0]!.at) };
+    return { kind: "dynamic", expression, alternatives: (names as string[]).sort() };
+  }
+  return { kind: "dynamic", expression };
 }
 
 /**
