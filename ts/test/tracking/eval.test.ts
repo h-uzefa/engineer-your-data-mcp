@@ -1,10 +1,27 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { copyFile, cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
 import { GOLDEN_DIR, auditConfig, loadGoldens, parseGolden, verifyCorpus } from "../../eval/golden.mjs";
-import { evaluateRepo, resolvedName, total } from "../../eval/metrics.mjs";
+import { checkExtracted, evaluateRepo, resolvedName, total } from "../../eval/metrics.mjs";
 import type { EventNameRef, TrackingCall } from "../../src/tracking/types.js";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/eval", import.meta.url));
+const EVAL_DIR = fileURLToPath(new URL("../../eval", import.meta.url));
+
+const scratch: string[] = [];
+async function tempDir() {
+  const dir = await mkdtemp(path.join(tmpdir(), "eyd-eval-"));
+  scratch.push(dir);
+  return dir;
+}
+afterEach(async () => {
+  await Promise.all(scratch.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
 
 /** A minimal valid golden set; tests copy and break it. */
 function golden() {
@@ -54,6 +71,7 @@ describe("parseGolden", () => {
   it.each([
     ["a missing sha", (g: any) => delete g.sha, "sha"],
     ["a repo name with a path", (g: any) => (g.repo = "../etc"), "repo"],
+    ["a url with whitespace", (g: any) => (g.url = "https://example.com/x --upload-pack=y"), "url must be an https URL"],
     ["a file outside the repo", (g: any) => (g.files[0].file = "../secret.ts"), "files[0].file"],
     ["an absolute file path", (g: any) => (g.files[0].file = "/src/a.ts"), "files[0].file"],
     ["a duplicate file", (g: any) => g.files.push({ file: "src/a.ts", calls: [] }), "duplicates"],
@@ -149,6 +167,13 @@ describe("evaluateRepo", () => {
     expect(one.counts.matched).toBe(1);
     expect(one.wrongNames).toEqual([{ file: "src/a.ts", line: 6, expected: "B", actual: "A" }]);
     expect(one.missed.map((m) => m.line)).toEqual([5]);
+
+    // An extractor that reports every call one line late still matches both:
+    // taking the exact-line pair first would leave the call at line 5 unmatched.
+    const shifted = evaluateRepo(adjacent, [call("src/a.ts", 6, literal("A")), call("src/a.ts", 7, literal("B"))]);
+    expect(shifted.counts).toMatchObject({ matched: 2, namesCorrect: 2 });
+    expect(shifted.missed).toEqual([]);
+    expect(shifted.spurious).toEqual([]);
   });
 
   it("counts a name given to an unknowable event as guessed, not as accurate", () => {
@@ -179,6 +204,27 @@ describe("evaluateRepo", () => {
     expect(result.metrics.recall).toBe(0);
     expect(result.metrics.precision).toBeNull();
     expect(result.metrics.name_accuracy).toBeNull();
+  });
+});
+
+describe("checkExtracted", () => {
+  const ok = call("src/a.ts", 10, literal("Signed Up"), ["plan"]);
+
+  it("accepts calls that fit the contract", () => {
+    const calls = [ok, call("src/a.ts", 20, { kind: "reference", expression: "EVENTS.X" })];
+    expect(checkExtracted(calls, "demo")).toBe(calls);
+  });
+
+  it.each([
+    ["a non-array result", undefined, "returned undefined, expected an array"],
+    ["an absolute file path", [{ ...ok, location: { ...ok.location, file: "/corpus/demo/src/a.ts" } }], "relative to the repo root"],
+    ["a file outside the repo", [{ ...ok, location: { ...ok.location, file: "../demo/src/a.ts" } }], "relative to the repo root"],
+    ["an unknown event kind", [{ ...ok, event: { kind: "constant", name: "X" } }], "call 0 does not fit"],
+    ["a literal without a name", [{ ...ok, event: { kind: "literal" } }], "call 0 does not fit"],
+    ["a reference with a non-string name", [{ ...ok, event: { kind: "reference", expression: "E.X", name: 1 } }], "call 0 does not fit"],
+    ["a property without a name", [{ ...ok, properties: [{ valueKind: "string" }] }], "call 0 does not fit"],
+  ])("rejects %s", (_label, value, message) => {
+    expect(() => checkExtracted(value, "demo")).toThrow(message);
   });
 });
 
@@ -215,6 +261,73 @@ describe("verifyCorpus", () => {
     const wrongLine = demo([{ line: 3, callee: "analytics.track", kind: "literal", name: "Signed Up", properties: [] }]);
     expect(await verifyCorpus(wrongLine, repoDir)).toEqual(["demo/src/app.ts:3: expected analytics.track(...)"]);
     expect(await verifyCorpus(demo([], "src/gone.ts"), repoDir)).toEqual(["demo/src/gone.ts: missing"]);
+  });
+
+  it("reports a missing checkout once instead of every file", async () => {
+    const missing = path.join(await tempDir(), "demo");
+    expect(await verifyCorpus(demo([]), missing)).toEqual([`demo: no checkout at ${missing}`]);
+  });
+
+  it("rejects a label line that only mentions the callee without calling it", async () => {
+    // Line 1 imports `analytics`; a single-segment callee must be called there, not just named.
+    const g = demo([{ line: 1, callee: "analytics", kind: "literal", name: "x", properties: [] }]);
+    expect(await verifyCorpus(g, repoDir)).toEqual(["demo/src/app.ts:1: expected analytics(...)"]);
+  });
+
+  it("checks the commit of a git checkout, through loose refs, packed refs or a detached HEAD", async () => {
+    const dir = await tempDir();
+    await cp(repoDir, dir, { recursive: true });
+    const git = path.join(dir, ".git");
+    await mkdir(path.join(git, "refs", "heads"), { recursive: true });
+    const g = demo([{ line: 4, callee: "analytics.track", kind: "literal", name: "Signed Up", properties: ["plan"] }]);
+    const other = "f".repeat(40);
+
+    await writeFile(path.join(git, "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(path.join(git, "refs", "heads", "main"), `${other}\n`);
+    expect(await verifyCorpus(g, dir)).toEqual([`demo: checked out at ${other}, but the labels are for ${g.sha}`]);
+
+    await rm(path.join(git, "refs", "heads", "main"));
+    await writeFile(path.join(git, "packed-refs"), `# pack-refs with: peeled fully-peeled sorted\n${g.sha} refs/heads/main\n`);
+    expect(await verifyCorpus(g, dir)).toEqual([]);
+
+    await writeFile(path.join(git, "HEAD"), `${other}\n`);
+    expect(await verifyCorpus(g, dir)).toEqual([`demo: checked out at ${other}, but the labels are for ${g.sha}`]);
+  });
+});
+
+describe("clone-corpus.sh", () => {
+  const run = promisify(execFile);
+
+  /** A copy of the eval scripts with one golden file, so tests can plant bad labels. */
+  async function sandbox(goldenFile: (root: string) => Record<string, unknown>) {
+    const root = await tempDir();
+    const evalDir = path.join(root, "eval");
+    await mkdir(path.join(evalDir, "golden"), { recursive: true });
+    for (const file of ["clone-corpus.sh", "golden.mjs"]) await copyFile(path.join(EVAL_DIR, file), path.join(evalDir, file));
+    await writeFile(path.join(evalDir, "golden", "demo.json"), JSON.stringify(goldenFile(root)));
+    return { root, script: path.join(evalDir, "clone-corpus.sh"), target: path.join(root, "corpus") };
+  }
+
+  it("refuses a golden file whose sha could smuggle options into git", async () => {
+    // Before validation, git fetch read this sha as --upload-pack and ran the
+    // command (for a local-path url; the .invalid host never resolves).
+    const { root, script, target } = await sandbox((dir) => ({
+      ...golden(),
+      url: "https://example.invalid/demo.git",
+      sha: `--upload-pack=touch ${path.join(dir, "pwned")}`,
+    }));
+    const result = await run("bash", [script, target, "demo"]).catch((err: { code: number; stderr: string }) => err);
+    expect(result).toMatchObject({ code: 1 });
+    expect((result as { stderr: string }).stderr).toContain("sha must be a full 40-character commit sha");
+    expect(existsSync(path.join(target, "demo"))).toBe(false);
+    expect(existsSync(path.join(root, "pwned"))).toBe(false);
+  });
+
+  it("refuses repo arguments that are not plain names", async () => {
+    const { script, target } = await sandbox(() => golden());
+    const result = await run("bash", [script, target, "../eval/golden/demo"]).catch((err: { code: number; stderr: string }) => err);
+    expect(result).toMatchObject({ code: 1 });
+    expect((result as { stderr: string }).stderr).toContain("not a plain repo name");
   });
 });
 

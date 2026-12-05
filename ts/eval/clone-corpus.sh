@@ -26,21 +26,48 @@ fi
 mkdir -p "$target"
 failed=0
 for repo in "${repos[@]}"; do
+  # The name becomes a path under the target, so keep it to a plain name.
+  case "$repo" in
+    "" | .* | *[!A-Za-z0-9_.-]*)
+      echo "$repo: not a plain repo name" >&2
+      failed=1
+      continue
+      ;;
+  esac
   golden="$here/golden/$repo.json"
   if [ ! -f "$golden" ]; then
     echo "$repo: no golden file at $golden" >&2
     failed=1
     continue
   fi
-  # Node is already required by the package; it reads the JSON without extra tools.
-  read -r url sha < <(node -e '
-    const g = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    console.log(g.url, g.sha);
-  ' "$golden")
+  # Validate with the same checks as run.mjs: url and sha reach git as arguments,
+  # and a sha such as --upload-pack=... would be read as an option.
+  if ! meta="$(node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { pathToFileURL } from "node:url";
+    const [module, file] = process.argv.slice(1);
+    const { parseGolden } = await import(pathToFileURL(module).href);
+    try {
+      const g = parseGolden(JSON.parse(readFileSync(file, "utf8")), file);
+      console.log(g.sha, g.url);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  ' "$here/golden.mjs" "$golden")"; then
+    echo "$repo: invalid golden file, skipped" >&2
+    failed=1
+    continue
+  fi
+  read -r sha url <<<"$meta"
   dir="$target/$repo"
 
   if [ -e "$dir" ]; then
-    current="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+    current=""
+    # Only a checkout of its own: git -C would otherwise report an enclosing repository.
+    if [ -e "$dir/.git" ]; then
+      current="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+    fi
     if [ "$current" = "$sha" ]; then
       echo "$repo: already at $sha"
     else

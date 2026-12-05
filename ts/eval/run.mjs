@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { GOLDEN_DIR, auditConfig, loadGoldens, verifyCorpus } from "./golden.mjs";
-import { LINE_TOLERANCE, evaluateRepo, total } from "./metrics.mjs";
+import { LINE_TOLERANCE, checkExtracted, evaluateRepo, total } from "./metrics.mjs";
 
 /** @typedef {import("../src/tracking/types.js").TrackingCall} TrackingCall */
 /** @typedef {import("../src/tracking/types.js").AuditConfig} AuditConfig */
@@ -85,30 +85,6 @@ async function loadExtractor() {
   return mod.extractCalls;
 }
 
-/**
- * The extractor is a separate module; check its output before scoring so a
- * contract break reads as such rather than as a crash inside the metrics.
- * @param {unknown} value
- * @param {string} repo
- * @returns {TrackingCall[]}
- */
-function checkCalls(value, repo) {
-  if (!Array.isArray(value)) throw new UsageError(`${repo}: extractCalls returned ${typeof value}, expected an array`);
-  for (const [i, call] of value.entries()) {
-    const ok =
-      typeof call?.location?.file === "string" &&
-      Number.isInteger(call.location.line) &&
-      typeof call.callee === "string" &&
-      typeof call.event?.kind === "string" &&
-      Array.isArray(call.properties) &&
-      call.properties.every((/** @type {{ name?: unknown }} */ p) => typeof p?.name === "string");
-    if (!ok) {
-      throw new UsageError(`${repo}: call ${i} does not fit the TrackingCall contract: ${JSON.stringify(call).slice(0, 300)}`);
-    }
-  }
-  return value;
-}
-
 /** @param {number | null} value */
 const percent = (value) => (value === null ? "-" : `${(value * 100).toFixed(1)}%`);
 
@@ -180,7 +156,8 @@ async function main(argv) {
       calls = await extractCalls(config);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (/not implemented/i.test(message)) {
+      // The stub at src/tracking/extract throws exactly this; other errors are real failures.
+      if (message.startsWith("extractCalls: not implemented")) {
         throw new UsageError(
           `The built extractor is not implemented yet (extractCalls threw "${message}"). Nothing to measure.`,
         );
@@ -189,7 +166,13 @@ async function main(argv) {
       throw err;
     }
     const seconds = (performance.now() - started) / 1000;
-    const result = evaluateRepo(golden, checkCalls(calls, golden.repo));
+    let checked;
+    try {
+      checked = checkExtracted(calls, golden.repo);
+    } catch (err) {
+      throw new UsageError(err instanceof Error ? err.message : String(err));
+    }
+    const result = evaluateRepo(golden, checked);
     results.push({ ...result, sha: golden.sha, coverage: golden.coverage, seconds });
   }
 

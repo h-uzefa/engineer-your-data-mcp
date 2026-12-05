@@ -3,7 +3,7 @@
  * Golden labels: hand-labelled tracking calls for sampled files of real
  * repositories, pinned to a commit. See README.md for the labelling rules.
  */
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -64,7 +64,8 @@ export function parseGolden(value, source) {
   if (typeof g.repo !== "string" || !/^[\w.-]+$/.test(g.repo) || g.repo.startsWith(".")) {
     fail("repo", "must be a plain directory name");
   }
-  if (typeof g.url !== "string" || !/^https:\/\//.test(g.url)) fail("url", "must be an https URL");
+  // Passed to git by clone-corpus.sh: no whitespace, so it stays one argument.
+  if (typeof g.url !== "string" || !/^https:\/\/\S+$/.test(g.url)) fail("url", "must be an https URL");
   if (typeof g.sha !== "string" || !/^[0-9a-f]{40}$/.test(g.sha)) fail("sha", "must be a full 40-character commit sha");
   if (g.coverage !== "all" && g.coverage !== "sample") fail("coverage", 'must be "all" or "sample"');
   if (!Array.isArray(g.wrappers)) fail("wrappers", "must be an array");
@@ -182,17 +183,71 @@ const calleeSegments = (callee) =>
     .map((part) => part.replace(/\(\)$/, "").trim())
     .filter(Boolean);
 
+/** @param {string} text */
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** `id` as a whole identifier. @param {string} id */
+const namedPattern = (id) => new RegExp(`(?<![\\w$])${escapeRegExp(id)}(?![\\w$])`);
+/** `id` being called: `(`, type arguments, or the line ends before the arguments. @param {string} id */
+const calledPattern = (id) => new RegExp(`(?<![\\w$])${escapeRegExp(id)}\\s*(?:<[^>]*>\\s*)?(?:\\(|$)`);
+
+const SHA = /^[0-9a-f]{40}$/;
+
 /**
- * Check that the labels still fit the checked-out code: every sampled file
- * exists and each labelled line starts the callee it names (the method name
- * may sit on the next line when a chain is split). Catches a corpus at the
- * wrong commit, which would make every metric meaningless.
+ * The commit checked out in `repoDir`, read from its .git files rather than by
+ * running git. Only `repoDir/.git` is looked at, never a parent directory.
+ * @param {string} repoDir
+ * @returns {Promise<string | null>} null when it can't be told (no .git, unusual layout).
+ */
+export async function headSha(repoDir) {
+  /** @param {string} file */
+  const read = (file) => readFile(file, "utf8").then((text) => text.trim(), () => null);
+  let gitDir = path.join(repoDir, ".git");
+  let commonDir = gitDir;
+  const info = await stat(gitDir).catch(() => null);
+  if (!info) return null;
+  if (info.isFile()) {
+    // A linked worktree: ".git" names its git directory, which shares refs with the main one.
+    const target = /^gitdir:\s*(.+)$/.exec((await read(gitDir)) ?? "")?.[1];
+    if (!target) return null;
+    gitDir = path.resolve(repoDir, target);
+    const common = await read(path.join(gitDir, "commondir"));
+    commonDir = common ? path.resolve(gitDir, common) : gitDir;
+  }
+  const head = await read(path.join(gitDir, "HEAD"));
+  if (head === null) return null;
+  if (SHA.test(head)) return head;
+  const ref = /^ref:\s*(refs\/\S+)$/.exec(head)?.[1];
+  if (!ref || ref.split("/").includes("..")) return null;
+  for (const dir of new Set([gitDir, commonDir])) {
+    const loose = await read(path.join(dir, ref));
+    if (loose !== null && SHA.test(loose)) return loose;
+  }
+  for (const line of ((await read(path.join(commonDir, "packed-refs"))) ?? "").split("\n")) {
+    const [sha, name] = line.trim().split(" ");
+    if (name === ref && sha !== undefined && SHA.test(sha)) return sha;
+  }
+  return null;
+}
+
+/**
+ * Check that the labels still fit the checked-out code: the checkout is at
+ * the labelled commit (when its .git can be read), every sampled file exists
+ * and each labelled line calls the callee it names (the method name may sit
+ * on the next line when a chain is split). A corpus at another commit makes
+ * every metric meaningless, even when the sampled lines happen to survive:
+ * constants defined elsewhere may have changed.
  * @param {Golden} golden
  * @param {string} repoDir
  * @returns {Promise<string[]>} Problems found, empty when the corpus matches.
  */
 export async function verifyCorpus(golden, repoDir) {
+  const isDir = await stat(repoDir).then((info) => info.isDirectory(), () => false);
+  if (!isDir) return [`${golden.repo}: no checkout at ${repoDir}`];
   const problems = [];
+  const sha = await headSha(repoDir);
+  if (sha !== null && sha !== golden.sha) {
+    problems.push(`${golden.repo}: checked out at ${sha}, but the labels are for ${golden.sha}`);
+  }
   for (const { file, calls } of golden.files) {
     let text;
     try {
@@ -205,11 +260,11 @@ export async function verifyCorpus(golden, repoDir) {
     const lines = text.split(/\r?\n/);
     for (const call of calls) {
       const segments = calleeSegments(call.callee);
-      const first = segments[0] ?? "";
-      const last = segments.at(-1) ?? "";
+      const first = namedPattern(segments[0] ?? "");
+      const last = calledPattern(segments.at(-1) ?? "");
       const here = lines[call.line - 1];
       const next = lines[call.line] ?? "";
-      if (here === undefined || !here.includes(first) || !(here.includes(last) || next.includes(last))) {
+      if (here === undefined || !first.test(here) || !(last.test(here) || last.test(next))) {
         problems.push(`${golden.repo}/${file}:${call.line}: expected ${call.callee}(...)`);
       }
     }

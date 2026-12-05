@@ -68,6 +68,48 @@ export function resolvedName(event) {
 
 /** @param {string} file */
 const normalizePath = (file) => file.replaceAll("\\", "/").replace(/^\.\//, "");
+
+/** @param {unknown} value */
+const isOptionalString = (value) => value === undefined || typeof value === "string";
+
+/**
+ * Check extractor output before scoring. The extractor is a separate module,
+ * and a contract break would otherwise score silently wrong: absolute paths
+ * match no golden file (recall 0 for no visible reason), and a literal
+ * without a name would count as resolved.
+ * @param {unknown} value What extractCalls returned.
+ * @param {string} repo Used in error messages.
+ * @returns {TrackingCall[]}
+ */
+export function checkExtracted(value, repo) {
+  if (!Array.isArray(value)) throw new Error(`${repo}: extractCalls returned ${typeof value}, expected an array`);
+  for (const [i, call] of value.entries()) {
+    const file = call?.location?.file;
+    if (typeof file === "string") {
+      const parts = normalizePath(file).split("/");
+      if (file.startsWith("/") || /^[A-Za-z]:/.test(file) || parts.includes("..")) {
+        throw new Error(`${repo}: call ${i} has file "${file}"; locations must be relative to the repo root`);
+      }
+    }
+    const event = call?.event;
+    const eventOk =
+      (event?.kind === "literal" && typeof event.name === "string") ||
+      (event?.kind === "reference" && typeof event.expression === "string" && isOptionalString(event.name)) ||
+      (event?.kind === "template" && typeof event.expression === "string") ||
+      (event?.kind === "dynamic" && typeof event.expression === "string");
+    const ok =
+      typeof file === "string" &&
+      Number.isInteger(call.location.line) &&
+      typeof call.callee === "string" &&
+      eventOk &&
+      Array.isArray(call.properties) &&
+      call.properties.every((/** @type {{ name?: unknown }} */ p) => typeof p?.name === "string");
+    if (!ok) {
+      throw new Error(`${repo}: call ${i} does not fit the TrackingCall contract: ${JSON.stringify(call)?.slice(0, 300)}`);
+    }
+  }
+  return value;
+}
 /** @param {string} callee */
 const normalizeCallee = (callee) => callee.replace(/\s+/g, "").replaceAll("?.", ".");
 
@@ -88,7 +130,11 @@ const zeroCounts = () => ({
 });
 
 /**
- * Pair golden and extracted calls of one file, one-to-one.
+ * Pair golden and extracted calls of one file, one-to-one. Pairs are taken
+ * greedily in order of preference, then augmenting paths re-pair calls so no
+ * golden call is left unmatched while a re-pairing could match it: an
+ * extractor that reports every line one off still matches calls on adjacent
+ * lines.
  * @param {GoldenCall[]} expected
  * @param {TrackingCall[]} actual
  * @returns {[number, number][]} Index pairs [golden, extracted].
@@ -112,18 +158,47 @@ function matchFile(expected, actual) {
       x.gi - y.gi ||
       x.ai - y.ai,
   );
-  const usedGolden = new Set();
-  const usedActual = new Set();
-  /** @type {[number, number][]} */
-  const pairs = [];
+  /** @type {Map<number, number>} golden index → extracted index */
+  const goldenTo = new Map();
+  /** @type {Map<number, number>} extracted index → golden index */
+  const actualTo = new Map();
+  /** @type {Map<number, number[]>} each golden call's candidates, best first */
+  const options = new Map();
   for (const { gi, ai } of candidates) {
-    if (usedGolden.has(gi) || usedActual.has(ai)) continue;
-    usedGolden.add(gi);
-    usedActual.add(ai);
-    pairs.push([gi, ai]);
+    const list = options.get(gi);
+    if (list) list.push(ai);
+    else options.set(gi, [ai]);
+    if (goldenTo.has(gi) || actualTo.has(ai)) continue;
+    goldenTo.set(gi, ai);
+    actualTo.set(ai, gi);
   }
+
+  /**
+   * Kuhn's augmenting path: give `gi` an extracted call, moving the current
+   * owner of a taken call to another of its candidates if it has one.
+   * @param {number} gi
+   * @param {Set<number>} visited
+   * @returns {boolean}
+   */
+  const augment = (gi, visited) => {
+    for (const ai of options.get(gi) ?? []) {
+      if (visited.has(ai)) continue;
+      visited.add(ai);
+      const owner = actualTo.get(ai);
+      if (owner === undefined || augment(owner, visited)) {
+        goldenTo.set(gi, ai);
+        actualTo.set(ai, gi);
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const gi of options.keys()) {
+    if (!goldenTo.has(gi)) augment(gi, new Set());
+  }
+
   // Golden order keeps the per-call details readable.
-  return pairs.sort((x, y) => x[0] - y[0]);
+  return [...goldenTo.entries()].sort((x, y) => x[0] - y[0]);
 }
 
 /**

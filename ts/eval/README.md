@@ -8,7 +8,7 @@ Nothing here ships in the npm package (`files` is `dist` only).
 |---|---|
 | `golden/<repo>.json` | Golden labels for one repo, pinned to a commit |
 | `run.mjs` | Runs the extractor on the corpus and prints the scores |
-| `clone-corpus.sh` | Checks out every repo at its pinned commit |
+| `clone-corpus.sh` | Checks out every repo at its pinned commit (validates each golden file first: its `url` and `sha` are passed to git) |
 | `golden.mjs`, `metrics.mjs` | Label loading and scoring, unit-tested in `test/tracking/eval.test.ts` |
 
 ## Quick start
@@ -33,13 +33,13 @@ repo  files  golden  extracted  matched  recall  precision  names  resolved  kin
 | `--min-recall <0-1>` | Exit 1 when total recall is below the threshold (for CI) |
 | `--no-wrappers` | Run without the wrappers declared in the golden files, to measure wrapper discovery on its own |
 
-Exit codes: `0` scored, `1` below `--min-recall`, `2` nothing could be scored (no build, `EYD_CORPUS` unset, corpus at the wrong commit, extractor not implemented or failing). Before extracting anything, `run.mjs` checks that every labelled line still holds the labelled callee, so a checkout at the wrong commit fails fast instead of producing meaningless numbers.
+Exit codes: `0` scored, `1` below `--min-recall`, `2` nothing could be scored (no build, `EYD_CORPUS` unset, corpus at the wrong commit, extractor not implemented, failing or returning calls that break the `TrackingCall` contract, such as absolute file paths). Before extracting anything, `run.mjs` checks that each checkout is at the labelled commit (read from its `.git`, when there is one) and that every labelled line still calls the labelled callee, so a checkout at the wrong commit fails fast instead of producing meaningless numbers.
 
 Each repo is extracted with this config: the repo alone, `includeTests: true` (labels include calls in tests), no destinations, and the golden file's `wrappers` unless `--no-wrappers` is given.
 
 ## Metrics
 
-Only files listed in a golden file are scored; calls the extractor finds elsewhere are ignored. A golden call matches at most one extracted call in the same file whose line is within ±1 (closest line first, then same callee, then same name).
+Only files listed in a golden file are scored; calls the extractor finds elsewhere are ignored. A golden call matches at most one extracted call in the same file whose line is within ±1. Pairs are chosen closest line first, then same callee, then same name, and then re-paired where that matches more calls, so an extractor that reports every call one line off still matches calls on adjacent lines.
 
 | Metric | Definition |
 |---|---|
