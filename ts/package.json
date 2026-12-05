@@ -1,0 +1,57 @@
+{
+  "name": "engineer-your-data",
+  "version": "0.2.0",
+  "description": "MCP server that gives AI assistants a sandboxed local DuckDB engine for data profiling, quality checks, SQL transformation and charts.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "duckdb",
+    "data-engineering",
+    "data-quality",
+    "analytics",
+    "claude",
+    "ai-agent"
+  ],
+  "license": "MIT",
+  "author": "Huzaifa Shaikh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/h-uzefa/engineer-your-data-mcp.git",
+    "directory": "ts"
+  },
+  "type": "module",
+  "bin": {
+    "engineer-your-data": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "^2.0.1-r.1",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "oxc-parser": "^0.161.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12"
+  }
+}

@@ -1,0 +1,60 @@
+# Tracking audit (drift checker): design
+
+Status: design. The data contract is in [`src/tracking/types.ts`](../src/tracking/types.ts).
+
+## Problem
+
+Product teams decide what to track, write it into a tracking plan, and instrument it in code. Over time the three drift apart: events get renamed in code but not in the plan, properties change type, coding agents add calls nobody planned, and dashboards silently break. Vendor tools only validate the data they receive (and only for 7–14 days of history); none of them read the code, and none compare across destinations.
+
+The audit compares **plan ↔ code ↔ data** and reports where they disagree, locally or in CI.
+
+## Pipeline
+
+```
+code repos ──extract──▶ TrackingCall[] ─┐
+tracking plan ─import─▶ PlannedEvent[] ─┼─▶ rules ─▶ Finding[] ─▶ report (Markdown / JSON / SARIF / MCP)
+event exports ─DuckDB─▶ ObservedEvent[] ┘
+```
+
+Each input is optional. Code alone already yields hygiene findings (naming, near-duplicates, inconsistent properties, unresolved names). Adding a plan enables plan checks; adding exported event data enables data checks.
+
+## What real codebases taught us
+
+Scanned with a throwaway inventory script over open-source SaaS repos (n8n, Appsmith, Hoppscotch, Langfuse, Chatwoot, Documenso, Infisical):
+
+| Pattern | Example | Consequence for the extractor |
+|---|---|---|
+| Custom wrappers dominate | Appsmith: 427 calls to `AnalyticsUtil.logEvent`; n8n: ~1,000 calls to `telemetry.track` | Discover wrappers automatically (functions that call an SDK, transitively) and allow declaring them in config |
+| Event names behind constants | n8n: a third of names are constant references; Chatwoot: all of them | Resolve `EVENTS.X` / `events.x` / enums to string values across files |
+| Event name inside an object argument | Hoppscotch: `logEvent({ type: "HOPP_SAVE_REQUEST", ... })` | Support `event: { arg, property }` |
+| One call, several destinations | n8n: RudderStack and PostHog | Calls carry `destinations`; destinations can declare transforms |
+| Destinations rewrite properties | e.g. dropping values equal to the user id before one destination | `DestinationTransform`, so expected differences aren't reported as drift |
+| Naming styles vary per codebase | n8n "Sentence case", Appsmith `SCREAMING_SNAKE_CASE`, Langfuse `namespaced:names` | Infer the dominant style and flag outliers; don't impose one |
+| Computed names exist | template strings, variables | Report as `unresolved_event_name`; never guess |
+| Tracking calls in tests | asserted in unit tests | Exclude tests by default |
+| Some open-source editions strip tracking | Plane | An empty result is a valid result |
+
+## Technical decisions
+
+- **Parsing:** `oxc-parser` for JS/TS/JSX/TSX (fast, prebuilt binaries for all major platforms). Vue/Svelte single-file components are handled by extracting their `<script>` blocks first. Other languages (Ruby, Python, C#) come later, behind the same `TrackingCall` contract.
+- **Resolution:** build a per-repo symbol table of exported `const` objects, enums and string constants, then resolve member expressions at call sites. No full type-check, which would be too slow across dozens of repos.
+- **Wrapper discovery:** find SDK sink calls (PostHog, Segment/RudderStack, Mixpanel, Amplitude, GA4 `gtag`), take the enclosing function or method, record which parameter feeds the event name, and repeat outward until a fixed point. Declared wrappers in config override discovery.
+- **Observed events:** loaded into the existing DuckDB engine from vendor exports (Mixpanel, Amplitude, PostHog, Segment/RudderStack warehouse tables) and aggregated in SQL into `ObservedEvent[]`.
+- **Same package:** ships inside `engineer-your-data` as MCP tools and an `audit` CLI subcommand, reusing the sandboxed engine.
+
+## Work breakdown
+
+Independent once this contract is fixed:
+
+1. **JS/TS extractor:** parse, wrapper discovery, constant resolution → `TrackingCall[]`.
+2. **Plan importers:** YAML plan-as-code (the canonical format) plus Avo, Segment Protocols, Amplitude and Mixpanel Lexicon exports → `PlannedEvent[]`.
+3. **Observed events:** export loaders and SQL aggregation → `ObservedEvent[]`.
+4. **Rules engine and reports:** `Finding[]` → Markdown, JSON and SARIF (for GitHub code scanning annotations).
+5. **Surfaces:** CLI (`engineer-your-data audit`), GitHub Action with PR comments, MCP tools.
+6. **Evaluation harness:** run on the open-source corpus with golden expectations per repo, so accuracy (recall on call sites, resolution rate, false findings) is measured, not assumed.
+
+## Non-goals (for now)
+
+- Generating a tracking plan from code: vendors already give this away.
+- Instrumenting code automatically. The audit proposes fixes; it doesn't edit application code.
+- Hosting event data. Everything runs where the data already is.

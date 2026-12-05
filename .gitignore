@@ -91,3 +91,9 @@ PUBLISHING_*.md
 .mcpregistry_github_token
 .gitignore
 .mcpregistry_registry_token
+
+# TypeScript package config is source, not test data
+!ts/package.json
+!ts/package-lock.json
+!ts/tsconfig.json
+!ts/.gitignore

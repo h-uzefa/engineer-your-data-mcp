@@ -1,0 +1,213 @@
+/**
+ * Data contract for the tracking audit ("drift checker").
+ *
+ * Three independent inputs are normalised into these shapes and then compared:
+ *   code     → TrackingCall[]   (extractors: what the code sends)
+ *   plan     → PlannedEvent[]   (importers: what the team intended)
+ *   data     → ObservedEvent[]  (DuckDB over event exports: what actually arrived)
+ * The rules engine turns them into Finding[].
+ *
+ * Every producer only depends on this file, so extractors, importers, the
+ * observed-events builder and the rules engine can be built independently.
+ */
+
+// ── Code ──────────────────────────────────────────────────────────────────
+
+export interface SourceLocation {
+  /** Repository or project name as given in the config. */
+  repo: string;
+  /** Path relative to the repo root, forward slashes. */
+  file: string;
+  line: number;
+  column: number;
+}
+
+/**
+ * How an event name appears at a call site. Real code rarely uses plain
+ * string literals: names come from constant objects, enums, object
+ * arguments (`logEvent({ type: "X" })`) or are computed.
+ */
+export type EventNameRef =
+  | { kind: "literal"; name: string }
+  /** A reference such as `EVENTS.SIGNED_UP` or `events.signedUp`; `name` is set when it resolved to a string. */
+  | { kind: "reference"; expression: string; name?: string; definedAt?: SourceLocation }
+  /** A template literal with interpolation, e.g. `${feature} opened`; `pattern` uses `*` for each interpolation. */
+  | { kind: "template"; expression: string; pattern: string }
+  /** Anything else (a variable, a function result). Reported, never guessed. */
+  | { kind: "dynamic"; expression: string };
+
+export type ValueKind = "string" | "number" | "boolean" | "null" | "object" | "array" | "unknown";
+
+export interface PropertyRef {
+  name: string;
+  /** The literal type when the value is a literal; "unknown" for identifiers and expressions. */
+  valueKind: ValueKind;
+  /** The literal value, when it is a short string/number/boolean literal. */
+  literal?: string | number | boolean | null;
+}
+
+export interface TrackingCall {
+  /** Stable id: hash of repo, file, line and column. */
+  id: string;
+  location: SourceLocation;
+  /** The call as written, e.g. "telemetry.track", "AnalyticsUtil.logEvent", "trackEvent". */
+  callee: string;
+  /** Wrapper chain from this call to the SDK, outermost first; empty for direct SDK calls. */
+  via: string[];
+  /** Destinations this call reaches (from wrapper discovery or config), e.g. ["segment", "mixpanel"]. */
+  destinations: string[];
+  event: EventNameRef;
+  properties: PropertyRef[];
+  /** True when properties include a spread or a non-literal object, so the list may be incomplete. */
+  propertiesOpen: boolean;
+  isTest: boolean;
+}
+
+// ── Plan ──────────────────────────────────────────────────────────────────
+
+export interface PlannedProperty {
+  name: string;
+  type?: Exclude<ValueKind, "null" | "unknown">;
+  required: boolean;
+  /** Allowed values, when the plan restricts them. */
+  enum?: (string | number | boolean)[];
+  description?: string;
+}
+
+export interface PlannedEvent {
+  name: string;
+  description?: string;
+  owner?: string;
+  status: "active" | "deprecated";
+  properties: PlannedProperty[];
+  /** Destinations the event should reach; empty means "all configured". */
+  destinations: string[];
+  /** Where this entry came from: "yaml", "avo", "segment-protocols", "amplitude", "mixpanel-lexicon". */
+  source: string;
+}
+
+// ── Data ──────────────────────────────────────────────────────────────────
+
+export interface ObservedProperty {
+  name: string;
+  /** How often each JSON type was seen, e.g. { string: 980, number: 20 }. */
+  types: Partial<Record<ValueKind, number>>;
+  /** Share of events where the property was missing or null, 0-1. */
+  missingRate: number;
+}
+
+export interface ObservedEvent {
+  name: string;
+  /** Destination the export came from, e.g. "mixpanel". */
+  destination: string;
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+  properties: ObservedProperty[];
+}
+
+// ── Config ────────────────────────────────────────────────────────────────
+
+/**
+ * A rewrite a destination applies before storing events, so differences it
+ * causes are not reported as drift. Example: dropping properties whose value
+ * equals the user id before sending to one destination.
+ */
+export type DestinationTransform =
+  | { type: "drop_properties"; names: string[] }
+  | { type: "drop_properties_equal_to"; field: "user_id" }
+  | { type: "rename_events"; map: Record<string, string> }
+  | { type: "prefix_events"; prefix: string };
+
+export type NamingStyle =
+  | "snake_case"
+  | "SCREAMING_SNAKE_CASE"
+  | "camelCase"
+  | "PascalCase"
+  | "kebab-case"
+  | "Title Case"
+  | "Sentence case"
+  | "lower case";
+
+/** Raw event data exported from a destination, read through the DuckDB engine. */
+export interface ObservedSource {
+  /** Destination name matching `AuditConfig.destinations`, e.g. "mixpanel". */
+  destination: string;
+  /**
+   * Export layout. "generic" means one row per event with the columns named
+   * in `columns`; the others are the vendors' standard raw-export layouts.
+   */
+  format: "mixpanel" | "amplitude" | "posthog" | "segment" | "generic";
+  /** Workspace-relative file or glob (e.g. "exports/mixpanel/*.json"), or a session table name. */
+  source: string;
+  columns?: { event: string; timestamp: string; properties?: string };
+}
+
+export interface AuditConfig {
+  /** Repo paths are absolute after `loadConfig` (written relative to the config file). */
+  repos: { name: string; path: string; include?: string[]; exclude?: string[] }[];
+  /** Tracking plan file (absolute after `loadConfig`); format auto-detected when omitted. */
+  plan?: { file: string; format?: "yaml" | "avo" | "segment-protocols" | "amplitude" | "mixpanel-lexicon" };
+  observed?: ObservedSource[];
+  /** Functions that send events, beyond the SDKs recognised automatically. */
+  wrappers: {
+    /** Callee as written at call sites, e.g. "trackEvent" or "AnalyticsUtil.logEvent". */
+    callee: string;
+    /** Argument index holding the event name, or the property holding it in an object argument. */
+    event: { arg: number; property?: string };
+    /** Argument index of the properties object, if any. */
+    properties?: { arg: number };
+    destinations?: string[];
+  }[];
+  destinations: Record<string, { transforms: DestinationTransform[] }>;
+  /** Expected naming style; when omitted, the dominant style in the code is inferred and outliers reported. */
+  naming?: NamingStyle;
+  includeTests: boolean;
+}
+
+// ── Findings ──────────────────────────────────────────────────────────────
+
+export type FindingRule =
+  // code ↔ plan
+  | "unplanned_event" // sent in code, not in the plan
+  | "planned_not_in_code" // in the plan, no call site sends it
+  | "property_unplanned" // a call sends a property the plan doesn't define
+  | "property_missing" // a call omits a required planned property
+  | "property_type_mismatch" // literal value type differs from the plan
+  // plan/code ↔ data
+  | "planned_not_observed" // in the plan (and maybe code) but never arrived
+  | "observed_not_in_code" // arrived, but no call site sends it (dead plan, other client, renamed)
+  | "observed_property_type_drift" // a property arrives with mixed or unexpected types
+  // code hygiene (no plan or data needed)
+  | "naming_convention" // name doesn't match the configured or dominant style
+  | "near_duplicate_names" // e.g. "Signup Completed" vs "Sign Up Completed"
+  | "inconsistent_properties" // call sites of one event send different property sets
+  | "unresolved_event_name"; // dynamic name the checker could not resolve
+
+export interface Finding {
+  rule: FindingRule;
+  severity: "error" | "warning" | "info";
+  event?: string;
+  property?: string;
+  message: string;
+  /** Concrete suggestion, e.g. the rename or the plan entry to add. */
+  fix?: string;
+  evidence: {
+    calls?: SourceLocation[];
+    plan?: Pick<PlannedEvent, "name" | "source">;
+    observed?: Pick<ObservedEvent, "name" | "destination" | "count" | "lastSeen">;
+  };
+}
+
+export interface AuditReport {
+  generatedAt: string;
+  summary: {
+    callSites: number;
+    distinctEvents: number;
+    unresolvedCallSites: number;
+    plannedEvents: number;
+    observedEvents: number;
+    findings: Record<Finding["severity"], number>;
+  };
+  findings: Finding[];
+}
