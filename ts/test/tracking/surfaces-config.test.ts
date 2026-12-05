@@ -198,7 +198,7 @@ describe("audit init", () => {
     const dir = await p.create({ "ci": "a file, not a folder" });
     const result = await run(["init", "--config", "ci/tracking.yaml"], {}, dir);
     expect(result.code).toBe(2);
-    expect(result.stderr).toMatch(/^error: Cannot create the folder for .*ci\/tracking\.yaml/);
+    expect(result.stderr).toMatch(/^error: Cannot create the folder for .*ci[\\/]tracking\.yaml/);
   });
 
   it("quotes a repo path YAML would misread", async () => {

@@ -39,6 +39,9 @@ export async function setup(options: EngineOptions = {}): Promise<Harness> {
   await writeFile(path.join(outer, "secret.csv"), "token\nhunter2\n");
 
   const workspace = await Workspace.open(dir);
+  // query SQL resolves relative paths against the cwd; remember it so close() can leave the folder
+  // (Windows can't delete the current directory).
+  const previousCwd = process.cwd();
   process.chdir(workspace.root);
   const engine = await DataEngine.create(workspace, options);
   const server = createServer(engine);
@@ -68,6 +71,7 @@ export async function setup(options: EngineOptions = {}): Promise<Harness> {
     async close() {
       await client.close();
       await engine.close();
+      process.chdir(previousCwd);
       await rm(outer, { recursive: true, force: true });
     },
   };
