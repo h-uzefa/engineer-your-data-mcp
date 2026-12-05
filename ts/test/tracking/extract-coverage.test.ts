@@ -79,6 +79,31 @@ describe("coverage", () => {
     expect((await extractCalls({ repos: [{ name: "api", path: path.join(tmp, "counts", "api") }], wrappers: [], destinations: {}, includeTests: false })).length).toBe(0);
   });
 
+  it("reads a CommonJS file that returns at the top level, and still fails files no module system accepts", async () => {
+    const bail = (sdk: string) => `const { PostHog } = require("${sdk}");\nconst client = new PostHog("k");\nif (process.env.CI) return;\n`;
+    const r = await extract("cjs-return", {
+      app: {
+        // An Electron or CLI entry: Node wraps a CommonJS file in a function, so this is valid and runs.
+        "shell/main.js": `${bail("posthog-node")}client.capture({ distinctId: "d", event: "Shell Started" });\n`,
+        "bin/cli.cjs": `${bail("posthog-node")}client.capture({ distinctId: "d", event: "CLI Ran" });\n`,
+        // JSX in a .js file still parses on the second reading.
+        "src/view.js": `const React = require("react");\nconst { PostHog } = require("posthog-node");\nif (!React) return;\nnew PostHog("k").capture({ distinctId: "d", event: "View Shown" });\nmodule.exports = () => <div />;\n`,
+        // Not CommonJS: an ES module, a TypeScript file, and a .js file that both imports and returns at the top.
+        "src/esm.mjs": `import { PostHog } from "posthog-node";\nif (process.env.CI) return;\nnew PostHog("k").capture({ distinctId: "d", event: "Esm Lost" });\n`,
+        "src/typed.ts": `import { PostHog } from "posthog-node";\nif (process.env.CI) return;\nnew PostHog("k").capture({ distinctId: "d", event: "Ts Lost" });\n`,
+        "src/mixed.js": `import { PostHog } from "posthog-node";\nif (process.env.CI) return;\nnew PostHog("k").capture({ distinctId: "d", event: "Mixed Lost" });\n`,
+        // A real syntax error keeps the message of the first reading, not one about CommonJS.
+        "src/broken.js": `const = ;\n`,
+      },
+    });
+    expect(names(r).sort()).toEqual(["CLI Ran", "Shell Started", "View Shown"]);
+    expect(coverage(r, "app").parseFailures).toBe(4);
+    const failures = new Map(r.diagnostics.failures.map((f) => [f.file, f.message]));
+    expect([...failures.keys()].sort()).toEqual(["src/broken.js", "src/esm.mjs", "src/mixed.js", "src/typed.ts"]);
+    for (const file of ["src/esm.mjs", "src/mixed.js", "src/typed.ts"]) expect(failures.get(file)).toMatch(/return/i);
+    expect(failures.get("src/broken.js")).not.toMatch(/outside a module|return/i);
+  });
+
   it("counts unsupported files only within the include/exclude globs", async () => {
     const r = await extract("globs", { app: { "a/x.py": "\n", "b/y.py": "\n", "a/z.kt": "\n" } });
     expect(coverage(r, "app").unsupportedFiles).toEqual({ ".kt": 1, ".py": 2 });

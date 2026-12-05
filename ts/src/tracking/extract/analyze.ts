@@ -118,19 +118,11 @@ export function analyzeFile(file: FileRef, text: string, options: AnalyzeOptions
   }
   let result;
   try {
-    // JSX in .js files is common (Create React App, Next.js pages); JSX is a superset of JS for parsing.
-    const lang = /\.[cm]?js$/.test(filename) ? "jsx" : undefined;
-    // Raw transfer hands the AST over in a shared buffer instead of as JSON: the same AST, about twice as fast.
-    result = parseSync(filename, code, {
-      preserveParens: false,
-      sourceType: "unambiguous",
-      ...(lang && { lang }),
-      ...(RAW_TRANSFER && { experimentalRawTransfer: true }),
-    });
+    result = parseSource(filename, code, /\.c?js$/.test(file.abs));
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
-  const errors = result.errors.filter((e) => e.severity === "Error");
+  const errors = parseErrors(result);
   if (errors.length) return { ok: false, error: errors[0]!.message };
   const analyzer = new Analyzer(file, code, options, isGeneratedHeader(code));
   try {
@@ -143,6 +135,27 @@ export function analyzeFile(file: FileRef, text: string, options: AnalyzeOptions
   }
   if (options.mode === "calls") readSuppressions(analyzer.summary, code, result.comments);
   return { ok: true, summary: analyzer.summary };
+}
+
+type ParseResult = ReturnType<typeof parseSync>;
+
+const parseErrors = (result: ParseResult) => result.errors.filter((e) => e.severity === "Error");
+
+/**
+ * Parse as an ES module or a script, whichever the code is. Node runs a .js or .cjs file that has no import or export
+ * inside a function, so it may `return` at the top level (an Electron or CLI entry that bails out early), which
+ * neither allows. With `commonjs`, a file that fails is read again as CommonJS, kept only when that parses cleanly.
+ */
+function parseSource(filename: string, code: string, commonjs: boolean): ParseResult {
+  // JSX in .js files is common (Create React App, Next.js pages); JSX is a superset of JS for parsing.
+  const lang = /\.[cm]?js$/.test(filename) ? "jsx" : undefined;
+  // Raw transfer hands the AST over in a shared buffer instead of as JSON: the same AST, about twice as fast.
+  const parse = (sourceType: "unambiguous" | "commonjs") =>
+    parseSync(filename, code, { preserveParens: false, sourceType, ...(lang && { lang }), ...(RAW_TRANSFER && { experimentalRawTransfer: true }) });
+  const result = parse("unambiguous");
+  if (!commonjs || !parseErrors(result).length) return result;
+  const cjs = parse("commonjs");
+  return parseErrors(cjs).length ? result : cjs;
 }
 
 function emptySummary(file: FileRef, text: string, generated: boolean): FileSummary {
