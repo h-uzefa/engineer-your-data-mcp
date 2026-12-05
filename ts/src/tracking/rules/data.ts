@@ -63,7 +63,7 @@ export function dataRules(ctx: Context): Finding[] {
 }
 
 function destinationRules(ctx: Context, destination: string, events: ObservedEvent[]): Finding[] {
-  const transforms = ctx.config.destinations[destination]?.transforms ?? [];
+  const transforms = Object.entries(ctx.config.destinations).find(([name]) => sameDestination(name, destination))?.[1].transforms ?? [];
   const stored = (name: string) => storedName(name, transforms);
   const observedNames = new Set(events.map((e) => e.name));
   const dest = code(destination);
@@ -91,13 +91,13 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
     const window = observedWindow(events);
     for (const event of planEvents) {
       if (event.status !== "active") continue;
-      if (event.destinations.length && !event.destinations.includes(destination)) continue;
+      if (event.destinations.length && !event.destinations.some((d) => sameDestination(d, destination))) continue;
       const name = stored(event.name);
       if (observedNames.has(name)) continue;
       const calls = callsOf(name);
       const renamed = name !== event.name ? ` (looked for ${code(name)} after its transforms)` : "";
       // Calls with no known destinations may reach any of them.
-      const elsewhere = calls.some((c) => !c.destinations.length || c.destinations.includes(destination))
+      const elsewhere = calls.some((c) => !c.destinations.length || c.destinations.some((d) => sameDestination(d, destination)))
         ? []
         : [...new Set(calls.flatMap((c) => c.destinations))].sort(compareText);
       const inCode = !ctx.hasCode
@@ -177,6 +177,15 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
     }
   }
   return findings;
+}
+
+/**
+ * Destination names come from SDK ids in code (`mixpanel`), plan exports
+ * (lower-cased by the importers), YAML plans and the config, as people write
+ * them (`Mixpanel`); case is not a difference worth reporting.
+ */
+function sameDestination(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
 }
 
 /** One observed event at one destination, with its plan entry and the calls that send it. */

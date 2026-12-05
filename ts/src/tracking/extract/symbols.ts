@@ -42,6 +42,12 @@ export class Project {
     this.lazyFailed.add(abs);
   }
 
+  /** The repo of the file `spec` resolves to from `from`, without analysing that file. */
+  repoOf(from: FileSummary, spec: string): string | undefined {
+    const abs = this.resolver.resolve(from.abs, spec);
+    return abs ? this.known.get(abs)?.repo : undefined;
+  }
+
   module(from: FileSummary, spec: string): FileSummary | undefined {
     const abs = this.resolver.resolve(from.abs, spec);
     return abs ? this.load(abs) : undefined;

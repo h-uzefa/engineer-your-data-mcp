@@ -344,6 +344,41 @@ describe("configured wrappers", () => {
     });
     expect(diagnostics.unresolvedWrappers).toContainEqual({ callee: "neverCalled", reason: "configured wrapper matched no call site" });
   });
+
+  it("yield to an SDK the call is bound to when they match only as a suffix, and never take an object literal as a name", async () => {
+    const r = await extractInline(
+      "config-vs-sdk",
+      {
+        app: {
+          "src/server.ts": `import { PostHog } from "posthog-node";\nconst client = new PostHog("key");\nexport function signup(id: string) {\n  client.capture({ distinctId: id, event: "Signed Up", properties: { plan: "pro" } });\n}\n`,
+          "src/hook.ts": `declare function useCapture(): (name: string, props?: object) => void;\nconst capture = useCapture();\ncapture("Clicked", { button: "save" });\ncapture({ not: "an event name" });\n`,
+        },
+      },
+      { wrappers: [{ callee: "capture", event: { arg: 0 }, properties: { arg: 1 } }] },
+    );
+    expect(r.calls.map((c) => [c.event, c.properties.map((p) => p.name), c.via])).toEqual([
+      [{ kind: "literal", name: "Clicked" }, ["button"], ["capture"]],
+      [{ kind: "literal", name: "Signed Up" }, ["plan"], []],
+    ]);
+  });
+
+  it("read properties nested under a key of an object argument", async () => {
+    const dir = path.join(ws.root, "server-repo");
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      path.join(dir, "signup.ts"),
+      `declare function captureServerEvent(ev: object): void;\ncaptureServerEvent({ event: "Signed Up", distinctId: "u1", properties: { plan: "pro", seats: 3 } });\n`,
+    );
+    const calls = await extractCalls({
+      repos: [{ name: "server", path: dir }],
+      wrappers: [{ callee: "captureServerEvent", event: { arg: 0, property: "event" }, properties: { arg: 0, property: "properties" } }],
+      destinations: {},
+      includeTests: false,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ event: { kind: "literal", name: "Signed Up" }, propertiesOpen: false });
+    expect(calls[0]!.properties.map((p) => p.name)).toEqual(["plan", "seats"]);
+  });
 });
 
 describe("config validation", () => {
@@ -614,6 +649,19 @@ describe("repo boundaries", () => {
       },
     });
     expect(r.calls[0]?.event).toMatchObject({ kind: "reference", name: "Opened" });
+  });
+
+  it("matches wrappers by name only in the repo that defines them or repos importing from it", async () => {
+    const sdk = `import posthog from "posthog-js";\nexport class Telemetry {\n  track(event: string, props?: object) {\n    posthog.capture(event, props);\n  }\n}\n`;
+    const r = await extractInline("name-isolation", {
+      shared: { "package.json": `{ "name": "@acme/telemetry", "main": "src/index.ts" }`, "src/index.ts": sdk },
+      consumer: {
+        "src/svc.ts": `import type { Telemetry } from "@acme/telemetry";\nexport class Svc {\n  constructor(private telemetry: Telemetry) {}\n  run() {\n    this.telemetry.track("Injected Event");\n  }\n}\n`,
+      },
+      unrelated: { "src/other.ts": `declare const telemetry: { track(name: string): void };\ntelemetry.track("Unrelated Event");\n` },
+    });
+    expect(eventNames(r)).toContain("Injected Event");
+    expect(eventNames(r)).not.toContain("Unrelated Event");
   });
 
   it("rejects repos whose paths overlap, which would report every call twice", async () => {

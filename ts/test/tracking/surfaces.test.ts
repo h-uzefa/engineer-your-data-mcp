@@ -353,6 +353,13 @@ describe("audit command", () => {
     expect(JSON.parse(await readFile(path.join(dir, "out/audit.json"), "utf8"))).toEqual(reportOf([finding("warning", "signup")]));
   });
 
+  it("places SARIF paths relative to the working directory: repos by folder, unlocated results at the config", async () => {
+    const dir = await project({ "ci/tracking.config.yaml": "repos: [{ path: ../app }]\n" });
+    const { deps } = fakeDeps([finding("warning", "signup")]);
+    expect((await run(["--config", "ci/tracking.config.yaml", "--out", "audit.sarif"], deps, dir)).code).toBe(0);
+    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), { anchorFile: "ci/tracking.config.yaml", repoRoots: { app: "app" } });
+  });
+
   it("prints JSON to stdout with --format json", async () => {
     const dir = await project({ "tracking.config.yaml": "repos: [{ path: app }]\n" });
     const result = await run(["--format", "json"], fakeDeps([finding("info", "x")]).deps, dir);

@@ -1,6 +1,6 @@
 # Tracking audit (drift checker): design
 
-Status: design. The data contract is in [`src/tracking/types.ts`](../src/tracking/types.ts).
+Status: implemented. The data contract is in [`src/tracking/types.ts`](../src/tracking/types.ts); usage is in the [README](../README.md#tracking-audit), plan formats in [tracking-plan.md](tracking-plan.md), and extractor accuracy is measured by [`eval/`](../eval/README.md).
 
 ## Problem
 
@@ -41,6 +41,19 @@ Scanned with a throwaway inventory script over open-source SaaS repos (n8n, Apps
 - **Wrapper discovery:** find SDK sink calls (PostHog, Segment/RudderStack, Mixpanel, Amplitude, GA4 `gtag`), take the enclosing function or method, record which parameter feeds the event name, and repeat outward until a fixed point. Declared wrappers in config override discovery.
 - **Observed events:** loaded into the existing DuckDB engine from vendor exports (Mixpanel, Amplitude, PostHog, Segment/RudderStack warehouse tables) and aggregated in SQL into `ObservedEvent[]`.
 - **Same package:** ships inside `engineer-your-data` as MCP tools and an `audit` CLI subcommand, reusing the sandboxed engine.
+
+## How the drift checker ships in the npm package
+
+The audit is not a separate tool: it is part of the `engineer-your-data` npm package and reuses its sandboxed DuckDB engine to read event exports. One pipeline (`runTrackingAudit` in `src/tracking/index.ts`) backs every surface:
+
+| Surface | Entry point | Notes |
+|---|---|---|
+| CLI | `npx engineer-your-data audit` (`src/cli.ts` dispatches to `runAuditCommand`) | Markdown, JSON or SARIF; exit code 1 on findings at or above `--fail-on` |
+| GitHub Action | `action.yml` at the repo root | Runs the CLI from npm, uploads SARIF, comments on pull requests |
+| MCP tools | `audit_tracking`, `find_tracking_calls` (`src/tools/tracking.ts`) | Paths confined to the server's workspace; session tables can be observed sources |
+| Library | `import { runTrackingAudit, extractCalls, loadPlan, loadObserved, runAudit, toMarkdown, toSarif } from "engineer-your-data"` | The contract types are exported too |
+
+In CLI mode the engine's workspace is the config file's folder, so observed exports must live below it. SARIF paths are written relative to the directory the CLI runs in (the checkout, in the Action), and results without call sites are anchored to the config file, because code scanning rejects an upload with any unlocated result.
 
 ## Work breakdown
 

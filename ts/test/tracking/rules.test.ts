@@ -174,6 +174,15 @@ describe("planned_not_observed", () => {
     { name: "skips deprecated events", parts: { plan: [planned("Report Downloaded", {}, { status: "deprecated" })], observed: data }, expected: [] },
     { name: "needs observed data", parts: { plan: [planned("Report Downloaded")] }, expected: [] },
     {
+      name: "compares destination names regardless of case, in the plan and in transforms",
+      parts: {
+        plan: [planned("Signed Up", {}, { destinations: ["Amplitude"] }), planned("Report Downloaded", {}, { destinations: ["MIXPANEL"] })],
+        observed: [observed("web: Signed Up", "amplitude", 3), ...data],
+        config: config({ destinations: { Amplitude: { transforms: [{ type: "prefix_events", prefix: "web: " }] } } }),
+      },
+      expected: ["Report Downloaded"],
+    },
+    {
       name: "applies prefix_events",
       parts: {
         plan: [planned("Signed Up", {}, { destinations: ["amplitude"] })],

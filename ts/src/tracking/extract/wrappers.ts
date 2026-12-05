@@ -68,6 +68,8 @@ export class Wrappers {
   /** Calls matched by name but refused by the false-positive guard (final pass only). */
   readonly rejected: { file: FileSummary; rec: CallRecord }[] = [];
   readonly configHits = new Map<string, number>();
+  /** Repo → the other repos its files import from, computed on first use. */
+  private readonly repoDeps = new Map<string, Set<string>>();
 
   constructor(
     private readonly project: Project,
@@ -169,7 +171,26 @@ export class Wrappers {
   /** Decide whether a call sends an event, and how to read it. `final` records guard rejections. */
   match(file: FileSummary, rec: CallRecord, final: boolean): CallSpec | undefined {
     const configured = this.configured.find((c) => rec.callee === c.callee || rec.callee.endsWith(`.${c.callee}`));
-    if (configured) return this.configSpec(file, rec, configured, final);
+    if (configured) {
+      // A callee matched only as a suffix (`capture` in `getServerPosthog().capture`) yields to what the call is
+      // bound to precisely, an SDK or a discovered wrapper, whose argument layout (here posthog-node's
+      // `capture({ event, properties })`) is then known exactly.
+      if (rec.callee !== configured.callee) {
+        const bound = this.discovered(file, rec, false);
+        if (bound && bound.rank >= 2) return bound;
+      }
+      const spec = this.configSpec(file, rec, configured);
+      // `capture({ distinctId, event, properties })` doesn't fit a `capture(name, props)` declaration: an object
+      // literal is not a name. Discovery may know the call (a posthog-node style wrapper); otherwise it isn't one.
+      if (!this.fits(file, rec, spec)) return this.discovered(file, rec, final);
+      if (final) this.configHits.set(configured.wrapper.callee, (this.configHits.get(configured.wrapper.callee) ?? 0) + 1);
+      return spec;
+    }
+    return this.discovered(file, rec, final);
+  }
+
+  /** {@link match} without configured wrappers. */
+  private discovered(file: FileSummary, rec: CallRecord, final: boolean): CallSpec | undefined {
     const t = rec.target;
     if (t.k === "sdk") return this.sdkSpec(file, rec, t.dest, t.gtag, 3);
     if (t.k === "member") {
@@ -205,19 +226,35 @@ export class Wrappers {
     return undefined;
   }
 
-  private configSpec(file: FileSummary, rec: CallRecord, c: (typeof this.configured)[number], final: boolean): CallSpec {
-    if (final) this.configHits.set(c.wrapper.callee, (this.configHits.get(c.wrapper.callee) ?? 0) + 1);
+  /** Can the spec's event path hold an event name in this call? An object literal can't, unless the name is one of its keys. */
+  private fits(file: FileSummary, rec: CallRecord, spec: CallSpec): boolean {
+    const ev = this.valueAt(file, rec.args, spec.event);
+    const u = ev && unwrapLocal(ev);
+    if (!u || u.k !== "obj") return true;
+    return !!spec.event.nameKeys?.some((key) => objectKey(u, key) !== undefined);
+  }
+
+  private configSpec(file: FileSummary, rec: CallRecord, c: (typeof this.configured)[number]): CallSpec {
+    const t = rec.target;
+    const precise = t.k === "sdk" ? undefined : this.precise(file, t);
+    const found = precise && precise !== "none" ? precise : undefined;
     // Without declared destinations, keep the ones discovery found for the same callee.
     let destinations: Iterable<string> = c.wrapper.destinations ?? [];
     if (!c.wrapper.destinations) {
-      const t = rec.target;
-      const found = t.k === "sdk" ? undefined : this.precise(file, t);
       if (t.k === "sdk") destinations = [t.dest];
-      else if (found && found !== "none") destinations = found.destinations;
+      else if (found) destinations = found.destinations;
     }
+    const event: EventPath = { arg: c.wrapper.event.arg, property: c.wrapper.event.property };
+    // The config says where the event is, but not how the wrapper reads an event-definition object
+    // (`track(EVENTS.X)` sending `EVENTS.X.name`); discovery knows, from the wrapper it bound or same-named ones.
+    const candidates = found ? [found] : (this.byName.get(c.callee.split(".").pop()!) ?? []).filter((w) => this.reaches(file, w.file));
+    const nameKeys = new Set(
+      candidates.filter((w) => w.event.arg === event.arg && w.event.property === event.property).flatMap((w) => w.event.nameKeys ?? []),
+    );
+    if (nameKeys.size) event.nameKeys = [...nameKeys];
     return {
-      event: { arg: c.wrapper.event.arg, property: c.wrapper.event.property },
-      properties: c.wrapper.properties ? { arg: c.wrapper.properties.arg } : undefined,
+      event,
+      properties: c.wrapper.properties ? { arg: c.wrapper.properties.arg, property: c.wrapper.properties.property } : undefined,
       destinations,
       via: [c.wrapper.callee],
       rank: 3,
@@ -327,7 +364,7 @@ export class Wrappers {
   }
 
   private ownerMethod(owner: string, method: string, from: FileSummary): Wrapper | undefined {
-    return pick(this.byOwner.get(`${owner}.${method}`)?.filter((w) => !this.isSelf(w)), from);
+    return pick(this.byOwner.get(`${owner}.${method}`)?.filter((w) => !this.isSelf(w) && this.reaches(from, w.file)), from);
   }
 
   /** While inferring a function, it can't be its own wrapper (that would make discovery oscillate). */
@@ -356,7 +393,8 @@ export class Wrappers {
    * name-like event argument. The event argument must exist either way.
    */
   private byNameMatch(file: FileSummary, rec: CallRecord, name: string, evidence: Evidence, final: boolean): CallSpec | undefined {
-    let all = this.byName.get(name)?.filter((w) => !this.isSelf(w)) ?? [];
+    // A name alone never links unrelated repos: n8n's `telemetry.track` is not what a Langfuse `analytics.track` calls.
+    let all = this.byName.get(name)?.filter((w) => !this.isSelf(w) && this.reaches(file, w.file)) ?? [];
     if (evidence.origin) {
       // `const capture = useEvalCapture()`: the factory's module defines the function it returns, under any name.
       const local = (this.byFile.get(evidence.origin.abs) ?? []).filter((w) => !this.isSelf(w));
@@ -381,6 +419,26 @@ export class Wrappers {
       return undefined;
     }
     return specOf(wrapper, strong ? 1 : 0);
+  }
+
+  /** Can code in `from`'s repo call a wrapper in `to`'s repo? Only if it is the same repo or imports from that repo. */
+  private reaches(from: FileSummary, to: FileSummary): boolean {
+    if (from.repo === to.repo) return true;
+    let deps = this.repoDeps.get(from.repo);
+    if (!deps) {
+      deps = new Set();
+      for (const s of this.project.summaries.values()) {
+        if (s.repo !== from.repo) continue;
+        for (const b of s.top.values()) {
+          // `./x` stays in its folder; bare specifiers, aliases and `../` can lead into another repo.
+          if (b.k !== "import" || b.source.startsWith("./")) continue;
+          const repo = this.project.repoOf(s, b.source);
+          if (repo !== undefined && repo !== from.repo) deps.add(repo);
+        }
+      }
+      this.repoDeps.set(from.repo, deps);
+    }
+    return deps.has(to.repo);
   }
 
   /**

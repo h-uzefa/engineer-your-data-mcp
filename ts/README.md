@@ -112,7 +112,7 @@ repos:
 wrappers:                      # only for functions the audit can't discover on its own
   - callee: analytics.logEvent
     event: { arg: 0 }          # argument with the event name; { arg: 0, property: type } for logEvent({ type: ... })
-    properties: { arg: 1 }
+    properties: { arg: 1 }     # { arg: 0, property: properties } for capture({ event, properties: { ... } })
 plan:
   file: tracking-plan.yaml     # format is detected; set format: avo | segment-protocols | amplitude | mixpanel-lexicon | yaml
 observed:
@@ -215,6 +215,16 @@ const workspace = await Workspace.open("/path/to/data");
 process.chdir(workspace.root); // so relative paths in SQL resolve against the workspace
 const engine = await DataEngine.create(workspace);
 const server = createServer(engine); // an McpServer from @modelcontextprotocol/server
+```
+
+The tracking audit is exported too, as the whole pipeline or stage by stage:
+
+```ts
+import { runTrackingAudit, toMarkdown, type AuditReport } from "engineer-your-data";
+
+const report: AuditReport = await runTrackingAudit({ configFile: "tracking.config.yaml" });
+console.log(toMarkdown(report));
+// Stages: extractCalls, loadPlan, loadObserved (needs a DataEngine), runAudit, toSarif.
 ```
 
 ## Development

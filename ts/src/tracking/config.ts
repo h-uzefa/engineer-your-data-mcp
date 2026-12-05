@@ -76,7 +76,7 @@ const configSchema = z.strictObject({
       z.strictObject({
         callee: name,
         event: z.strictObject({ arg: argIndex, property: name.optional() }),
-        properties: z.strictObject({ arg: argIndex }).optional(),
+        properties: z.strictObject({ arg: argIndex, property: name.optional() }).optional(),
         destinations: z.array(name).optional(),
       }),
     )
@@ -236,6 +236,9 @@ repos:
 #   - callee: trackEvent           # trackEvent({ type: "Signed Up", plan: "pro" })
 #     event: { arg: 0, property: type }
 #     destinations: [posthog]      # Where its events go, if not every destination.
+#   - callee: captureServerEvent   # captureServerEvent({ event: "Signed Up", properties: { plan } })
+#     event: { arg: 0, property: event }
+#     properties: { arg: 0, property: properties }
 
 # Your tracking plan, to check code against what the team intended.
 # format is detected from the content; set it to override:

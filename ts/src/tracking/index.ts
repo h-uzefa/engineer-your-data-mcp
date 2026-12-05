@@ -3,13 +3,14 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { DataEngine } from "../engine/engine.js";
 import { UserError, Workspace, pathExists } from "../engine/workspace.js";
+import { log } from "../log.js";
 import { DEFAULT_CONFIG_FILE, invalidConfig, loadConfig, writeStarterConfig } from "./config.js";
-import { extractCalls } from "./extract/index.js";
+import { extractCalls, extractCallsWithDiagnostics } from "./extract/index.js";
 import { loadObserved } from "./observed/index.js";
 import { loadPlan } from "./plan/index.js";
-import { toMarkdown, toSarif } from "./report/index.js";
+import { toMarkdown, toSarif, type SarifOptions } from "./report/index.js";
 import { runAudit } from "./rules/index.js";
-import type { AuditConfig, AuditReport, Finding, ObservedEvent, ObservedSource } from "./types.js";
+import type { AuditConfig, AuditReport, Finding, ObservedEvent, ObservedSource, TrackingCall } from "./types.js";
 
 /** The pipeline stages, injectable so every surface can be tested without the real extractors or DuckDB. */
 export interface AuditDeps {
@@ -21,8 +22,25 @@ export interface AuditDeps {
   openEngine: (dir: string) => Promise<DataEngine>;
 }
 
+/**
+ * Extract calls and say on stderr what the user can act on: declared
+ * wrappers that matched nothing (usually a misspelt callee) and files that
+ * could not be parsed. Observed-event warnings are logged by loadObserved.
+ */
+async function extractAndReport(config: AuditConfig): Promise<TrackingCall[]> {
+  const { calls, diagnostics } = await extractCallsWithDiagnostics(config);
+  for (const w of diagnostics.unresolvedWrappers) if (!w.location) log.info(`tracking calls: wrapper '${w.callee}': ${w.reason}`);
+  const { failures } = diagnostics;
+  if (failures.length) {
+    const first = failures[0]!;
+    const more = failures.length > 1 ? ` and ${failures.length - 1} more` : "";
+    log.info(`tracking calls: skipped files that could not be parsed: ${first.repo}/${first.file} (${first.message})${more}`);
+  }
+  return calls;
+}
+
 const DEFAULT_DEPS: AuditDeps = {
-  extractCalls,
+  extractCalls: extractAndReport,
   loadPlan,
   loadObserved,
   runAudit,
@@ -42,11 +60,16 @@ export interface TrackingAuditOptions {
  * directory, opened only when sources are configured and always closed.
  */
 export async function runTrackingAudit(options: TrackingAuditOptions): Promise<AuditReport> {
+  return (await auditConfigFile(options)).report;
+}
+
+/** {@link runTrackingAudit}, also returning the loaded config (absolute repo and plan paths). */
+async function auditConfigFile(options: TrackingAuditOptions): Promise<{ config: AuditConfig; report: AuditReport }> {
   const deps = { ...DEFAULT_DEPS, ...options.deps };
   const config = await loadConfig(options.configFile);
   const dir = path.dirname(path.resolve(options.configFile));
   checkObservedInside(options.configFile, dir, config.observed ?? []);
-  return pipeline(config, options.generatedAt, deps, async (sources) => {
+  const report = await pipeline(config, options.generatedAt, deps, async (sources) => {
     const engine = await deps.openEngine(dir);
     try {
       return await deps.loadObserved(engine, sources);
@@ -54,6 +77,7 @@ export async function runTrackingAudit(options: TrackingAuditOptions): Promise<A
       await engine.close();
     }
   });
+  return { config, report };
 }
 
 /**
@@ -212,10 +236,10 @@ export async function runAuditCommand(argv: string[], io: CommandIO, deps: Parti
       throw new UserError(`No audit config at ${args.config}. Create one with: engineer-your-data audit init`);
     }
 
-    const report = await runTrackingAudit({ configFile, deps });
+    const { config, report } = await auditConfigFile({ configFile, deps });
     const text = (format: ReportFormat): string => {
       if (format === "markdown") return ensureNewline(render.toMarkdown(report));
-      return `${JSON.stringify(format === "json" ? report : render.toSarif(report), null, 2)}\n`;
+      return `${JSON.stringify(format === "json" ? report : render.toSarif(report, sarifPlacement(io.cwd, configFile, config)), null, 2)}\n`;
     };
     if (!args.out.length) io.stdout(text(args.format));
     for (const { file, format } of args.out) {
@@ -243,6 +267,28 @@ export async function runAuditCommand(argv: string[], io: CommandIO, deps: Parti
     else io.stderr(`error: the audit failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
     return 2;
   }
+}
+
+/**
+ * SARIF paths relative to the directory the audit runs in, which in the
+ * GitHub Action is the checkout that code scanning resolves `%SRCROOT%`
+ * against. Repos below it are annotated in place, and results without call
+ * sites are anchored to the config file, because code scanning rejects an
+ * upload with any result that has no location.
+ */
+export function sarifPlacement(root: string, configFile: string, config: Pick<AuditConfig, "repos">): SarifOptions {
+  const below = (target: string): string | undefined => {
+    const rel = path.relative(path.resolve(root), path.resolve(target));
+    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return undefined;
+    return rel.split(path.sep).join("/");
+  };
+  const repoRoots: Record<string, string> = {};
+  for (const repo of config.repos) {
+    const rel = below(repo.path);
+    if (rel !== undefined) repoRoots[repo.name] = rel;
+  }
+  const anchorFile = below(configFile);
+  return { ...(anchorFile ? { anchorFile } : {}), repoRoots };
 }
 
 function formatFromExtension(file: string): ReportFormat | undefined {

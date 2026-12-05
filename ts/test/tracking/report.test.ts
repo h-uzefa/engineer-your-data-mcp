@@ -187,6 +187,25 @@ describe("toSarif", () => {
     expect(anchored.originalUriBaseIds).toHaveProperty("%SRCROOT%");
   });
 
+  it("writes repos listed in repoRoots under %SRCROOT% with their folder, so repos below the checkout root are annotated", () => {
+    const log = toSarif(
+      makeReport([
+        { rule: "unplanned_event", severity: "warning", event: "A", message: "m", evidence: { calls: [at("web", "src/a.ts", 3)] } },
+        { rule: "unplanned_event", severity: "warning", event: "B", message: "m", evidence: { calls: [at("api", "lib/b.ts", 4)] } },
+        { rule: "unplanned_event", severity: "warning", event: "C", message: "m", evidence: { calls: [at("other", "c.ts", 5)] } },
+      ]),
+      { repoRoots: { web: "./apps/web/", api: "" } },
+    ).runs[0]!;
+    const uris = log.results.map((r) => r.locations![0]!.physicalLocation.artifactLocation);
+    expect(uris).toEqual([
+      { uri: "apps/web/src/a.ts", uriBaseId: "%SRCROOT%" },
+      { uri: "lib/b.ts", uriBaseId: "%SRCROOT%" },
+      // A repo outside the checkout keeps paths relative to itself, under its own base.
+      { uri: "c.ts", uriBaseId: "other" },
+    ]);
+    expect(Object.keys(log.originalUriBaseIds ?? {})).toEqual(["%SRCROOT%", "other"]);
+  });
+
   it("carries the event, property and data evidence as properties", () => {
     const drift = run.results.find((r) => r.ruleId === "observed_property_type_drift")!;
     expect(drift.properties).toMatchObject({ event: expect.any(String), property: expect.any(String), observed: { destination: "mixpanel" } });

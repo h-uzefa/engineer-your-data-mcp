@@ -1,6 +1,7 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { UserError } from "../../engine/workspace.js";
 import type { AuditConfig, SourceLocation, TrackingCall } from "../types.js";
 import { analyzeFile } from "./analyze.js";
 import { buildCall, locationOf } from "./calls.js";
@@ -54,7 +55,7 @@ const ConfigSchema = z.object({
       z.object({
         callee: z.string().min(1),
         event: z.object({ arg: z.number().int().min(0), property: z.string().min(1).optional() }),
-        properties: z.object({ arg: z.number().int().min(0) }).optional(),
+        properties: z.object({ arg: z.number().int().min(0), property: z.string().min(1).optional() }).optional(),
         destinations: z.array(z.string().min(1)).optional(),
       }),
     )
@@ -80,11 +81,11 @@ export async function extractCalls(config: AuditConfig): Promise<TrackingCall[]>
 export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<ExtractResult> {
   const parsed = ConfigSchema.safeParse(config);
   if (!parsed.success)
-    throw new Error(`Invalid audit config: ${parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")}`);
+    throw new UserError(`Invalid audit config: ${parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")}`);
   const cfg = parsed.data;
   const names = new Set<string>();
   for (const repo of cfg.repos) {
-    if (names.has(repo.name)) throw new Error(`Invalid audit config: repo name "${repo.name}" is used twice`);
+    if (names.has(repo.name)) throw new UserError(`Invalid audit config: repo name "${repo.name}" is used twice`);
     names.add(repo.name);
   }
 
@@ -103,12 +104,12 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
   const reals: { name: string; real: string }[] = [];
   for (const repo of cfg.repos) {
     const info = await stat(repo.path).catch((err: Error) => {
-      throw new Error(`Repo "${repo.name}": cannot read ${repo.path} (${err.message})`);
+      throw new UserError(`Repo "${repo.name}": cannot read ${repo.path} (${err.message})`);
     });
-    if (!info.isDirectory()) throw new Error(`Repo "${repo.name}": ${repo.path} is not a directory`);
+    if (!info.isDirectory()) throw new UserError(`Repo "${repo.name}": ${repo.path} is not a directory`);
     const real = await realpath(repo.path);
     const other = reals.find((r) => isInside(r.real, real) || isInside(real, r.real));
-    if (other) throw new Error(`Invalid audit config: repos "${other.name}" and "${repo.name}" overlap (${repo.path})`);
+    if (other) throw new UserError(`Invalid audit config: repos "${other.name}" and "${repo.name}" overlap (${repo.path})`);
     reals.push({ name: repo.name, real });
   }
 

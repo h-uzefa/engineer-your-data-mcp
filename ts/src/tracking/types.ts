@@ -18,7 +18,12 @@ export interface SourceLocation {
   repo: string;
   /** Path relative to the repo root, forward slashes. */
   file: string;
+  /**
+   * 1-based line of the start of the call expression (or declaration). For
+   * Vue/Svelte single-file components it is the line in the component file.
+   */
   line: number;
+  /** 1-based column in JavaScript string characters (UTF-16 code units), as SARIF expects. */
   column: number;
 }
 
@@ -31,9 +36,14 @@ export type EventNameRef =
   | { kind: "literal"; name: string }
   /** A reference such as `EVENTS.SIGNED_UP` or `events.signedUp`; `name` is set when it resolved to a string. */
   | { kind: "reference"; expression: string; name?: string; definedAt?: SourceLocation }
-  /** A template literal with interpolation, e.g. `${feature} opened`; `pattern` uses `*` for each interpolation. */
+  /**
+   * A template literal with interpolation (`${feature} opened`) or a string
+   * concatenation (`"Clicked " + x`). Interpolations that resolve to constants
+   * are filled in and `*` stands for each of the rest, so a pattern without
+   * `*` is fully resolved.
+   */
   | { kind: "template"; expression: string; pattern: string }
-  /** Anything else (a variable, a function result). Reported, never guessed. */
+  /** Anything else (a variable, a function result, a conditional `a ? X : Y`). Reported, never guessed. */
   | { kind: "dynamic"; expression: string };
 
 export type ValueKind = "string" | "number" | "boolean" | "null" | "object" | "array" | "unknown";
@@ -101,6 +111,7 @@ export interface ObservedEvent {
   /** Destination the export came from, e.g. "mixpanel". */
   destination: string;
   count: number;
+  /** ISO timestamps of the earliest and latest event; "" when no event of this name had a readable timestamp. */
   firstSeen: string;
   lastSeen: string;
   properties: ObservedProperty[];
@@ -116,6 +127,7 @@ export interface ObservedEvent {
 export type DestinationTransform =
   | { type: "drop_properties"; names: string[] }
   | { type: "drop_properties_equal_to"; field: "user_id" }
+  /** `map` goes from the name sent in code to the name the destination stores. Transforms apply in the order listed. */
   | { type: "rename_events"; map: Record<string, string> }
   | { type: "prefix_events"; prefix: string };
 
@@ -138,7 +150,10 @@ export interface ObservedSource {
    * in `columns`; the others are the vendors' standard raw-export layouts.
    */
   format: "mixpanel" | "amplitude" | "posthog" | "segment" | "generic";
-  /** Workspace-relative file or glob (e.g. "exports/mixpanel/*.json"), or a session table name. */
+  /**
+   * File or glob relative to the config file's folder (e.g. "exports/mixpanel/*.json"),
+   * which must stay inside it (the workspace, in MCP mode), or a session table name.
+   */
   source: string;
   columns?: { event: string; timestamp: string; properties?: string };
 }
@@ -149,16 +164,36 @@ export interface AuditConfig {
   /** Tracking plan file (absolute after `loadConfig`); format auto-detected when omitted. */
   plan?: { file: string; format?: "yaml" | "avo" | "segment-protocols" | "amplitude" | "mixpanel-lexicon" };
   observed?: ObservedSource[];
-  /** Functions that send events, beyond the SDKs recognised automatically. */
+  /**
+   * Functions that send events, beyond the SDKs and wrappers recognised
+   * automatically (extractors bind wrappers by their declarations, so a
+   * function returned by a hook or factory is found without config).
+   * A declared wrapper overrides discovery for the calls it matches.
+   */
   wrappers: {
-    /** Callee as written at call sites, e.g. "trackEvent" or "AnalyticsUtil.logEvent". */
+    /**
+     * Callee as written at call sites, e.g. "trackEvent" or "AnalyticsUtil.logEvent".
+     * Matches exactly or as a dot-suffix ("telemetry.track" matches `this.telemetry.track`),
+     * ignoring `?.` and `!`. A suffix match yields to an SDK or discovered wrapper the call is
+     * bound to through imports or types, and a call whose name argument is an object literal
+     * (without `event.property`) is not taken as a call of this wrapper.
+     */
     callee: string;
     /** Argument index holding the event name, or the property holding it in an object argument. */
     event: { arg: number; property?: string };
-    /** Argument index of the properties object, if any. */
-    properties?: { arg: number };
+    /**
+     * Where the properties object is: an argument, or a property of an object argument
+     * (`{ arg: 0, property: "properties" }` for `capture({ event, distinctId, properties })`).
+     * When omitted and the name sits in an object argument, the object's other keys are the properties.
+     */
+    properties?: { arg: number; property?: string };
+    /** Destinations its events reach; default: whatever discovery found for the call, else none (any destination). */
     destinations?: string[];
   }[];
+  /**
+   * Destination names are compared case-insensitively across code, plan, config and observed data.
+   * SDKs recognised in code report posthog, segment, rudderstack, mixpanel, amplitude, ga4 and heap.
+   */
   destinations: Record<string, { transforms: DestinationTransform[] }>;
   /** Expected naming style; when omitted, the dominant style in the code is inferred and outliers reported. */
   naming?: NamingStyle;
@@ -202,10 +237,14 @@ export interface Finding {
 export interface AuditReport {
   generatedAt: string;
   summary: {
+    /** Call sites in scope (test calls only with `includeTests`). */
     callSites: number;
+    /** Exact event names plus distinct template patterns. */
     distinctEvents: number;
+    /** Calls whose exact name is unknown: dynamic names, unresolved constants and templates. */
     unresolvedCallSites: number;
     plannedEvents: number;
+    /** Distinct event names across all destinations. */
     observedEvents: number;
     findings: Record<Finding["severity"], number>;
   };

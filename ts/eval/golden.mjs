@@ -111,6 +111,7 @@ function checkWrapper(value, where, fail) {
   if (w.properties !== undefined) {
     const props = /** @type {Record<string, unknown>} */ (w.properties);
     if (!isObject(props) || !isIndex(props.arg)) fail(`${where}.properties.arg`, "must be an argument index");
+    if (props.property !== undefined && typeof props.property !== "string") fail(`${where}.properties.property`, "must be a string");
   }
   if (w.destinations !== undefined && !(Array.isArray(w.destinations) && w.destinations.every((d) => typeof d === "string"))) {
     fail(`${where}.destinations`, "must be an array of strings");

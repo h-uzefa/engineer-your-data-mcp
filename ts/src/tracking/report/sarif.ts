@@ -59,6 +59,13 @@ export interface SarifOptions {
    * this for logs uploaded there.
    */
   anchorFile?: string;
+  /**
+   * Each repo's folder relative to the root GitHub resolves `%SRCROOT%`
+   * against (the checkout), e.g. `{ web: "apps/web" }`. A listed repo's file
+   * URIs are written under `%SRCROOT%` with that prefix, so code scanning can
+   * annotate repos that are not at the checkout root. Use "" for the root.
+   */
+  repoRoots?: Record<string, string>;
 }
 
 /**
@@ -69,17 +76,26 @@ export interface SarifOptions {
  * unless `options.anchorFile` gives one. Without it the log is valid SARIF,
  * but GitHub code scanning refuses to process it if any such result is present.
  *
- * File URIs are relative to their repo. With one repo the base is
- * `%SRCROOT%`; with several, each repo name is its own `uriBaseId`, so results
- * from different repos stay apart. Every base used is declared in
- * `originalUriBaseIds`; the anchor file is always under `%SRCROOT%`.
+ * File URIs of repos listed in `options.repoRoots` are relative to
+ * `%SRCROOT%`. Other repos' URIs are relative to the repo: when it is the only
+ * repo the base is `%SRCROOT%`; otherwise each repo name is its own
+ * `uriBaseId`, so results from different repos stay apart. Every base used is
+ * declared in `originalUriBaseIds`; the anchor file is always under `%SRCROOT%`.
  */
 export function toSarif(report: AuditReport, options: SarifOptions = {}): SarifLog {
   const { findings, generatedAt } = parseReport(report);
-  const repos = [...new Set(findings.flatMap((f) => f.evidence.calls?.map((c) => c.repo) ?? []))].sort();
-  const baseOf = (repo: string) => (repos.length > 1 ? repo : SOURCE_ROOT);
+  const roots = new Map(
+    Object.entries(options.repoRoots ?? {}).map(([repo, root]) => [repo, root.replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+$/, "")]),
+  );
+  const unmapped = [...new Set(findings.flatMap((f) => f.evidence.calls?.map((c) => c.repo) ?? []))].filter((r) => !roots.has(r));
+  const placeOf = (c: SourceLocation): Place => {
+    const root = roots.get(c.repo);
+    if (root !== undefined) return { uri: uriOf(root && root !== "." ? `${root}/${c.file}` : c.file), base: SOURCE_ROOT };
+    // %SRCROOT% is a single repo's root only when no other repo shares it.
+    return { uri: uriOf(c.file), base: unmapped.length > 1 || roots.size ? c.repo : SOURCE_ROOT };
+  };
   const anchor = options.anchorFile ? anchorLocation(options.anchorFile) : undefined;
-  const results = findings.map((f) => result(f, baseOf, anchor));
+  const results = findings.map((f) => result(f, placeOf, anchor));
 
   const bases = new Set(results.flatMap((r) => r.locations?.map((l) => l.physicalLocation.artifactLocation.uriBaseId) ?? []));
   const originalUriBaseIds = Object.fromEntries(
@@ -116,9 +132,11 @@ export function toSarif(report: AuditReport, options: SarifOptions = {}): SarifL
   };
 }
 
-function result(f: Finding, baseOf: (repo: string) => string, anchor: SarifLocation | undefined): SarifResult {
+type Place = { uri: string; base: string };
+
+function result(f: Finding, placeOf: (c: SourceLocation) => Place, anchor: SarifLocation | undefined): SarifResult {
   const calls = f.evidence.calls ?? [];
-  const locations = calls.length ? calls.map((c) => location(c, baseOf(c.repo))) : anchor ? [anchor] : [];
+  const locations = calls.length ? calls.map((c) => location(c, placeOf(c))) : anchor ? [anchor] : [];
   const properties = {
     ...(f.event !== undefined ? { event: f.event } : {}),
     ...(f.property !== undefined ? { property: f.property } : {}),
@@ -135,10 +153,10 @@ function result(f: Finding, baseOf: (repo: string) => string, anchor: SarifLocat
   };
 }
 
-function location(c: SourceLocation, uriBaseId: string): SarifLocation {
+function location(c: SourceLocation, place: Place): SarifLocation {
   return {
     physicalLocation: {
-      artifactLocation: { uri: uriOf(c.file), uriBaseId },
+      artifactLocation: { uri: place.uri, uriBaseId: place.base },
       // SARIF columns are 1-based; a 0 column would make the log invalid, so it is left out.
       region: { startLine: c.line, ...(c.column >= 1 ? { startColumn: c.column } : {}) },
     },
