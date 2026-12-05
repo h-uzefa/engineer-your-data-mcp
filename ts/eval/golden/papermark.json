@@ -6,7 +6,8 @@
   "corpus": "blind2",
   "wrappers": [
     { "callee": "analytics.capture", "event": { "arg": 0 }, "properties": { "arg": 1 } },
-    { "callee": "trackAnalytics", "event": { "arg": 0, "property": "event" } }
+    { "callee": "trackAnalytics", "event": { "arg": 0, "property": "event" } },
+    { "callee": "sendGTMEvent", "event": { "arg": 0, "property": "event" } }
   ],
   "files": [
     {
@@ -365,7 +366,14 @@
       "file": "pages/settings/billing.tsx",
       "calls": [
         { "line": 29, "callee": "analytics.capture", "kind": "literal", "name": "User Upgraded", "properties": ["plan", "teamId", "$set"] },
+        { "line": 35, "callee": "sendGTMEvent", "kind": "literal", "name": "upgraded", "properties": [], "note": "Google Tag Manager through @next/third-parties" },
         { "line": 42, "callee": "analytics.capture", "kind": "literal", "name": "Stripe Checkout Cancelled", "properties": ["teamId"] }
+      ]
+    },
+    {
+      "file": "pages/welcome.tsx",
+      "calls": [
+        { "line": 51, "callee": "sendGTMEvent", "kind": "literal", "name": "signup", "properties": [], "note": "Google Tag Manager through @next/third-parties" }
       ]
     },
     {
