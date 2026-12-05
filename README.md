@@ -11,8 +11,8 @@ Both run on your machine. The audit parses your code as text and never executes 
 Tracking drifts: an event is renamed in code but not in the plan, a property changes type, someone ships a call nobody planned, and a dashboard quietly breaks. The audit reads three inputs and reports where they disagree:
 
 - **Code**: tracking calls in JavaScript, TypeScript, JSX/TSX, Vue and Svelte. Direct calls to PostHog, Segment, RudderStack, Mixpanel, Amplitude, GA4, Heap, Google Tag Manager, Firebase, Snowplow, Braze and Vercel Analytics are found automatically, along with your own wrappers around them and event names kept in constants.
-- **Plan** (optional): a YAML tracking plan in your repo, or an export from Avo, Segment Protocols, Amplitude or Mixpanel Lexicon.
-- **Data** (optional): raw event exports, read locally with DuckDB.
+- **Plan** (optional): a YAML tracking plan in your repo, or an export from Avo, Segment Protocols, Amplitude or Mixpanel Lexicon (beta).
+- **Data** (optional): raw event exports, read locally with DuckDB (the vendor export layouts are beta).
 
 Code alone already finds naming outliers, near-duplicate event names, call sites of one event sending different properties, and names that can't be resolved. A plan adds unplanned events, planned events no code sends, and missing or mistyped properties. Exported data adds planned events that never arrived, events that arrive but no code sends, and properties arriving with mixed types.
 

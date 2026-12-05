@@ -62,11 +62,11 @@ Four mechanisms leave findings out. Each is counted in `AuditReport.suppressed` 
 | Mechanism | Scope | Where |
 |---|---|---|
 | `rules` | A rule everywhere: `off`, or a different severity (`error`, `warning`, `info`) | Config |
-| `ignore` | Findings matching every field given: `rule`, `event`, `property` (`*` and `**` globs) and `path`, matched against `<repo>/<file>` of the finding's call sites; `reason` is shown in reports | Config |
-| Inline comment | The call site the comment is on or above: `// tracking-audit-ignore` (every rule) or `// tracking-audit-ignore naming_convention, unplanned_event`; also inside `/* */` block comments | Code |
+| `ignore` | Findings matching every field given: `rule`, `event` and `property` (`*` for any characters), and `path`, matched against `<repo>/<file>` of the finding's call sites (`*` within a folder, `**` across folders); `reason` is shown in reports | Config |
+| Inline comment | The call site the comment is on or above (the line the call starts on): `// tracking-audit-ignore` (every rule) or `// tracking-audit-ignore naming_convention, unplanned_event`; also inside `/* */` block comments | Code |
 | Baseline | Findings whose `fingerprint` is in an earlier JSON report (`--baseline <report.json>`) | CLI, Action |
 
-Inline comments are read by the extractor and carried on the call as `TrackingCall.suppress` (the rule ids, or `"*"` for all), so suppression needs no second pass over the source.
+Inline comments are read by the extractor and carried on the call as `TrackingCall.suppress` (the rule ids, or `"*"` for all), so suppression needs no second pass over the source. Comments and path-scoped ignores act on call sites: a finding about individual call sites drops the silenced ones, and a finding about an event as a whole (naming, near duplicates, inconsistent properties) is left out only when every call site behind it is silenced.
 
 A fingerprint is a hash of the rule, event, property, destination and the repo/file of the first call site. Line numbers are deliberately left out, so a finding keeps its identity when unrelated code above it changes; moving the call to another file, renaming the event or changing the rule makes it a new finding. The same value is SARIF's `partialFingerprints`, so code scanning tracks alerts across commits the same way.
 

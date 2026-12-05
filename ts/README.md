@@ -117,7 +117,7 @@ A conditional name whose branches are all known (`isNew ? "Item Created" : "Item
 
 ### Supported code
 
-The audit reads **JavaScript and TypeScript only**: `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, and the script and markup of Vue and Svelte components (`@click="track('Opened')"`, `{{ }}` and Svelte `{...}` expressions). Files in other languages (Python, Ruby, Swift, Kotlin, ...) are not read; the [coverage](#coverage) section counts them by extension so you know what was left out. `node_modules`, `dist`, `build`, `vendor`, `coverage`, hidden folders, git-ignored files and files over 1 MB are skipped, and so are tests unless `includeTests: true`.
+The audit reads **JavaScript and TypeScript only**: `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, and the script and markup of Vue and Svelte components (`@click="track('Opened')"`, `{{ }}` and Svelte `{...}` expressions). Files in other languages (Python, Ruby, Swift, Kotlin, ...) are not read; the [coverage](#coverage) section counts them by extension so you know what was left out. `node_modules`, `dist`, `build`, `vendor`, `coverage`, hidden folders, git-ignored files, minified bundles, `.d.ts` declarations and files over 1 MB are skipped, and so are tests unless `includeTests: true`.
 
 Calls to these SDKs are recognised without configuration, by import or by the global their browser snippet installs:
 
@@ -207,13 +207,13 @@ Paths are relative to the config file; `include` and `exclude` globs are relativ
 | `repos[].include`, `repos[].exclude` | every source file | Globs relative to the repo's `path`, without `..`. |
 | `repos[].group` | one group for all repos | The product the repo belongs to. Naming, near-duplicate and property-consistency checks compare names only within a group, so give unrelated products audited together their own groups. |
 | `repos[].naming` | top-level `naming` | Naming style for this repo, or `off` to skip `naming_convention` in it. |
-| `wrappers[].callee` | | The function as written at call sites, e.g. `trackEvent` or `AnalyticsUtil.logEvent`. Matches exactly or as a dot-suffix (`telemetry.track` matches `this.telemetry.track`), ignoring `?.` and `!`. |
+| `wrappers[].callee` | required | The function as written at call sites, e.g. `trackEvent` or `AnalyticsUtil.logEvent`. Matches exactly or as a dot-suffix (`telemetry.track` matches `this.telemetry.track`), ignoring `?.` and `!`. |
 | `wrappers[].event` | required | `{ arg }`: the argument with the event name (0 is the first), or `{ arg, property }` for a name inside an object argument. |
 | `wrappers[].properties` | the object's other keys | `{ arg }` or `{ arg, property }`: where the properties object is. |
 | `wrappers[].destinations` | what discovery found, else any | Destinations its events reach. |
 | `wrappers[].returnedBy` | | For a one-word `callee` that unrelated code also uses: only the function this factory or hook returns (`const capture = useCapture()`). |
 | `resolvePackages` | `[]` | Installed packages, under each repo's `node_modules`, whose files may be read (never executed) to resolve event-name constants imported from them. Install dependencies before the audit runs. |
-| `plan.file` | | The tracking plan, relative to the config file. |
+| `plan.file` | required | The tracking plan, relative to the config file. |
 | `plan.format` | detected | `yaml`, `avo`, `segment-protocols`, `amplitude` or `mixpanel-lexicon`. |
 | `planCoverage` | `full` | `partial` when the scanned repos are only part of what sends the planned events (for example one repo per CI run): planned events no scanned repo sends are then not reported as `planned_not_in_code`. |
 | `observed[].destination` | required | The destination the export comes from, matching `destinations` keys and plan destinations (case-insensitive). |
@@ -291,7 +291,7 @@ The JSON report (`--format json`) is the full `AuditReport`: `summary`, `finding
 
 ### Coverage
 
-Every report says, per repo, what the audit could and could not read, so a thin or empty result is never silent:
+The report says, per repo, what the audit could and could not read, so a thin or empty result is never silent:
 
 - source files scanned, call sites found and wrappers discovered;
 - files in languages the audit doesn't read, counted by extension (`.py: 412`, `.swift: 80`);
@@ -303,7 +303,7 @@ It is in the Markdown report and in the JSON report's `coverage` field.
 
 ### Rules, ignores and inline comments
 
-Three ways to quiet findings, from broadest to narrowest. Every report counts what each one left out (`suppressed` in the JSON: `byRuleConfig`, `byIgnore`, `byComment`, `byBaseline`), so a quiet report stays explainable.
+Three ways to quiet findings, from broadest to narrowest; a [baseline](#baselines) is the fourth. Every report counts what each one left out (`suppressed` in the JSON: `byRuleConfig`, `byIgnore`, `byComment`, `byBaseline`), so a quiet report stays explainable.
 
 **`rules`** turns a rule off or changes its severity everywhere. `--fail-on` applies to the configured severity, so `unplanned_event: error` makes unplanned events fail the default `--fail-on error`.
 
@@ -313,7 +313,7 @@ rules:
   unplanned_event: error
 ```
 
-**`ignore`** leaves out known findings. Every field given must match: `rule`, `event`, `property`, and `path`, which is matched against `<repo name>/<file>` of the finding's call sites (so an entry with `path` only matches findings that have call sites). `event`, `property` and `path` accept globs: `*` matches any characters except `/`, and `**` matches `/` too. `reason` is shown in reports, so ignores stay reviewable.
+**`ignore`** leaves out known findings. Every field given must match: `rule`, `event`, `property`, and `path`, which is matched against `<repo name>/<file>` of the finding's call sites (so an entry with `path` only matches findings that have call sites). In `event` and `property`, `*` stands for any run of characters (`Legacy *`, `experiment_*`); in `path`, `*` stays within one folder and `**` spans any number of folders (`web/src/legacy/**`). `reason` is shown in reports, so ignores stay reviewable.
 
 ```yaml
 ignore:
@@ -322,7 +322,7 @@ ignore:
   - { rule: property_unplanned, event: Checkout Completed, property: experiment_*, reason: "A/B test properties" }
 ```
 
-**Inline comments** silence a single call site. Put `tracking-audit-ignore` in a comment on the call's line or the line above; on its own it silences every rule, followed by rule ids (comma-separated) only those rules. Block comments work too.
+**Inline comments** silence a single call site. Put `tracking-audit-ignore` in a comment on the line where the call starts or on the line above it; on its own it silences every rule, followed by rule ids (comma-separated) only those rules. Block comments work too. A finding about individual call sites (an unplanned event, a missing property) drops the silenced ones; a finding about an event as a whole (its naming, a near duplicate, inconsistent properties) is left out only when every call site behind it is silenced.
 
 ```ts
 // tracking-audit-ignore naming_convention, unplanned_event
@@ -424,7 +424,7 @@ Both take `config`, a workspace-relative path to the audit config (default `trac
 
 ### Network and memory
 
-The audit makes no network calls. It reads the repos, plan and exports the config names, and writes only the reports you ask for (and, for `audit init`, the config). `npx` downloads the package itself, and the GitHub Action talks to GitHub to upload SARIF and post its comment.
+The audit makes no network calls. It reads the repos, plan and exports the config names, and writes only the reports you ask for (and, for `audit init`, the config). `npx` downloads the package itself; the GitHub Action installs its build dependencies from npm (unless `version` is set, when `npx` fetches that release) and talks to GitHub to upload SARIF and post its comment.
 
 Very large monorepos can exceed Node's default heap. Raise the limit with `NODE_OPTIONS`:
 
@@ -440,7 +440,7 @@ How well the audit finds and names tracking calls is measured, not assumed: the 
 
 <<EVAL_TABLE>>
 
-**First-run recall** is the headline: the share of labelled call sites the audit finds with no configuration beyond `repos`, which is what you get from `audit init` followed by `audit`. Recall with wrappers declared shows what a config adds. Precision is the share of reported call sites that are real ones; name accuracy is the share of found calls whose event name is resolved to the right string. Held-out repos were labelled after the extractor was built and never used to tune it; the development repos were, so their numbers are optimistic.
+**First-run recall** is the headline: the share of labelled call sites the audit finds with no declared wrappers, as on a first run after `audit init` (the evaluation also scans tests, because the labels include calls in them). Recall with wrappers declared shows what a config adds. Precision is the share of reported call sites that are real ones; name accuracy is the share of found calls whose event name is resolved to the right string. Held-out repos were labelled after the extractor was built and never used to tune it; the development repos were, so their numbers are optimistic.
 
 What the numbers do not cover:
 
