@@ -34,15 +34,23 @@ import { fileURLToPath } from "node:url";
  * @property {string} url
  * @property {string} sha Commit the labels were made against.
  * @property {"all" | "sample"} coverage Whether every tracking-relevant file was labelled or a sample.
+ * @property {string} [corpus] The set the repo belongs to, e.g. "heldout"; absent for the original set.
  * @property {Wrapper[]} wrappers Wrappers a user of that repo would declare in the audit config.
  * @property {GoldenFile[]} files
  */
 
 const KINDS = ["literal", "reference", "template", "dynamic"];
 export const GOLDEN_DIR = fileURLToPath(new URL("./golden", import.meta.url));
+/** The set a golden file without `corpus` belongs to: the repos the extractor was developed against. */
+export const ORIGINAL_CORPUS = "original";
+
+/** @param {Golden} golden */
+export const corpusOf = (golden) => golden.corpus ?? ORIGINAL_CORPUS;
 
 /** @param {unknown} value */
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+/** A name that is safe as one path segment. @param {unknown} value */
+const isPlainName = (value) => typeof value === "string" && /^[\w.-]+$/.test(value) && !value.startsWith(".");
 /** @param {unknown} value */
 const isIndex = (value) => Number.isInteger(value) && /** @type {number} */ (value) >= 0;
 
@@ -61,13 +69,14 @@ export function parseGolden(value, source) {
   if (!isObject(value)) fail("root", "must be an object");
   const g = /** @type {Record<string, unknown>} */ (value);
   // The repo name becomes a directory under the corpus root, so keep it to a plain name.
-  if (typeof g.repo !== "string" || !/^[\w.-]+$/.test(g.repo) || g.repo.startsWith(".")) {
-    fail("repo", "must be a plain directory name");
-  }
+  if (!isPlainName(g.repo)) fail("repo", "must be a plain directory name");
   // Passed to git by clone-corpus.sh: no whitespace, so it stays one argument.
   if (typeof g.url !== "string" || !/^https:\/\/\S+$/.test(g.url)) fail("url", "must be an https URL");
   if (typeof g.sha !== "string" || !/^[0-9a-f]{40}$/.test(g.sha)) fail("sha", "must be a full 40-character commit sha");
   if (g.coverage !== "all" && g.coverage !== "sample") fail("coverage", 'must be "all" or "sample"');
+  if (g.corpus !== undefined && (!isPlainName(g.corpus) || g.corpus === ORIGINAL_CORPUS)) {
+    fail("corpus", `must be a plain name other than "${ORIGINAL_CORPUS}" (leave it out for the original set)`);
+  }
   if (!Array.isArray(g.wrappers)) fail("wrappers", "must be an array");
   /** @type {unknown[]} */ (g.wrappers).forEach((w, i) => checkWrapper(w, `wrappers[${i}]`, fail));
   if (!Array.isArray(g.files) || g.files.length === 0) fail("files", "must be a non-empty array");
@@ -228,6 +237,42 @@ export async function headSha(repoDir) {
     if (name === ref && sha !== undefined && SHA.test(sha)) return sha;
   }
   return null;
+}
+
+/**
+ * The corpus roots in EYD_CORPUS: one or more directories, separated like PATH
+ * (":" on POSIX, ";" on Windows), so held-out repos can live in a folder of
+ * their own.
+ * @param {string | undefined} value
+ * @param {string} [delimiter]
+ * @returns {string[]} Absolute paths in the order given, without duplicates; empty when none is set.
+ */
+export function corpusRoots(value, delimiter = path.delimiter) {
+  const roots = (value ?? "")
+    .split(delimiter)
+    .filter((entry) => entry !== "")
+    .map((entry) => path.resolve(entry));
+  return [...new Set(roots)];
+}
+
+/**
+ * The checkout of `repo`: `<root>/<repo>` in exactly one of the roots. A repo
+ * in several roots is refused rather than picking one, since the copies may
+ * be at different commits.
+ * @param {string} repo
+ * @param {string[]} roots
+ * @returns {Promise<{ dir: string } | { problem: string }>}
+ */
+export async function locateRepo(repo, roots) {
+  const found = [];
+  for (const root of roots) {
+    const dir = path.join(root, repo);
+    if (await stat(dir).then((info) => info.isDirectory(), () => false)) found.push(dir);
+  }
+  const [dir, ...more] = found;
+  if (dir === undefined) return { problem: `${repo}: no checkout in ${roots.join(", ")}` };
+  if (more.length) return { problem: `${repo}: checked out in more than one corpus root (${found.join(", ")}); keep one` };
+  return { dir };
 }
 
 /**

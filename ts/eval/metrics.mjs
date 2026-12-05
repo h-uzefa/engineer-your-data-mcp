@@ -308,7 +308,7 @@ export function ratios(c) {
 /**
  * Micro-averaged totals: counts are summed before dividing, so repos with
  * more labelled calls weigh more.
- * @param {RepoResult[]} results
+ * @param {Pick<RepoResult, "counts">[]} results
  * @returns {{ counts: Counts, metrics: Metrics }}
  */
 export function total(results) {
@@ -317,4 +317,18 @@ export function total(results) {
     for (const key of /** @type {(keyof Counts)[]} */ (Object.keys(counts))) counts[key] += c[key];
   }
   return { counts, metrics: ratios(counts) };
+}
+
+/**
+ * Totals for each corpus set (the original repos, the held-out ones) and over
+ * all of them. Sets keep the order they first appear in.
+ * @param {(Pick<RepoResult, "counts"> & { corpus: string })[]} results
+ * @returns {{ sets: { corpus: string, counts: Counts, metrics: Metrics }[], all: { counts: Counts, metrics: Metrics } }}
+ */
+export function totalsByCorpus(results) {
+  const names = [...new Set(results.map((r) => r.corpus))];
+  return {
+    sets: names.map((corpus) => ({ corpus, ...total(results.filter((r) => r.corpus === corpus)) })),
+    all: total(results),
+  };
 }
