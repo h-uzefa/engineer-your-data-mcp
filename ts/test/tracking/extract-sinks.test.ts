@@ -362,3 +362,94 @@ describe("resolvePackages", () => {
     ]);
   });
 });
+
+describe("review fixes", () => {
+  it("keeps addedBy at a helper's callers for keys the wrapper it calls adds, and none for the helper's own keys", async () => {
+    const r = await extract("helper-added", {
+      "src/telemetry.ts": [
+        `import posthog from "posthog-js";`,
+        `export function track(name: string, props: Record<string, unknown>) { posthog.capture(name, { ...props, app_version: "1.2" }); }`,
+      ].join("\n"),
+      "src/helpers.ts": [
+        `import { track } from "./telemetry";`,
+        `export const trackSignedUp = (props: { plan: string }) => track("Signed Up", { ...props, channel: "web" });`,
+        `export const trackSignedUpAgain = (props: { plan: string }) => trackSignedUp(props);`,
+      ].join("\n"),
+      "src/use.ts": [`import { trackSignedUp, trackSignedUpAgain } from "./helpers";`, `trackSignedUp({ plan: "pro" });`, `trackSignedUpAgain({ plan: "free" });`].join("\n"),
+    });
+    const expected = (plan: string) => [
+      { name: "plan", valueKind: "string", literal: plan },
+      { name: "channel", valueKind: "string", literal: "web" },
+      { name: "app_version", valueKind: "string", literal: "1.2", addedBy: "track" },
+    ];
+    expect(r.calls.map((c) => [c.location.file, c.location.line, nameOf(c), c.properties])).toEqual([
+      ["src/use.ts", 2, "Signed Up", expected("pro")],
+      ["src/use.ts", 3, "Signed Up", expected("free")],
+    ]);
+  });
+
+  it("does not take a function building its own properties from a parameter's fields for a helper, even with a conditional spread", async () => {
+    const r = await extract("helper-guard", {
+      "src/a.ts": [
+        `import posthog from "posthog-js";`,
+        `export function variableCreated({ user, projectId }: { user: { id: string }; projectId?: string }) {`,
+        `  posthog.capture("Variable Created", { user_id: user.id, ...(projectId && { project_id: projectId }) });`,
+        `}`,
+        `export const blockTracked = (action: string, presetId?: string) => posthog.capture("Block", { action, ...(presetId && { presetId }) });`,
+        `export const opened = (props?: Record<string, unknown>) => posthog.capture("Opened", props ?? {});`,
+        `export const closed = (props?: Record<string, unknown>) => posthog.capture("Closed", { ...(props || {}), at: "x" });`,
+      ].join("\n"),
+      "src/b.ts": [
+        `import { variableCreated, blockTracked, opened, closed } from "./a";`,
+        `variableCreated({ user: { id: "1" }, projectId: "p" });`,
+        `blockTracked("save", "p1");`,
+        `opened({ from: "menu" });`,
+        `closed({ from: "menu" });`,
+      ].join("\n"),
+    });
+    expect(r.calls.map((c) => [c.location.file, c.location.line, nameOf(c)])).toEqual([
+      ["src/a.ts", 3, "Variable Created"],
+      ["src/a.ts", 5, "Block"],
+      ["src/b.ts", 4, "Opened"],
+      ["src/b.ts", 5, "Closed"],
+    ]);
+  });
+
+  it("reads the rule list after a colon, an equals sign or in parentheses instead of silencing every rule", () => {
+    expect(parseSuppression(" tracking-audit-ignore: naming_convention")).toEqual({ rules: ["naming_convention"], unknown: [] });
+    expect(parseSuppression(" tracking-audit-ignore=naming_convention,unplanned_event")).toEqual({ rules: ["naming_convention", "unplanned_event"], unknown: [] });
+    expect(parseSuppression(" tracking-audit-ignore(naming_convention) legacy")).toEqual({ rules: ["naming_convention"], unknown: [] });
+    expect(parseSuppression(" tracking-audit-ignore: -- legacy")).toEqual({ rules: ["*"], unknown: [] });
+    expect(parseSuppression(" tracking-audit-ignore -- legacy name")).toEqual({ rules: ["*"], unknown: [] });
+  });
+
+  it("resolves a listed package from each repo's own node_modules", async () => {
+    const pkg = (v: string) => ({
+      "node_modules/@acme/events/package.json": JSON.stringify({ name: "@acme/events", main: "index.js" }),
+      "node_modules/@acme/events/index.js": `export const SIGNED_UP = "${v}";\n`,
+      "src/x.ts": `import posthog from "posthog-js";\nimport { SIGNED_UP } from "@acme/events";\nposthog.capture(SIGNED_UP);\n`,
+    });
+    const root = path.join(tmp, "two-installs");
+    for (const [repo, files] of Object.entries({ a: pkg("Signed Up v1"), b: pkg("Signed Up v2") }))
+      for (const [rel, text] of Object.entries(files)) {
+        await mkdir(path.dirname(path.join(root, repo, rel)), { recursive: true });
+        await writeFile(path.join(root, repo, rel), text);
+      }
+    const r = await extractCallsWithDiagnostics({
+      repos: [
+        { name: "a", path: path.join(root, "a") },
+        { name: "b", path: path.join(root, "b") },
+      ],
+      wrappers: [],
+      destinations: {},
+      includeTests: false,
+      resolvePackages: ["@acme/events"],
+    });
+    expect(r.calls.map((c) => [c.location.repo, nameOf(c), c.event.kind === "reference" && c.event.definedAt?.repo])).toEqual([
+      ["a", "Signed Up v1", "a"],
+      ["b", "Signed Up v2", "b"],
+    ]);
+    // Each repo reads its own copy: they don't import from one another.
+    expect(r.diagnostics.notes.filter((n) => n.startsWith("repos analysed together"))).toEqual([]);
+  });
+});

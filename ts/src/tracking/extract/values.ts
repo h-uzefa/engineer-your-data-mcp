@@ -185,9 +185,10 @@ export interface FileSummary {
   /**
    * Calls inside functions the index pass left out of `fns` (see `AnalyzeOptions.keepFlow`): the names they call, and
    * whether any is bound through an import or a factory, so they can be read again if a wrapper of that name, or in
-   * an imported module, turns up. Absent when nothing was left out.
+   * an imported module, turns up. `imports` are the imports they are bound through, as "source\0imported" (plus
+   * "\0method" on a namespace import), for following a barrel's renamed re-exports. Absent when nothing was left out.
    */
-  deferred?: { names: Set<string>; bound: boolean };
+  deferred?: { names: Set<string>; bound: boolean; imports?: Set<string> };
   /** Classes declared here and what they extend or implement, for typed receivers. */
   classes: Map<string, string[]>;
   /**

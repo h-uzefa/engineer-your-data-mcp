@@ -98,7 +98,8 @@ export function buildCall(
 /**
  * A call of a per-event helper (`orderCompleted({ total })` from Segment Typewriter): the event is the one the helper
  * sends, defined in its body; the properties are what the caller passes where the helper forwards them, plus the keys
- * the helper writes itself (Avo's `{ "User Email": userEmail }`, filled from the caller's argument when it maps one).
+ * the helper writes itself (Avo's `{ "User Email": userEmail }`, filled from the caller's argument when it maps one),
+ * and those the wrapper it sends through adds, which keep `addedBy` as at any call of that wrapper.
  */
 function helperCall(wrappers: Wrappers, file: FileSummary, rec: CallRecord, spec: CallSpec, helper: Wrapper): TrackingCall {
   const fixed = helper.fixed!;
@@ -108,7 +109,7 @@ function helperCall(wrappers: Wrappers, file: FileSummary, rec: CallRecord, spec
   for (const a of helper.added) {
     if (properties.some((p) => p.name === a.name)) continue;
     const val = a.val ?? (a.param && wrappers.valueAt(file, rec.args, a.param));
-    if (val) properties.push(propertyRef(a.name, unwrapLocal(val)));
+    if (val) properties.push(a.own ? propertyRef(a.name, unwrapLocal(val)) : { ...propertyRef(a.name, unwrapLocal(val)), addedBy: a.by });
   }
   const location = locationOf(file, rec.at);
   return {

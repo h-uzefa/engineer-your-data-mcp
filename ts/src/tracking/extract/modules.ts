@@ -18,8 +18,6 @@ interface Package {
   dir: string;
   entries: string[];
   subpaths: Map<string, string>;
-  /** An installed package (`resolvePackages`): its source is preferred over built output, declarations come last. */
-  installed?: boolean;
 }
 
 export interface ResolverInput {
@@ -29,8 +27,11 @@ export interface ResolverInput {
   files: Iterable<string>;
   packageJsons: string[];
   tsconfigs: string[];
-  /** package.json files of installed packages whose source may be read (`resolvePackages`), after the workspace's own. */
-  installed?: string[];
+  /**
+   * package.json files of installed packages whose source may be read (`resolvePackages`), with the repo whose
+   * node_modules holds each: imports from that repo resolve to its own copy, after the workspace's packages.
+   */
+  installed?: { root: string; manifest: string }[];
 }
 
 const JS_EXT = /\.(js|jsx|mjs|cjs)$/;
@@ -52,6 +53,8 @@ export class ModuleResolver {
   /** `bySuffix` results per repo root and cleaned specifier: they don't depend on the importing folder. */
   private readonly suffixCache = new Map<string, string | null>();
   private readonly packages = new Map<string, Package>();
+  /** Installed packages (`resolvePackages`) by the repo root whose node_modules holds them, then by name. */
+  private readonly installed = new Map<string, Map<string, Package>>();
   private readonly configs = new Map<string, CompilerPaths>();
   private readonly nearestConfig = new Map<string, CompilerPaths | null>();
   private readonly cache = new Map<string, string | null>();
@@ -79,8 +82,8 @@ export class ModuleResolver {
   static async create(input: ResolverInput): Promise<ModuleResolver> {
     const resolver = new ModuleResolver(input.roots, input.files);
     resolver.realRoots = await Promise.all(input.roots.map((r) => realpath(r).catch(() => r)));
-    for (const file of input.packageJsons) await resolver.loadPackage(file, false);
-    for (const file of input.installed ?? []) await resolver.loadPackage(file, true);
+    for (const file of input.packageJsons) await resolver.loadPackage(file);
+    for (const { root, manifest } of input.installed ?? []) await resolver.loadPackage(manifest, root);
     // tsconfig.json first; siblings like tsconfig.app.json (Vite) or tsconfig.base.json add their aliases.
     const ordered = [...input.tsconfigs].sort((a, b) => Number(!/[tj]sconfig\.json$/.test(a)) - Number(!/[tj]sconfig\.json$/.test(b)) || (a < b ? -1 : 1));
     for (const file of ordered) {
@@ -145,18 +148,25 @@ export class ModuleResolver {
         if (found) return found;
       }
     }
-    const pkg = this.resolvePackage(spec);
+    const pkg = this.resolvePackage(fromFile, spec);
     if (pkg) return pkg;
     return suffix ? this.bySuffix(fromFile, spec) : undefined;
   }
 
-  private resolvePackage(spec: string): string | undefined {
+  private resolvePackage(fromFile: string, spec: string): string | undefined {
     const parts = spec.split("/");
     const nameLength = spec.startsWith("@") ? 2 : 1;
-    const pkg = this.packages.get(parts.slice(0, nameLength).join("/"));
-    if (!pkg) return undefined;
+    const name = parts.slice(0, nameLength).join("/");
     const sub = parts.slice(nameLength).join("/");
-    if (pkg.installed) return this.resolveInstalled(pkg, sub);
+    const pkg = this.packages.get(name);
+    if (!pkg) {
+      // Repos don't overlap, so at most one holds the importing file.
+      for (const [root, byName] of this.installed) {
+        const own = byName.get(name);
+        if (own && isInside(root, fromFile)) return this.resolveInstalled(own, sub);
+      }
+      return undefined;
+    }
     if (!sub) {
       for (const entry of pkg.entries) {
         const found = this.probe(path.join(pkg.dir, entry)) ?? this.probe(path.join(pkg.dir, entry.replace(DIST_DIR, "src/").replace(/\.d\.[cm]?ts$|\.[cm]?js$/, "")));
@@ -280,7 +290,8 @@ export class ModuleResolver {
     return found ?? undefined;
   }
 
-  private async loadPackage(file: string, installed: boolean): Promise<void> {
+  /** A workspace package, or with `installedIn` an installed one of that repo (see {@link ResolverInput.installed}). */
+  private async loadPackage(file: string, installedIn?: string): Promise<void> {
     let json: Record<string, unknown>;
     try {
       json = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
@@ -288,7 +299,13 @@ export class ModuleResolver {
       this.warnings.push(`${file}: unreadable package.json (${(err as Error).message})`);
       return;
     }
-    if (!json || typeof json !== "object" || typeof json.name !== "string" || this.packages.has(json.name)) return;
+    if (!json || typeof json !== "object" || typeof json.name !== "string") return;
+    let byName = this.packages;
+    if (installedIn !== undefined) {
+      byName = this.installed.get(installedIn) ?? new Map();
+      this.installed.set(installedIn, byName);
+    }
+    if (byName.has(json.name)) return;
     const entries: string[] = [];
     const subpaths = new Map<string, string>();
     for (const field of ["source", "module", "types", "typings", "main"]) if (typeof json[field] === "string") entries.push(json[field] as string);
@@ -312,7 +329,7 @@ export class ModuleResolver {
         if (k === ".") entries.unshift(target);
         else if (k.startsWith("./")) subpaths.set(k, target);
       }
-    this.packages.set(json.name, { dir: path.dirname(file), entries, subpaths, ...(installed && { installed }) });
+    byName.set(json.name, { dir: path.dirname(file), entries, subpaths });
   }
 
   private async loadTsconfig(file: string, seen: Set<string>): Promise<CompilerPaths | undefined> {

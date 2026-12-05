@@ -241,7 +241,8 @@ const ANALYTICS_PACKAGES: readonly (readonly [RegExp, Destination])[] = [
   [/^(@snowplow\/[^/]+)(\/|$)/, "snowplow"],
   [/^(@braze\/[^/]+)(\/|$)/, "braze"],
   [/^(@vercel\/analytics)(\/|$)/, "vercel"],
-  [/^(@heap\/[^/]+|heap-api|reactjs-heap|heap)(\/|$)/, "heap"],
+  // Not the `heap` package: that is a binary heap, not Heap's SDK (which `sdkForPackage` doesn't take it for either).
+  [/^(@heap\/[^/]+|heap-api|reactjs-heap)(\/|$)/, "heap"],
   [/^(react-ga4)(\/|$)/, "ga4"],
 ];
 

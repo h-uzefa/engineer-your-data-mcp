@@ -83,6 +83,18 @@ export function calledNames(target: Target): string[] {
   }
 }
 
+/**
+ * The import a call is bound through, as "source\0imported" (and "\0method" for `ns.method()` on `import * as ns`), so
+ * a wrapper re-exported under another name through a barrel can still be found to be what the call reaches.
+ */
+function importedVia(target: Target): string | undefined {
+  if (target.k === "ident") return target.bind.k === "import" ? `${target.bind.source}\0${target.bind.imported}` : undefined;
+  if (target.k !== "member") return undefined;
+  const r = target.recv;
+  if (r.k === "import") return r.imported === "*" ? `${r.source}\0*\0${target.method}` : `${r.source}\0${r.imported}`;
+  return (r.k === "hint" || r.k === "other") && r.source !== undefined && r.imported !== undefined ? `${r.source}\0${r.imported}` : undefined;
+}
+
 /** A call whose callee may be bound, through an import or a factory, to a function of another module under another name. */
 function boundElsewhere(target: Target): boolean {
   if (target.k === "ident") return target.bind.k === "import" || target.bind.k === "result" || target.bind.k === "method";
@@ -186,8 +198,9 @@ const SUPPRESS_MARK = /(?:^|[\s*])tracking-audit-ignore(?![\w-])([^\n]*)/;
 export function parseSuppression(comment: string): Suppression | undefined {
   const m = SUPPRESS_MARK.exec(comment);
   if (!m) return undefined;
-  // Words after the marker, up to anything that isn't a list of names (`--` and a reason, say).
-  const list = /^[\s,]*((?:[A-Za-z_][\w-]*[\s,]*)*)/.exec(m[1] ?? "")![1]!;
+  // Words after the marker (also after `:`, `=` or `(`), up to anything that isn't a list of names (`--` and a reason,
+  // say). Without the separators, `tracking-audit-ignore: naming_convention` would silence every rule.
+  const list = /^\s*[:=(]?[\s,]*((?:[A-Za-z_][\w-]*[\s,]*)*)/.exec(m[1] ?? "")![1]!;
   const names = list.split(/[\s,]+/).filter(Boolean);
   if (!names.length) return { rules: ["*"], unknown: [] };
   const rules = names.filter((n): n is FindingRule => Object.hasOwn(RULE_NAMES, n));
@@ -1061,6 +1074,8 @@ class Analyzer {
       const deferred = (this.summary.deferred ??= { names: new Set(), bound: false });
       for (const n of calledNames(rec.target)) deferred.names.add(n);
       if (boundElsewhere(rec.target)) deferred.bound = true;
+      const via = importedVia(rec.target);
+      if (via) (deferred.imports ??= new Set()).add(via);
       return rec;
     }
     for (const id of ids) this.fnInfo(id).flows.push(rec);

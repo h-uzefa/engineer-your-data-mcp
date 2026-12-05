@@ -191,7 +191,7 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
   const known = new Map<string, FileMeta>();
   const packageJsons: string[] = [];
   const tsconfigs: string[] = [];
-  const installed: string[] = [];
+  const installed: { root: string; manifest: string }[] = [];
   for (const repo of cfg.repos) {
     const root = path.resolve(repo.path);
     const files = await listRepoFiles(root, repo.include, repo.exclude);
@@ -201,8 +201,8 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
     packageJsons.push(...files.packageJsons);
     tsconfigs.push(...files.tsconfigs);
     for (const name of cfg.resolvePackages ?? []) {
-      const pkg = await installedPackage(root, repo.name, name, known, diagnostics);
-      if (pkg) installed.push(pkg);
+      const manifest = await installedPackage(root, repo.name, name, known, diagnostics);
+      if (manifest) installed.push({ root, manifest });
     }
     const stats = { name: repo.name, files: files.scanned.length, analyzed: 0, callSites: 0 };
     diagnostics.repos.push(stats);
@@ -302,12 +302,12 @@ async function extractGroup(
     const metas = repo.all.map((f) => known.get(f.abs)!).filter((m) => cfg.includeTests || !m.isTest);
     await forEachText(metas, diagnostics, (meta, text) => {
       const scanned = repo.scanned.has(meta.abs);
-      if (scanned) repo.considered++;
       if (looksMinified(text)) {
         diagnostics.skipped.push({ repo: meta.repo, file: meta.rel, reason: "minified" });
         project.markFailed(meta.abs);
         return;
       }
+      if (scanned) repo.considered++;
       const result = analyzeFile(meta, text, { mode: "index", candidates: scanned, declared, keepFlow });
       if (!result.ok) {
         diagnostics.failures.push({ repo: meta.repo, file: meta.rel, message: result.error });
@@ -344,10 +344,7 @@ async function extractGroup(
     const names = wrappers.names();
     const wrapperFiles = new Set(wrappers.all.map((w) => w.file.abs));
     const reread = indexed.filter(
-      (s) =>
-        s.deferred &&
-        ([...s.deferred.names].some((n) => names.has(n)) ||
-          (s.deferred.bound && [...s.top.values()].some((b) => b.k === "import" && wrapperFiles.has(project.module(s, b.source)?.abs ?? "")))),
+      (s) => s.deferred && ([...s.deferred.names].some((n) => names.has(n)) || (s.deferred.bound && importsFromWrapperFile(project, s, wrapperFiles))),
     );
     if (!reread.length) break;
     const byAbs = new Map(reread.map((s) => [s.abs, s]));
@@ -468,6 +465,26 @@ async function extractGroup(
     rejected: wrappers.rejected.map((r) => ({ callee: r.rec.callee, location: locationOf(r.file, r.rec.at) })),
     leftOut,
   };
+}
+
+/**
+ * Whether a file whose left-out calls are bound through imports may call a wrapper: it imports a module defining one,
+ * or an import those calls use leads to one through a barrel's re-exports, under whatever name it is imported or
+ * re-exported (`export { track as send } from`, `export { default as track } from`, `import * as A` and `A.send()`).
+ */
+function importsFromWrapperFile(project: Project, s: FileSummary, wrapperFiles: Set<string>): boolean {
+  for (const b of s.top.values()) if (b.k === "import" && wrapperFiles.has(project.module(s, b.source)?.abs ?? "")) return true;
+  const inWrapperFile = (r: ReturnType<Project["importBinding"]>) => !!r && "file" in r && wrapperFiles.has(r.file.abs);
+  for (const via of s.deferred?.imports ?? []) {
+    const [source, imported, method] = via.split("\0") as [string, string, string | undefined];
+    if (imported !== "*") {
+      if (inWrapperFile(project.importBinding(s, source, imported))) return true;
+    } else if (method !== undefined) {
+      const ns = project.module(s, source);
+      if (ns && inWrapperFile(project.exportValue(ns, method, new Set(), 0))) return true;
+    }
+  }
+  return false;
 }
 
 function helperKey(w: Wrapper): string {

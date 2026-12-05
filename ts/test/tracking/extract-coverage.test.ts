@@ -359,3 +359,91 @@ describe("repos analysed one group at a time", () => {
     expect(r.calls[0]!.properties).toEqual([{ name: "via", valueKind: "string", literal: "mid", addedBy: "report" }]);
   });
 });
+
+describe("review fixes", () => {
+  const hasGit = run("git", ["--version"]).then(
+    () => true,
+    () => false,
+  );
+  const tracked = `import posthog from "posthog-js";\nposthog.capture("Real Event");\n`;
+
+  it("walks a repo folder that the git checkout around it ignores, instead of listing nothing", async () => {
+    if (!(await hasGit)) return;
+    const [outer] = await writeRepos("ignored-by-outer", { outer: { ".gitignore": "copies/\n", "copies/app/src/a.ts": tracked, "copies/app/.gitignore": "lib/\n", "copies/app/lib/a.ts": tracked } });
+    await run("git", ["init", "-q"], { cwd: outer!.path });
+    const app = path.join(outer!.path, "copies", "app");
+    const files = await listRepoFiles(app);
+    expect(files.scanned.map((f) => f.rel)).toEqual(["src/a.ts"]);
+    const r = await extractCallsWithDiagnostics({ repos: [{ name: "app", path: app }], wrappers: [], destinations: {}, includeTests: false });
+    expect(names(r)).toEqual(["Real Event"]);
+    expect(coverage(r, "app").filesScanned).toBe(1);
+  });
+
+  it("lists the repo's own checkout even when git variables in the environment point at another one (a hook)", async () => {
+    if (!(await hasGit)) return;
+    const [app, other] = await writeRepos("git-env", { app: { ".gitignore": "lib/\n", "src/a.ts": tracked, "lib/a.ts": tracked }, other: { "x.txt": "x\n" } });
+    await run("git", ["init", "-q"], { cwd: app!.path });
+    await run("git", ["init", "-q"], { cwd: other!.path });
+    const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE };
+    process.env.GIT_DIR = path.join(other!.path, ".git");
+    process.env.GIT_WORK_TREE = other!.path;
+    process.env.GIT_INDEX_FILE = path.join(other!.path, ".git", "index");
+    try {
+      const files = await listRepoFiles(app!.path);
+      expect(files.lister).toBe("git");
+      expect(files.warnings).toEqual([]);
+      expect(files.scanned.map((f) => f.rel)).toEqual(["src/a.ts"]);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it("does not take the `heap` data-structure package for Heap analytics", async () => {
+    const r = await extract("heap-pkg", {
+      app: { "src/a.ts": `import Heap from "heap";\nexport const h = new Heap();\n`, "src/b.ts": `import heap from "@heap/heap-api";\nexport const x = heap;\n` },
+    });
+    expect(coverage(r, "app").silentAnalyticsImports).toEqual(["@heap/heap-api"]);
+  });
+
+  it("does not count minified files it skipped as scanned", async () => {
+    const r = await extract("minified", { app: { "src/a.ts": tracked, "src/bundle.js": `var a=1;${"x=1;".repeat(2000)}\n` } });
+    expect(coverage(r, "app").filesScanned).toBe(1);
+    expect(r.diagnostics.skipped).toEqual([{ repo: "app", file: "src/bundle.js", reason: "minified" }]);
+  });
+
+  describe("reads again files that call a wrapper through a barrel's renamed re-export", () => {
+    const sink = `import posthog from "posthog-js";\nexport function track(name: string, p?: object) { posthog.capture(name, p); }\n`;
+    const use = `import { logClick } from "./mid";\nlogClick("Save Clicked");\n`;
+    const cases: Record<string, Record<string, string>> = {
+      "a named import": {
+        "src/track.ts": sink,
+        "src/index.ts": `export { track as sendIt } from "./track";\n`,
+        "src/mid.ts": `import { sendIt } from "./index";\nexport function logClick(label: string) { sendIt(label, { kind: "click" }); }\n`,
+      },
+      "an anonymous default export": {
+        "src/track.ts": `import posthog from "posthog-js";\nexport default function (name: string, p?: object) { posthog.capture(name, p); }\n`,
+        "src/index.ts": `export { default as trackIt } from "./track";\n`,
+        "src/mid.ts": `import { trackIt } from "./index";\nexport function logClick(label: string) { trackIt(label, { kind: "click" }); }\n`,
+      },
+      "an import exported again under another name": {
+        "src/track.ts": sink,
+        "src/index.ts": `import { track } from "./track";\nexport { track as sendIt };\n`,
+        "src/mid.ts": `import { sendIt } from "./index";\nexport function logClick(label: string) { sendIt(label, { kind: "click" }); }\n`,
+      },
+      "a namespace import": {
+        "src/track.ts": sink,
+        "src/index.ts": `export { track as sendIt } from "./track";\n`,
+        "src/mid.ts": `import * as A from "./index";\nexport function logClick(label: string) { A.sendIt(label, { kind: "click" }); }\n`,
+      },
+    };
+    for (const [label, files] of Object.entries(cases)) {
+      it(label, async () => {
+        const r = await extract(`barrel-${label.replace(/\W+/g, "-")}`, { app: { ...files, "src/use.ts": use } });
+        expect(r.calls.map((c) => [c.location.file, c.callee, names({ ...r, calls: [c] })[0]])).toContainEqual(["src/use.ts", "logClick", "Save Clicked"]);
+      });
+    }
+  });
+});

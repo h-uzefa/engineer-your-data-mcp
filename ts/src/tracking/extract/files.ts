@@ -53,10 +53,10 @@ interface Entry {
 
 /**
  * List the source files of one repo. In a git checkout the files are what `git ls-files` lists (tracked plus
- * untracked, without what .gitignore excludes), so ignored build output and copies are skipped; elsewhere the
- * directory is walked, honouring the .gitignore files in it. Either way dependency, build and hidden folders are
- * skipped, symlinked files are followed only when they resolve inside the repo, and symlinked directories are
- * never followed, which also rules out cycles.
+ * untracked, without what .gitignore excludes), so ignored build output and copies are skipped; elsewhere, and for a
+ * folder the checkout around it ignores, the directory is walked, honouring the .gitignore files in it. Either way
+ * dependency, build and hidden folders are skipped, symlinked files are followed only when they resolve inside the
+ * repo, and symlinked directories are never followed, which also rules out cycles.
  */
 export async function listRepoFiles(root: string, include?: string[], exclude?: string[]): Promise<RepoFiles> {
   const realRoot = await realpath(root);
@@ -68,7 +68,9 @@ export async function listRepoFiles(root: string, include?: string[], exclude?: 
   const out: RepoFiles = { scanned: [], all: new Map(), packageJsons: [], tsconfigs: [], skipped: [], unsupported: {}, lister: "walk", warnings: [] };
 
   let entries: Entry[] | undefined;
-  if (await insideGitCheckout(realRoot)) {
+  const checkout = await gitCheckoutOf(realRoot);
+  // A folder the checkout around it ignores (a copy kept in an ignored folder) is listed by nothing in git: walk it.
+  if (checkout !== undefined && (checkout === realRoot || !(await ignoredByCheckout(root)))) {
     try {
       entries = await gitEntries(root, skipDir, out);
       out.lister = "git";
@@ -141,12 +143,55 @@ async function fileInfo(abs: string, realRoot: string): Promise<{ size: number }
   }
 }
 
-/** Whether `dir` is inside a git working tree: a `.git` folder or file here or in a parent. */
-async function insideGitCheckout(dir: string): Promise<boolean> {
+/** The git working tree `dir` is in: the nearest folder, `dir` or a parent, with a `.git` folder or file. */
+async function gitCheckoutOf(dir: string): Promise<string | undefined> {
   for (let d = dir; ; d = path.dirname(d)) {
-    if (await lstat(path.join(d, ".git")).then(() => true, () => false)) return true;
-    if (path.dirname(d) === d) return false;
+    if (await lstat(path.join(d, ".git")).then(() => true, () => false)) return d;
+    if (path.dirname(d) === d) return undefined;
   }
+}
+
+/**
+ * Variables that point git at another repository, index or work tree (git sets some of them for hooks): left out,
+ * so git finds the repo from the folder it runs in, as {@link gitCheckoutOf} does.
+ */
+const GIT_LOCATION_VARS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_PREFIX",
+  "GIT_SHALLOW_FILE",
+  "GIT_GRAFT_FILE",
+];
+
+/** Run git in `cwd` without a shell, with fsmonitor off so no configured command runs; stdout, or the first line of stderr as the error. */
+function git(cwd: string, args: string[]): Promise<Buffer> {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  for (const name of GIT_LOCATION_VARS) delete env[name];
+  return new Promise<Buffer>((resolve, reject) => {
+    execFile(
+      "git",
+      ["-c", "core.fsmonitor=false", ...args],
+      { cwd, encoding: "buffer", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, windowsHide: true, env },
+      (err, data, stderr) => {
+        if (err) reject(new Error(stderr.toString("utf8").trim().split("\n")[0] || err.message));
+        else resolve(data);
+      },
+    );
+  });
+}
+
+/** Whether the checkout `root` is in ignores `root` itself (or a folder above it): exit 0 says so, 1 says not. */
+async function ignoredByCheckout(root: string): Promise<boolean> {
+  return git(root, ["check-ignore", "-q", "--", "."]).then(
+    () => true,
+    () => false,
+  );
 }
 
 /**
@@ -155,17 +200,7 @@ async function insideGitCheckout(dir: string): Promise<boolean> {
  * Submodules (listed as folders) are walked.
  */
 async function gitEntries(root: string, skipDir: (name: string) => boolean, out: RepoFiles): Promise<Entry[]> {
-  const stdout = await new Promise<Buffer>((resolve, reject) => {
-    execFile(
-      "git",
-      ["-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-      { cwd: root, encoding: "buffer", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } },
-      (err, data, stderr) => {
-        if (err) reject(new Error(stderr.toString("utf8").trim().split("\n")[0] || err.message));
-        else resolve(data);
-      },
-    );
-  });
+  const stdout = await git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
   const seen = new Set<string>();
   const entries: Entry[] = [];
   const submodules: string[] = [];

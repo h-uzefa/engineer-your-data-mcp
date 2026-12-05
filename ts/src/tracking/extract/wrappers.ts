@@ -68,6 +68,11 @@ export interface AddedProperty {
   by: string;
   val?: Val;
   param?: ArgPath;
+  /**
+   * Written by a per-event helper itself (or a helper it calls): one of its event's own properties, so its callers
+   * report it without `addedBy`. Keys the wrapper the helper sends through adds keep `addedBy`.
+   */
+  own?: boolean;
 }
 
 /** How to read a matched call: which argument holds the name and properties, and where it ends up. */
@@ -266,12 +271,17 @@ export class Wrappers {
       fixed = { name: spec.event.iglu ? (igluName(s.value) ?? s.value) : s.value, file: s.file, at: s.at };
     }
     const props = spec.properties && this.valueAt(file, rec.args, spec.properties);
-    const forward = props && propsFlow(props, fn.id);
     // In app code the helper must pass a parameter on as the properties (`(props) => track("X", props)`, or a spread of
-    // it): a function building its own object from its arguments (`({ id }) => track("X", { project_id: id })`) is an
-    // ordinary function whose call site is its body. A generated file's helper may map keys (Avo) or take nothing.
+    // it): a function building its own object from its arguments (`({ id }) => track("X", { project_id: id })`, also
+    // with `...(id && { project_id: id })`) is an ordinary function whose call site is its body. A generated file's
+    // helper may map keys (Avo) or take nothing.
+    const forward = props && (file.generated ? propsFlow(props, fn.id) : forwardedParam(props, fn.id));
     if (!file.generated && !forward) return undefined;
-    const added = this.addedBy(file, fn, rec, spec, props);
+    // The keys it writes (and those a helper it calls writes) are its event's own; the wrapper it sends through adds the rest.
+    const written = props && unwrapLocal(props);
+    const own = new Set(written?.k === "obj" ? written.props.keys() : []);
+    if (spec.wrapper?.fixed) for (const a of spec.wrapper.added) if (a.own) own.add(a.name);
+    const added = this.addedBy(file, fn, rec, spec, props).map((a) => (own.has(a.name) ? { ...a, own: true } : a));
     // Keys it sends without naming them: a spread of something other than the forwarded parameter, or a value it computes.
     const obj = props && this.object(file, props);
     const open = obj
@@ -948,6 +958,43 @@ function propsFlow(v: Val, fnId: number): ArgPath | undefined {
       }
   }
   return undefined;
+}
+
+/**
+ * The parameter of `fnId` a value passes on whole as the properties: the parameter (or one property of it), a spread of
+ * it in an object literal, or either with an empty fallback (`props ?? {}`, `...(props || {})`). A parameter that only
+ * decides whether keys of the function's own are added (`...(projectId && { project_id: projectId })`) is not one.
+ */
+function forwardedParam(v: Val, fnId: number, depth = 0): ArgPath | undefined {
+  if (depth > 6) return undefined;
+  const u = unwrapLocal(v);
+  switch (u.k) {
+    case "param":
+      return u.fn === fnId && u.path.length <= 1 ? { arg: u.index, property: u.path[0] } : undefined;
+    case "alt": {
+      let found: ArgPath | undefined;
+      for (const o of u.options) {
+        const f = forwardedParam(o, fnId, depth + 1);
+        if (f) found ??= f;
+        else if (!isEmpty(o)) return undefined;
+      }
+      return found;
+    }
+    case "obj":
+      for (const sp of u.spreads) {
+        const f = forwardedParam(sp, fnId, depth + 1);
+        if (f) return f;
+      }
+      return undefined;
+    default:
+      return undefined;
+  }
+}
+
+/** `{}` or `null`: a fallback that adds no properties. */
+function isEmpty(v: Val): boolean {
+  const u = unwrapLocal(v);
+  return u.k === "null" || (u.k === "obj" && !u.props.size && !u.spreads.length && !u.open);
 }
 
 /** True when a value is (or may be) a parameter: such calls are a wrapper's plumbing, not call sites. */
