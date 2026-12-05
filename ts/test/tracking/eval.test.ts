@@ -1,0 +1,244 @@
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { GOLDEN_DIR, auditConfig, loadGoldens, parseGolden, verifyCorpus } from "../../eval/golden.mjs";
+import { evaluateRepo, resolvedName, total } from "../../eval/metrics.mjs";
+import type { EventNameRef, TrackingCall } from "../../src/tracking/types.js";
+
+const FIXTURES = fileURLToPath(new URL("./fixtures/eval", import.meta.url));
+
+/** A minimal valid golden set; tests copy and break it. */
+function golden() {
+  return {
+    repo: "demo",
+    url: "https://example.com/demo.git",
+    sha: "0123456789abcdef0123456789abcdef01234567",
+    coverage: "sample",
+    wrappers: [{ callee: "analytics.track", event: { arg: 0 }, properties: { arg: 1 } }],
+    files: [
+      {
+        file: "src/a.ts",
+        calls: [
+          { line: 10, callee: "analytics.track", kind: "literal", name: "Signed Up", properties: ["plan"] },
+          { line: 20, callee: "analytics.track", kind: "reference", name: "Order Placed", properties: ["total", "currency"] },
+          { line: 30, callee: "analytics.track", kind: "template", name: null, properties: [] },
+          { line: 31, callee: "analytics?.track", kind: "dynamic", name: null, properties: [] },
+        ],
+      },
+      { file: "src/lookalike.ts", note: "event bus", calls: [] },
+    ],
+  };
+}
+
+function call(file: string, line: number, event: EventNameRef, properties: string[] = []): TrackingCall {
+  return {
+    id: `${file}:${line}`,
+    location: { repo: "demo", file, line, column: 3 },
+    callee: "analytics.track",
+    via: [],
+    destinations: [],
+    event,
+    properties: properties.map((name) => ({ name, valueKind: "unknown" })),
+    propertiesOpen: false,
+    isTest: false,
+  };
+}
+
+const literal = (name: string): EventNameRef => ({ kind: "literal", name });
+
+describe("parseGolden", () => {
+  it("accepts a well-formed golden set", () => {
+    const parsed = parseGolden(golden(), "demo.json");
+    expect(parsed.files).toHaveLength(2);
+  });
+
+  it.each([
+    ["a missing sha", (g: any) => delete g.sha, "sha"],
+    ["a repo name with a path", (g: any) => (g.repo = "../etc"), "repo"],
+    ["a file outside the repo", (g: any) => (g.files[0].file = "../secret.ts"), "files[0].file"],
+    ["an absolute file path", (g: any) => (g.files[0].file = "/src/a.ts"), "files[0].file"],
+    ["a duplicate file", (g: any) => g.files.push({ file: "src/a.ts", calls: [] }), "duplicates"],
+    ["an unknown kind", (g: any) => (g.files[0].calls[0].kind = "constant"), "kind must be one of"],
+    ["a literal without a name", (g: any) => (g.files[0].calls[0].name = null), "required for a literal"],
+    ["a dynamic call with a name", (g: any) => (g.files[0].calls[3].name = "Guess"), "must be null for kind dynamic"],
+    ["a zero line", (g: any) => (g.files[0].calls[0].line = 0), "line must be a positive integer"],
+    ["duplicate properties", (g: any) => (g.files[0].calls[1].properties = ["total", "total"]), "duplicates"],
+    ["a wrapper without an event index", (g: any) => (g.wrappers[0].event = {}), "wrappers[0].event.arg"],
+  ])("rejects %s", (_label, mutate, message) => {
+    const g = golden();
+    mutate(g);
+    expect(() => parseGolden(g, "demo.json")).toThrow(message);
+  });
+
+  it("names the source and path in errors", () => {
+    const g = golden();
+    (g.files[0]!.calls[2] as { name: string | null }).name = "x";
+    expect(() => parseGolden(g, "demo.json")).toThrow("demo.json: files[0].calls[2].name must be null for kind template");
+  });
+});
+
+describe("resolvedName", () => {
+  it("counts literal and resolved reference names only", () => {
+    expect(resolvedName({ kind: "literal", name: "A" })).toBe("A");
+    expect(resolvedName({ kind: "reference", expression: "EVENTS.A", name: "A" })).toBe("A");
+    expect(resolvedName({ kind: "reference", expression: "EVENTS.A" })).toBeNull();
+    expect(resolvedName({ kind: "template", expression: "`${x} opened`", pattern: "* opened" })).toBeNull();
+    expect(resolvedName({ kind: "dynamic", expression: "name" })).toBeNull();
+  });
+});
+
+describe("evaluateRepo", () => {
+  const g = parseGolden(golden(), "demo.json");
+
+  it("scores recall, precision, names, kinds and properties on sampled files only", () => {
+    const result = evaluateRepo(g, [
+      call("src/a.ts", 11, literal("Signed Up"), ["plan", "source"]), // one line off: still a match
+      call("src/a.ts", 20, { kind: "reference", expression: "EVENTS.ORDER", name: "Order Placed" }, ["total"]),
+      call("src/a.ts", 30, { kind: "template", expression: "`${x}`", pattern: "*" }),
+      call("src/a.ts", 31, { kind: "reference", expression: "props.event" }), // wrong kind, no name
+      call("src/lookalike.ts", 5, literal("ready")), // false positive in a look-alike file
+      call("src/unsampled.ts", 1, literal("Elsewhere")), // not labelled: ignored
+    ]);
+
+    expect(result.counts).toMatchObject({ files: 2, golden: 4, extracted: 5, matched: 4, named: 2, namesCorrect: 2, resolved: 2 });
+    expect(result.metrics.recall).toBe(1);
+    expect(result.metrics.precision).toBe(4 / 5);
+    expect(result.metrics.name_accuracy).toBe(1);
+    expect(result.metrics.resolution_rate).toBe(2 / 4);
+    expect(result.metrics.kind_accuracy).toBe(3 / 4);
+    // golden keys: plan, total, currency; extracted: plan, source, total
+    expect(result.metrics.property_recall).toBe(2 / 3);
+    expect(result.metrics.property_precision).toBe(2 / 3);
+
+    expect(result.missed).toEqual([]);
+    expect(result.spurious).toEqual([{ file: "src/lookalike.ts", line: 5, callee: "analytics.track", event: literal("ready") }]);
+    expect(result.wrongKinds).toEqual([{ file: "src/a.ts", line: 31, expected: "dynamic", actual: "reference" }]);
+    expect(result.wrongProperties).toEqual([
+      { file: "src/a.ts", line: 10, missing: [], extra: ["source"] },
+      { file: "src/a.ts", line: 20, missing: ["currency"], extra: [] },
+    ]);
+  });
+
+  it("does not match calls more than one line away", () => {
+    const result = evaluateRepo(g, [call("src/a.ts", 12, literal("Signed Up"))]);
+    expect(result.counts.matched).toBe(0);
+    expect(result.missed.map((m) => m.line)).toEqual([10, 20, 30, 31]);
+    expect(result.spurious.map((s) => s.line)).toEqual([12]);
+  });
+
+  it("pairs one-to-one, preferring the closest line", () => {
+    const adjacent = parseGolden(
+      {
+        ...golden(),
+        files: [
+          {
+            file: "src/a.ts",
+            calls: [
+              { line: 5, callee: "analytics.track", kind: "literal", name: "A", properties: [] },
+              { line: 6, callee: "analytics.track", kind: "literal", name: "B", properties: [] },
+            ],
+          },
+        ],
+      },
+      "adjacent.json",
+    );
+    const both = evaluateRepo(adjacent, [call("src/a.ts", 6, literal("B")), call("src/a.ts", 5, literal("A"))]);
+    expect(both.counts).toMatchObject({ matched: 2, namesCorrect: 2 });
+
+    // One extracted call within reach of both golden calls is used once.
+    const one = evaluateRepo(adjacent, [call("src/a.ts", 6, literal("A"))]);
+    expect(one.counts.matched).toBe(1);
+    expect(one.wrongNames).toEqual([{ file: "src/a.ts", line: 6, expected: "B", actual: "A" }]);
+    expect(one.missed.map((m) => m.line)).toEqual([5]);
+  });
+
+  it("counts a name given to an unknowable event as guessed, not as accurate", () => {
+    const result = evaluateRepo(g, [call("src/a.ts", 31, { kind: "reference", expression: "x", name: "Guess" })]);
+    expect(result.counts).toMatchObject({ matched: 1, named: 0, resolved: 1, guessed: 1 });
+    expect(result.metrics.name_accuracy).toBeNull();
+  });
+
+  it("records a wrong or missing name against the golden name", () => {
+    const result = evaluateRepo(g, [
+      call("src/a.ts", 10, literal("Sign Up")),
+      call("src/a.ts", 20, { kind: "reference", expression: "EVENTS.ORDER" }),
+    ]);
+    expect(result.metrics.name_accuracy).toBe(0);
+    expect(result.wrongNames).toEqual([
+      { file: "src/a.ts", line: 10, expected: "Signed Up", actual: "Sign Up" },
+      { file: "src/a.ts", line: 20, expected: "Order Placed", actual: null },
+    ]);
+  });
+
+  it("normalises extracted paths", () => {
+    const result = evaluateRepo(g, [call("./src/a.ts", 10, literal("Signed Up")), call("src\\a.ts", 20, literal("Order Placed"))]);
+    expect(result.counts.matched).toBe(2);
+  });
+
+  it("reports null ratios when nothing was extracted", () => {
+    const result = evaluateRepo(g, []);
+    expect(result.metrics.recall).toBe(0);
+    expect(result.metrics.precision).toBeNull();
+    expect(result.metrics.name_accuracy).toBeNull();
+  });
+});
+
+describe("total", () => {
+  it("micro-averages across repos", () => {
+    const g = parseGolden(golden(), "demo.json");
+    const full = evaluateRepo(g, [
+      call("src/a.ts", 10, literal("Signed Up")),
+      call("src/a.ts", 20, literal("Order Placed")),
+      call("src/a.ts", 30, literal("x")),
+      call("src/a.ts", 31, literal("y")),
+    ]);
+    const empty = evaluateRepo(g, []);
+    const { counts, metrics } = total([full, empty]);
+    expect(counts).toMatchObject({ files: 4, golden: 8, matched: 4, extracted: 4 });
+    expect(metrics.recall).toBe(0.5);
+    expect(metrics.precision).toBe(1);
+  });
+});
+
+describe("verifyCorpus", () => {
+  const demo = (calls: unknown[], file = "src/app.ts") => parseGolden({ ...golden(), files: [{ file, calls }] }, "demo.json");
+  const repoDir = `${FIXTURES}/demo`;
+
+  it("accepts labels that fit the checkout, including chains split over two lines", async () => {
+    const g = demo([
+      { line: 4, callee: "analytics.track", kind: "literal", name: "Signed Up", properties: ["plan"] },
+      { line: 8, callee: "analytics.track", kind: "literal", name: "Order Placed", properties: ["total"] },
+    ]);
+    expect(await verifyCorpus(g, repoDir)).toEqual([]);
+  });
+
+  it("reports labels on the wrong line and missing files", async () => {
+    const wrongLine = demo([{ line: 3, callee: "analytics.track", kind: "literal", name: "Signed Up", properties: [] }]);
+    expect(await verifyCorpus(wrongLine, repoDir)).toEqual(["demo/src/app.ts:3: expected analytics.track(...)"]);
+    expect(await verifyCorpus(demo([], "src/gone.ts"), repoDir)).toEqual(["demo/src/gone.ts: missing"]);
+  });
+});
+
+describe("auditConfig", () => {
+  it("declares the repo's wrappers unless discovery is measured alone", () => {
+    const g = parseGolden(golden(), "demo.json");
+    expect(auditConfig(g, "/corpus/demo", { declaredWrappers: true })).toEqual({
+      repos: [{ name: "demo", path: "/corpus/demo" }],
+      wrappers: g.wrappers,
+      destinations: {},
+      includeTests: true,
+    });
+    expect(auditConfig(g, "/corpus/demo", { declaredWrappers: false }).wrappers).toEqual([]);
+  });
+});
+
+describe("golden labels", () => {
+  it("are all valid and named after their repo", async () => {
+    const goldens = await loadGoldens(GOLDEN_DIR);
+    expect(goldens.map((g) => g.repo)).toEqual(["appsmith", "chatwoot", "documenso", "hoppscotch", "infisical", "langfuse", "n8n"]);
+    for (const g of goldens) expect(g.files.some((f) => f.calls.length === 0), `${g.repo} has look-alike files`).toBe(true);
+  });
+
+  it("rejects an unknown repo name", async () => {
+    await expect(loadGoldens(GOLDEN_DIR, ["nope"])).rejects.toThrow("No golden labels for nope");
+  });
+});

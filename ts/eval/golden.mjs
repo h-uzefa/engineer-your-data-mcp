@@ -1,0 +1,236 @@
+// @ts-check
+/**
+ * Golden labels: hand-labelled tracking calls for sampled files of real
+ * repositories, pinned to a commit. See README.md for the labelling rules.
+ */
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** @typedef {import("../src/tracking/types.js").AuditConfig} AuditConfig */
+/** @typedef {AuditConfig["wrappers"][number]} Wrapper */
+/** @typedef {"literal" | "reference" | "template" | "dynamic"} EventKind */
+
+/**
+ * @typedef {object} GoldenCall
+ * @property {number} line 1-based line where the call expression starts.
+ * @property {string} callee The callee as written, e.g. "telemetry.track".
+ * @property {EventKind} kind
+ * @property {string | null} name The event name actually sent, when it can be determined statically.
+ * @property {string[]} properties Property keys written at the call site.
+ * @property {string} [note]
+ */
+
+/**
+ * @typedef {object} GoldenFile
+ * @property {string} file Path relative to the repo root, forward slashes.
+ * @property {GoldenCall[]} calls Every tracking call in the file; empty for look-alike files.
+ * @property {string} [note]
+ */
+
+/**
+ * @typedef {object} Golden
+ * @property {string} repo Directory name of the repo inside the corpus root.
+ * @property {string} url
+ * @property {string} sha Commit the labels were made against.
+ * @property {"all" | "sample"} coverage Whether every tracking-relevant file was labelled or a sample.
+ * @property {Wrapper[]} wrappers Wrappers a user of that repo would declare in the audit config.
+ * @property {GoldenFile[]} files
+ */
+
+const KINDS = ["literal", "reference", "template", "dynamic"];
+export const GOLDEN_DIR = fileURLToPath(new URL("./golden", import.meta.url));
+
+/** @param {unknown} value */
+const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+/** @param {unknown} value */
+const isIndex = (value) => Number.isInteger(value) && /** @type {number} */ (value) >= 0;
+
+/**
+ * Validate parsed golden JSON. Labels are hand-written, so every field is
+ * checked and errors name the exact path.
+ * @param {unknown} value
+ * @param {string} source Used in error messages, e.g. the file name.
+ * @returns {Golden}
+ */
+export function parseGolden(value, source) {
+  /** @param {string} where @param {string} message */
+  const fail = (where, message) => {
+    throw new Error(`${source}: ${where} ${message}`);
+  };
+  if (!isObject(value)) fail("root", "must be an object");
+  const g = /** @type {Record<string, unknown>} */ (value);
+  // The repo name becomes a directory under the corpus root, so keep it to a plain name.
+  if (typeof g.repo !== "string" || !/^[\w.-]+$/.test(g.repo) || g.repo.startsWith(".")) {
+    fail("repo", "must be a plain directory name");
+  }
+  if (typeof g.url !== "string" || !/^https:\/\//.test(g.url)) fail("url", "must be an https URL");
+  if (typeof g.sha !== "string" || !/^[0-9a-f]{40}$/.test(g.sha)) fail("sha", "must be a full 40-character commit sha");
+  if (g.coverage !== "all" && g.coverage !== "sample") fail("coverage", 'must be "all" or "sample"');
+  if (!Array.isArray(g.wrappers)) fail("wrappers", "must be an array");
+  /** @type {unknown[]} */ (g.wrappers).forEach((w, i) => checkWrapper(w, `wrappers[${i}]`, fail));
+  if (!Array.isArray(g.files) || g.files.length === 0) fail("files", "must be a non-empty array");
+
+  const seen = new Set();
+  /** @type {unknown[]} */ (g.files).forEach((f, i) => {
+    const where = `files[${i}]`;
+    if (!isObject(f)) fail(where, "must be an object");
+    const entry = /** @type {Record<string, unknown>} */ (f);
+    const file = entry.file;
+    if (
+      typeof file !== "string" ||
+      file === "" ||
+      file.startsWith("/") ||
+      file.includes("\\") ||
+      file.split("/").some((part) => part === ".." || part === "." || part === "")
+    ) {
+      fail(`${where}.file`, "must be a relative path with forward slashes");
+    }
+    if (seen.has(file)) fail(`${where}.file`, `duplicates ${String(file)}`);
+    seen.add(file);
+    if (entry.note !== undefined && typeof entry.note !== "string") fail(`${where}.note`, "must be a string");
+    if (!Array.isArray(entry.calls)) fail(`${where}.calls`, "must be an array");
+    /** @type {unknown[]} */ (entry.calls).forEach((c, j) => checkCall(c, `${where}.calls[${j}]`, fail));
+  });
+  return /** @type {Golden} */ (value);
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} where
+ * @param {(where: string, message: string) => never} fail
+ */
+function checkWrapper(value, where, fail) {
+  if (!isObject(value)) fail(where, "must be an object");
+  const w = /** @type {Record<string, unknown>} */ (value);
+  if (typeof w.callee !== "string" || w.callee === "") fail(`${where}.callee`, "must be a non-empty string");
+  const event = /** @type {Record<string, unknown>} */ (w.event);
+  if (!isObject(event) || !isIndex(event.arg)) fail(`${where}.event.arg`, "must be an argument index");
+  if (event.property !== undefined && typeof event.property !== "string") fail(`${where}.event.property`, "must be a string");
+  if (w.properties !== undefined) {
+    const props = /** @type {Record<string, unknown>} */ (w.properties);
+    if (!isObject(props) || !isIndex(props.arg)) fail(`${where}.properties.arg`, "must be an argument index");
+  }
+  if (w.destinations !== undefined && !(Array.isArray(w.destinations) && w.destinations.every((d) => typeof d === "string"))) {
+    fail(`${where}.destinations`, "must be an array of strings");
+  }
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} where
+ * @param {(where: string, message: string) => never} fail
+ */
+function checkCall(value, where, fail) {
+  if (!isObject(value)) fail(where, "must be an object");
+  const c = /** @type {Record<string, unknown>} */ (value);
+  if (!Number.isInteger(c.line) || /** @type {number} */ (c.line) < 1) fail(`${where}.line`, "must be a positive integer");
+  if (typeof c.callee !== "string" || c.callee === "") fail(`${where}.callee`, "must be a non-empty string");
+  if (typeof c.kind !== "string" || !KINDS.includes(c.kind)) fail(`${where}.kind`, `must be one of ${KINDS.join(", ")}`);
+  if (c.name !== null && (typeof c.name !== "string" || c.name === "")) fail(`${where}.name`, "must be a non-empty string or null");
+  // A literal always has a known name; templates and dynamic names never do.
+  if (c.kind === "literal" && c.name === null) fail(`${where}.name`, "is required for a literal");
+  if ((c.kind === "template" || c.kind === "dynamic") && c.name !== null) fail(`${where}.name`, `must be null for kind ${c.kind}`);
+  const props = c.properties;
+  if (!Array.isArray(props) || !props.every((p) => typeof p === "string" && p !== "")) {
+    fail(`${where}.properties`, "must be an array of property names");
+  }
+  if (new Set(/** @type {string[]} */ (props)).size !== /** @type {string[]} */ (props).length) {
+    fail(`${where}.properties`, "contains duplicates");
+  }
+  if (c.note !== undefined && typeof c.note !== "string") fail(`${where}.note`, "must be a string");
+}
+
+/**
+ * Load golden files from `dir`, all of them or only the named repos.
+ * @param {string} dir
+ * @param {string[]} [only]
+ * @returns {Promise<Golden[]>}
+ */
+export async function loadGoldens(dir, only = []) {
+  const names = (await readdir(dir)).filter((name) => name.endsWith(".json")).sort();
+  const available = names.map((name) => name.slice(0, -".json".length));
+  const unknown = only.filter((repo) => !available.includes(repo));
+  if (unknown.length) {
+    throw new Error(`No golden labels for ${unknown.join(", ")}. Available: ${available.join(", ")}`);
+  }
+  const wanted = only.length ? names.filter((_, i) => only.includes(/** @type {string} */ (available[i]))) : names;
+  const goldens = [];
+  for (const name of wanted) {
+    const text = await readFile(path.join(dir, name), "utf8");
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (err) {
+      throw new Error(`${name}: invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const golden = parseGolden(parsed, name);
+    if (`${golden.repo}.json` !== name) throw new Error(`${name}: repo is "${golden.repo}", expected the file name`);
+    goldens.push(golden);
+  }
+  return goldens;
+}
+
+/**
+ * Identifier segments of a callee as written, e.g. "getServerPosthog().capture"
+ * gives ["getServerPosthog", "capture"].
+ * @param {string} callee
+ */
+const calleeSegments = (callee) =>
+  callee
+    .split(/\??\./)
+    .map((part) => part.replace(/\(\)$/, "").trim())
+    .filter(Boolean);
+
+/**
+ * Check that the labels still fit the checked-out code: every sampled file
+ * exists and each labelled line starts the callee it names (the method name
+ * may sit on the next line when a chain is split). Catches a corpus at the
+ * wrong commit, which would make every metric meaningless.
+ * @param {Golden} golden
+ * @param {string} repoDir
+ * @returns {Promise<string[]>} Problems found, empty when the corpus matches.
+ */
+export async function verifyCorpus(golden, repoDir) {
+  const problems = [];
+  for (const { file, calls } of golden.files) {
+    let text;
+    try {
+      text = await readFile(path.join(repoDir, file), "utf8");
+    } catch (err) {
+      const code = /** @type {NodeJS.ErrnoException} */ (err).code;
+      problems.push(`${golden.repo}/${file}: ${code === "ENOENT" ? "missing" : `unreadable (${String(err)})`}`);
+      continue;
+    }
+    const lines = text.split(/\r?\n/);
+    for (const call of calls) {
+      const segments = calleeSegments(call.callee);
+      const first = segments[0] ?? "";
+      const last = segments.at(-1) ?? "";
+      const here = lines[call.line - 1];
+      const next = lines[call.line] ?? "";
+      if (here === undefined || !here.includes(first) || !(here.includes(last) || next.includes(last))) {
+        problems.push(`${golden.repo}/${file}:${call.line}: expected ${call.callee}(...)`);
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * The audit config the evaluation runs with: one repo, tests included (the
+ * labels cover calls in test files), and the repo's declared wrappers unless
+ * wrapper discovery is being measured on its own.
+ * @param {Golden} golden
+ * @param {string} repoDir Absolute path of the checked-out repo.
+ * @param {{ declaredWrappers: boolean }} options
+ * @returns {AuditConfig}
+ */
+export function auditConfig(golden, repoDir, { declaredWrappers }) {
+  return {
+    repos: [{ name: golden.repo, path: repoDir }],
+    wrappers: declaredWrappers ? golden.wrappers : [],
+    destinations: {},
+    includeTests: true,
+  };
+}
