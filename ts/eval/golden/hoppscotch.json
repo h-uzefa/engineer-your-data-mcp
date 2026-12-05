@@ -1,0 +1,241 @@
+{
+  "repo": "hoppscotch",
+  "url": "https://github.com/hoppscotch/hoppscotch",
+  "sha": "f690151d3f262c97305f87ddf141c6c39699b21e",
+  "coverage": "all",
+  "wrappers": [
+    { "callee": "platform.analytics?.logEvent", "event": { "arg": 0, "property": "type" }, "properties": { "arg": 0 } }
+  ],
+  "files": [
+    {
+      "file": "packages/hoppscotch-common/src/composables/ai-experiments.ts",
+      "calls": [
+        { "line": 54, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "EXPERIMENTS_GENERATE_REQUEST_NAME_WITH_AI", "properties": ["platform"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/gql/RequestOptions.vue",
+      "calls": [
+        { "line": 333, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REQUEST_RUN", "properties": ["platform", "strategy"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/gql/Request.vue",
+      "calls": [
+        { "line": 210, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["platform", "createdNow", "workspaceType"] },
+        { "line": 221, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["platform", "createdNow", "workspaceType"] },
+        { "line": 276, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REQUEST_RUN", "properties": ["platform", "strategy"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/environments/ImportExport.vue",
+      "calls": [
+        { "line": 121, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_ENVIRONMENT", "properties": ["platform", "workspaceType"] },
+        { "line": 158, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_ENVIRONMENT", "properties": ["platform", "workspaceType"] },
+        { "line": 202, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_ENVIRONMENT", "properties": ["platform", "workspaceType"] },
+        { "line": 243, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_ENVIRONMENT", "properties": ["platform", "workspaceType"] },
+        { "line": 285, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_EXPORT_ENVIRONMENT", "properties": ["platform"] },
+        { "line": 338, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_EXPORT_ENVIRONMENT", "properties": ["platform"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/environments/my/Details.vue",
+      "calls": [
+        { "line": 617, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_CREATE_ENVIRONMENT", "properties": ["workspaceType"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/environments/teams/Details.vue",
+      "calls": [
+        { "line": 568, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_CREATE_ENVIRONMENT", "properties": ["workspaceType"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/http/Codegen.vue",
+      "calls": [
+        { "line": 370, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REST_CODEGEN_OPENED", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/http/ImportCurl.vue",
+      "calls": [
+        { "line": 146, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REST_IMPORT_CURL", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/http/CodegenModal.vue",
+      "calls": [
+        { "line": 64, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REST_CODEGEN_OPENED", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/http/Request.vue",
+      "calls": [
+        { "line": 359, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REQUEST_RUN", "properties": ["platform", "strategy", "workspaceType"] },
+        { "line": 600, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["platform", "createdNow", "workspaceType"] },
+        { "line": 617, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["platform", "createdNow", "workspaceType"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/graphql/RequestOptions.vue",
+      "calls": [
+        { "line": 173, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REQUEST_RUN", "properties": ["platform", "strategy"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/graphql/Request.vue",
+      "calls": [
+        { "line": 118, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REQUEST_RUN", "properties": ["platform", "strategy"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/teams/Add.vue",
+      "calls": [
+        { "line": 78, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_CREATE_TEAM", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/collections/SaveRequest.vue",
+      "calls": [
+        { "line": 412, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["createdNow", "platform", "workspaceType"] },
+        { "line": 460, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["createdNow", "platform", "workspaceType"] },
+        { "line": 531, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["createdNow", "platform", "workspaceType"] },
+        { "line": 542, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["createdNow", "platform", "workspaceType"] },
+        { "line": 551, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["createdNow", "platform", "workspaceType"] },
+        { "line": 571, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["createdNow", "platform", "workspaceType"] },
+        { "line": 609, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["createdNow", "platform", "workspaceType"] },
+        { "line": 637, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["createdNow", "platform", "workspaceType"] },
+        { "line": 665, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["createdNow", "platform", "workspaceType"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/collections/index.vue",
+      "calls": [
+        { "line": 990, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_CREATE_COLLECTION", "properties": ["platform", "workspaceType", "isRootCollection"] },
+        { "line": 1003, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_CREATE_COLLECTION", "properties": ["platform", "workspaceType", "isRootCollection"] },
+        { "line": 1093, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["workspaceType", "createdNow", "platform"] },
+        { "line": 1115, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["workspaceType", "platform", "createdNow"] },
+        { "line": 1203, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_CREATE_COLLECTION", "properties": ["workspaceType", "isRootCollection", "platform"] },
+        { "line": 1217, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_CREATE_COLLECTION", "properties": ["workspaceType", "isRootCollection", "platform"] },
+        { "line": 3558, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_EXPORT_COLLECTION", "properties": ["exporter", "platform"] },
+        { "line": 3663, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_EXPORT_COLLECTION", "properties": ["exporter", "platform"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/collections/ImportExport.vue",
+      "calls": [
+        { "line": 314, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_COLLECTION", "properties": ["importer", "platform", "workspaceType"] },
+        { "line": 362, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_EXPORT_COLLECTION", "properties": ["exporter", "platform"] },
+        { "line": 407, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_COLLECTION", "properties": ["platform", "importer", "workspaceType"] },
+        { "line": 441, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_COLLECTION", "properties": ["platform", "importer", "workspaceType"] },
+        { "line": 491, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_COLLECTION", "properties": ["platform", "importer", "workspaceType"] },
+        { "line": 534, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_COLLECTION", "properties": ["platform", "importer", "workspaceType"] },
+        { "line": 581, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_COLLECTION", "properties": ["platform", "importer", "workspaceType"] },
+        { "line": 671, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_EXPORT_COLLECTION", "properties": ["exporter", "platform"] },
+        { "line": 725, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_EXPORT_COLLECTION", "properties": ["exporter", "platform"] },
+        { "line": 811, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_EXPORT_COLLECTION", "properties": ["exporter", "platform"] },
+        { "line": 851, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_COLLECTION", "properties": ["importer", "platform", "workspaceType"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/collections/graphql/Add.vue",
+      "calls": [
+        { "line": 81, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_CREATE_COLLECTION", "properties": ["isRootCollection", "platform", "workspaceType"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/collections/graphql/index.vue",
+      "calls": [
+        { "line": 429, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SAVE_REQUEST", "properties": ["platform", "createdNow", "workspaceType"] },
+        { "line": 456, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_CREATE_COLLECTION", "properties": ["isRootCollection", "platform", "workspaceType"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/collections/graphql/ImportExport.vue",
+      "calls": [
+        { "line": 83, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_COLLECTION", "properties": ["platform", "workspaceType", "importer"] },
+        { "line": 122, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_IMPORT_COLLECTION", "properties": ["platform", "workspaceType", "importer"] },
+        { "line": 160, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_EXPORT_COLLECTION", "properties": ["platform", "exporter"] },
+        { "line": 210, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_EXPORT_COLLECTION", "properties": ["platform", "exporter"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/components/share/index.vue",
+      "calls": [
+        { "line": 545, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SHORTCODE_CREATED", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/pages/r/_id.vue",
+      "calls": [
+        { "line": 296, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SHORTCODE_RESOLVED", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/helpers/realtime/MQTTConnection.ts",
+      "calls": [
+        { "line": 108, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REQUEST_RUN", "properties": ["platform"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/helpers/realtime/SSEConnection.ts",
+      "calls": [
+        { "line": 66, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REQUEST_RUN", "properties": ["platform"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/helpers/realtime/SIOConnection.ts",
+      "calls": [
+        { "line": 116, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REQUEST_RUN", "properties": ["platform"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/helpers/realtime/WSConnection.ts",
+      "calls": [
+        { "line": 74, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_REQUEST_RUN", "properties": ["platform"] }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/services/spotlight/index.ts",
+      "calls": [
+        { "line": 222, "callee": "platform.analytics?.logEvent", "kind": "literal", "name": "HOPP_SPOTLIGHT_SESSION", "properties": [], "note": "remaining properties come from a spread of this.analyticsData" }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-backend/src/posthog/posthog.service.ts",
+      "calls": [
+        { "line": 40, "callee": "this.postHogClient.capture", "kind": "literal", "name": "sh_instance", "properties": ["type", "total_user_count", "total_workspace_count", "version"], "note": "posthog-node capture({ distinctId, event, properties })" }
+      ]
+    },
+    {
+      "file": "packages/hoppscotch-common/src/modules/router.ts",
+      "note": "platform.analytics?.logPageView(path) records a page view, not a named event",
+      "calls": []
+    },
+    {
+      "file": "packages/hoppscotch-common/src/platform/analytics.ts",
+      "note": "type definitions of the analytics platform (event union, logEvent signature); no calls",
+      "calls": []
+    },
+    {
+      "file": "packages/hoppscotch-js-sandbox/src/web/pre-request/index.ts",
+      "note": "captureHook.capture() snapshots sandbox state; not analytics",
+      "calls": []
+    },
+    {
+      "file": "packages/hoppscotch-js-sandbox/src/node/test-runner/experimental.ts",
+      "note": "captureHook.capture() snapshots sandbox state; not analytics",
+      "calls": []
+    },
+    {
+      "file": "packages/hoppscotch-backend/src/mock-server/mock-server-analytics.service.ts",
+      "note": "'analytics' here is a Prisma activity table write, not an analytics SDK",
+      "calls": []
+    },
+    {
+      "file": "packages/hoppscotch-common/src/services/spotlight/__tests__/index.spec.ts",
+      "note": "test that mocks logEvent with vi.fn(); never calls it",
+      "calls": []
+    }
+  ]
+}

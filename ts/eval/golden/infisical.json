@@ -1,0 +1,236 @@
+{
+  "repo": "infisical",
+  "url": "https://github.com/Infisical/infisical",
+  "sha": "bcaa9eb00f7635c55750b44591fcea2faa40797f",
+  "coverage": "sample",
+  "wrappers": [
+    { "callee": "server.services.telemetry.sendPostHogEvents", "event": { "arg": 0, "property": "event" }, "properties": { "arg": 0, "property": "properties" } },
+    { "callee": "telemetryService.sendPostHogEvents", "event": { "arg": 0, "property": "event" }, "properties": { "arg": 0, "property": "properties" } },
+    { "callee": "telemetry.capture", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "analytics.captureForOrganization", "event": { "arg": 0 }, "properties": { "arg": 2 } }
+  ],
+  "files": [
+    {
+      "file": "backend/src/server/routes/v4/secret-router.ts",
+      "calls": [
+        { "line": 293, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "secrets pulled", "properties": ["numberOfSecrets", "projectId", "environment", "secretPath", "channel", "actorType"] },
+        { "line": 472, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "secrets pulled", "properties": ["numberOfSecrets", "projectId", "environment", "secretPath", "channel", "actorType"] },
+        { "line": 615, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "secrets added", "properties": ["numberOfSecrets", "projectId", "environment", "secretPath", "channel", "actorType"] },
+        { "line": 635, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Secret Reminder Created", "properties": ["secretId", "reminderRepeatDays", "hasNote", "isOneTime"] },
+        { "line": 789, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "secrets modified", "properties": ["numberOfSecrets", "projectId", "environment", "secretPath", "channel", "actorType"] },
+        { "line": 811, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Secret Reminder Created", "properties": ["secretId", "reminderRepeatDays", "hasNote", "isOneTime"] },
+        { "line": 923, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "secrets deleted", "properties": ["numberOfSecrets", "projectId", "environment", "secretPath", "channel", "actorType"] },
+        { "line": 1216, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "secrets added", "properties": ["numberOfSecrets", "projectId", "environment", "secretPath", "channel", "actorType"] },
+        { "line": 1404, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "secrets modified", "properties": ["numberOfSecrets", "projectId", "environment", "secretPath", "channel", "actorType"] },
+        { "line": 1523, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "secrets deleted", "properties": ["numberOfSecrets", "projectId", "environment", "secretPath", "channel", "actorType"] }
+      ],
+      "note": "PostHogEventTypes is a TS enum re-exported through services/telemetry/telemetry-types via the @app/* path alias; properties live in the nested properties object and also spread req.auditLogInfo"
+    },
+    {
+      "file": "backend/src/server/routes/v1/project-membership-router.ts",
+      "calls": [
+        { "line": 478, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Project Membership Created", "properties": ["projectId", "userIds", "roles"] },
+        { "line": 569, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Project Membership Role Updated", "properties": ["projectId", "userId", "roles"] },
+        { "line": 648, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Project Membership Deleted", "properties": ["projectId", "userIds"] },
+        { "line": 724, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Project Membership Deleted", "properties": ["projectId", "userIds"] },
+        { "line": 769, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Project Membership Deleted", "properties": ["projectId", "userIds"] },
+        { "line": 840, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Folder Access Grant Created", "properties": ["projectId", "actorType", "permission", "isTemporary", "isPermissionRecursive"] },
+        { "line": 914, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Folder Access Grant Updated", "properties": ["projectId", "actorType", "permission", "isTemporary", "isPermissionRecursive"] },
+        { "line": 976, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Folder Access Grant Deleted", "properties": ["projectId", "actorType", "permission", "isTemporary", "isPermissionRecursive"] }
+      ]
+    },
+    {
+      "file": "backend/src/server/routes/v3/signup-router.ts",
+      "calls": [
+        { "line": 174, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "User Signed Up", "properties": ["username", "email", "attributionSource", "signupSource", "signupMethod"], "note": "attributionType is added through a conditional spread" },
+        { "line": 189, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Organization Created", "properties": ["name"] },
+        { "line": 289, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Signup Product Selected", "properties": ["product"] },
+        { "line": 302, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Signup Products Submitted", "properties": ["products", "productCount", "isExploring", "$set_once"] },
+        { "line": 320, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Signup Launch Destination Selected", "properties": ["launchDestination"] },
+        { "line": 331, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Signup Attribution Provided", "properties": ["attributionSource", "attributionType"] }
+      ]
+    },
+    {
+      "file": "backend/src/server/routes/v1/identity-universal-auth-router.ts",
+      "calls": [
+        { "line": 95, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Machine Identity Login", "properties": ["identityId", "orgId", "authMethod"], "note": "callee chain split across lines: server.services.telemetry / .sendPostHogEvents" },
+        { "line": 261, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Machine Identity Auth Method Attached", "properties": ["identityId", "orgId", "authMethod"] },
+        { "line": 398, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Machine Identity Auth Method Updated", "properties": ["identityId", "orgId", "authMethod"] },
+        { "line": 508, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Machine Identity Auth Method Revoked", "properties": ["identityId", "orgId", "authMethod"] },
+        { "line": 585, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Machine Identity Client Secret Created", "properties": ["identityId", "orgId"] },
+        { "line": 748, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Machine Identity Client Secret Revoked", "properties": ["identityId", "orgId"] }
+      ]
+    },
+    {
+      "file": "backend/src/services/pki-subscriber/pki-subscriber-queue.ts",
+      "calls": [
+        { "line": 100, "callee": "telemetryService.sendPostHogEvents", "kind": "reference", "name": "Certificate Auto-Renewal Failed", "properties": ["orgId", "projectId"] },
+        { "line": 128, "callee": "telemetryService.sendPostHogEvents", "kind": "reference", "name": "Certificate Auto-Renewal Failed", "properties": ["orgId", "projectId"] },
+        { "line": 156, "callee": "telemetryService.sendPostHogEvents", "kind": "reference", "name": "Certificate Auto-Renewal Failed", "properties": ["orgId", "projectId"] },
+        { "line": 217, "callee": "telemetryService.sendPostHogEvents", "kind": "reference", "name": "Certificate Auto-Renewal Failed", "properties": ["orgId", "projectId"] }
+      ]
+    },
+    {
+      "file": "backend/src/ee/routes/v1/honey-token-router.ts",
+      "calls": [
+        { "line": 162, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Honey Token Created", "properties": ["honeyTokenId", "type", "managedBy", "projectId", "environment", "secretPath"] },
+        { "line": 259, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Honey Token Updated", "properties": ["honeyTokenId", "type", "projectId"] },
+        { "line": 299, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Honey Token Reset", "properties": ["honeyTokenId", "type", "projectId"] },
+        { "line": 361, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Honey Token Revoked", "properties": ["honeyTokenId", "type", "projectId"] },
+        { "line": 417, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Honey Token Deleted", "properties": ["honeyTokenId", "type", "projectId"] }
+      ]
+    },
+    {
+      "file": "backend/src/server/routes/v1/webhook-router.ts",
+      "calls": [
+        { "line": 110, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Webhook Created", "properties": ["projectId", "environment", "webhookId", "type", "eventTypes"] },
+        { "line": 186, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Webhook Updated", "properties": ["webhookId", "projectId"] },
+        { "line": 238, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Webhook Deleted", "properties": ["webhookId", "projectId"] }
+      ]
+    },
+    {
+      "file": "backend/src/server/routes/v2/secret-folder-router.ts",
+      "calls": [
+        { "line": 94, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Secret Folder Created", "properties": ["projectId", "environment", "folderPath", "folderId"] },
+        { "line": 191, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Secret Folder Updated", "properties": ["projectId", "environment", "folderId"] },
+        { "line": 363, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Secret Folder Deleted", "properties": ["projectId", "environment", "folderId"] }
+      ]
+    },
+    {
+      "file": "backend/src/ee/routes/v1/group-router.ts",
+      "calls": [
+        { "line": 93, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Group Deleted", "properties": ["groupId", "name"] },
+        { "line": 416, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Group Member Added", "properties": ["groupId", "memberType"] },
+        { "line": 470, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Group Member Added", "properties": ["groupId", "memberType"] },
+        { "line": 529, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Group Member Removed", "properties": ["groupId", "memberType"] },
+        { "line": 586, "callee": "server.services.telemetry.sendPostHogEvents", "kind": "reference", "name": "Group Member Removed", "properties": ["groupId", "memberType"] }
+      ]
+    },
+    {
+      "file": "backend/src/ee/services/agent-vault-free-usage-notice/agent-vault-free-usage-notice-service.ts",
+      "calls": [
+        { "line": 108, "callee": "telemetryService.sendPostHogEvents", "kind": "dynamic", "name": null, "properties": ["orgId", "month", "limit", "threshold"], "note": "NOTICE_EVENT[crossing.threshold]: lookup table of two PostHogEventTypes members" }
+      ]
+    },
+    {
+      "file": "backend/src/services/telemetry/telemetry-service.test.ts",
+      "calls": [
+        { "line": 133, "callee": "telemetryService.sendPostHogEvents", "kind": "dynamic", "name": null, "properties": [], "note": "test: the event object comes from a pulledEvent() helper" },
+        { "line": 157, "callee": "telemetryService.sendPostHogEvents", "kind": "dynamic", "name": null, "properties": [] },
+        { "line": 158, "callee": "telemetryService.sendPostHogEvents", "kind": "dynamic", "name": null, "properties": [] }
+      ]
+    },
+    {
+      "file": "backend/src/services/telemetry/telemetry-queue.ts",
+      "calls": [
+        { "line": 70, "callee": "postHog.capture", "kind": "reference", "name": "Self Hosted Instance Stats", "properties": [], "note": "posthog-node capture({ event, distinctId, properties: stats })" }
+      ]
+    },
+    {
+      "file": "backend/src/services/telemetry/telemetry-service.ts",
+      "calls": [
+        { "line": 594, "callee": "postHog.capture", "kind": "template", "name": null, "properties": [], "note": "aggregated events: `${eventType} aggregated`" }
+      ],
+      "note": "postHog.capture at line 418 forwards sendPostHogEvents' parameter and is not a call site; the Loops 'Sign Up' event is a raw HTTP POST, not an SDK call"
+    },
+    {
+      "file": "frontend/src/lib/analytics/index.ts",
+      "calls": [
+        { "line": 14, "callee": "telemetry.capture", "kind": "reference", "name": "Theme Preference Changed", "properties": [] },
+        { "line": 18, "callee": "telemetry.capture", "kind": "reference", "name": "Signup Flow Completed", "properties": [] },
+        { "line": 22, "callee": "telemetry.capture", "kind": "reference", "name": "Onboarding Documentation Clicked", "properties": [] }
+      ],
+      "note": "telemetry.capture(event, ...) at line 30 forwards captureForOrganization's parameter and is not a call site"
+    },
+    {
+      "file": "frontend/src/components/utilities/attemptLogin.ts",
+      "calls": [
+        { "line": 40, "callee": "telemetry.capture", "kind": "literal", "name": "User Logged In", "properties": [] }
+      ]
+    },
+    {
+      "file": "frontend/src/components/utilities/attemptCliLogin.ts",
+      "calls": [
+        { "line": 36, "callee": "telemetry.capture", "kind": "literal", "name": "User Logged In", "properties": [] }
+      ]
+    },
+    {
+      "file": "frontend/src/components/v3/platform/RootCommandMenu/RootCommandMenu.tsx",
+      "calls": [
+        { "line": 148, "callee": "telemetry.capture", "kind": "reference", "name": "Command Menu Opened", "properties": ["shell", "source"] },
+        { "line": 152, "callee": "telemetry.capture", "kind": "reference", "name": "Command Menu Action Selected", "properties": ["shell", "mode", "action", "actionType"] }
+      ]
+    },
+    {
+      "file": "frontend/src/pages/secret-manager/IntegrationsListPage/components/NativeIntegrationsTab/NativeIntegrationsCreationBlockedModal.tsx",
+      "calls": [
+        { "line": 42, "callee": "telemetry.capture", "kind": "reference", "name": "Native Integration Creation Blocked Modal Viewed", "properties": ["orgId", "projectId", "projectType"], "note": "module-level string const" }
+      ]
+    },
+    {
+      "file": "frontend/src/pages/secret-manager/OverviewPage/OverviewPage.tsx",
+      "calls": [
+        { "line": 1509, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Secrets Overview Viewed", "properties": [] },
+        { "line": 1522, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Secrets Overview Loaded", "properties": ["resourceCountBucket", "state"] },
+        { "line": 1818, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Folder Access Sheet Opened", "properties": ["source", "projectId"] },
+        { "line": 1859, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Folder Access Sheet Opened", "properties": ["source", "projectId"] },
+        { "line": 4235, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Secrets Add Resource Menu Opened", "properties": ["projectId", "source", "menuLevel", "environmentMode"] },
+        { "line": 4242, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Secrets Add Resource Action Selected", "properties": ["projectId", "source", "action", "environmentMode"] }
+      ],
+      "note": "AnalyticsEvent is an `as const` object re-exported from lib/analytics/events through lib/analytics/index"
+    },
+    {
+      "file": "frontend/src/pages/secret-manager/OverviewPage/OverviewTelemetry.tsx",
+      "calls": [
+        { "line": 64, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Secrets Overview Interaction", "properties": ["action", "source", "resourceType", "countBucket"] },
+        { "line": 73, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Secrets Overview Annotation Progressed", "properties": ["annotationType", "entryPoint", "phase", "change"] },
+        { "line": 99, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Secrets Overview Flow Progressed", "properties": ["action", "resourceType", "source", "phase", "countBucket", "approvalCountBucket", "responseCountBucket", "failureCountBucket", "folderResponseCountBucket", "folderFailureCountBucket", "provenance", "destination", "commitKind"] }
+      ]
+    },
+    {
+      "file": "frontend/src/components/license/UpgradeGate/UpgradeGate.tsx",
+      "calls": [
+        { "line": 230, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Paywall Viewed", "properties": ["paywallKey", "paywallText", "route", "isEnterpriseFeature", "plan"] },
+        { "line": 262, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Paywall Upgrade Clicked", "properties": ["paywallKey", "paywallText", "route", "isEnterpriseFeature", "plan"] }
+      ]
+    },
+    {
+      "file": "frontend/src/pages/organization/BillingPage/components/CancellationFeedbackDialog.tsx",
+      "calls": [
+        { "line": 125, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Billing Cancellation Reason Submitted", "properties": ["action", "productId", "reason"] }
+      ]
+    },
+    {
+      "file": "frontend/src/pages/project/components/FolderAccessSection/GrantFolderAccessSheet.tsx",
+      "calls": [
+        { "line": 149, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Folder Access Changed", "properties": ["source", "action", "actorType", "projectId"] },
+        { "line": 166, "callee": "analytics.captureForOrganization", "kind": "reference", "name": "Folder Access Changed", "properties": ["source", "action", "actorType", "projectId"] }
+      ]
+    },
+    {
+      "file": "backend/src/server/lib/telemetry.ts",
+      "note": "wrapper bodies: both sendPostHogEvents calls forward a parameter",
+      "calls": []
+    },
+    {
+      "file": "frontend/src/components/utilities/telemetry/Telemetry.ts",
+      "note": "wrapper body: api?.capture(item, properties) forwards the caller's name",
+      "calls": []
+    },
+    {
+      "file": "backend/src/lib/telemetry/instrumentation.ts",
+      "note": "look-alike: OpenTelemetry tracing setup, not product analytics",
+      "calls": []
+    },
+    {
+      "file": "backend/src/lib/telemetry/metrics.ts",
+      "note": "look-alike: OpenTelemetry metric instruments (.add / .record)",
+      "calls": []
+    },
+    {
+      "file": "backend/src/lib/telemetry/posthog-event-types.ts",
+      "note": "enum of event names; definitions only, no calls",
+      "calls": []
+    }
+  ]
+}
