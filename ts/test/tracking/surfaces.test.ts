@@ -773,6 +773,26 @@ describe("MCP tracking tools", () => {
     }
   });
 
+  it("lists a call too large for a result compact, so paging always moves on", async () => {
+    await writeConfig("tracking.config.yaml", "repos: [{ path: app }]\n");
+    // Generated code: one call with thousands of properties, more than a whole result holds.
+    const huge = {
+      ...trackingCall("src/generated.ts", 1, { kind: "literal", name: "Form Submitted" }),
+      properties: Array.from({ length: 3000 }, (_, i) => ({ name: `field_${i}_of_the_generated_form`, valueKind: "string" as const })),
+    };
+    const tools = await connect(fakeDeps([], [huge, trackingCall("src/z.ts", 2, { kind: "literal", name: "Signed Up" })]).deps);
+    try {
+      const { text, json } = await tools.call("find_tracking_calls", {});
+      expect(text.length).toBeLessThanOrEqual(MAX_RESULT_CHARS);
+      expect(json).toMatchObject({ matched: 2, returned: 2, truncated: false, compact: true });
+      expect(json.calls[0]).toEqual({ event: "Form Submitted", kind: "exact", at: "web/src/generated.ts:1" });
+      expect(json.note).toMatch(/too large to list in full/);
+      expect(json.next_offset).toBeUndefined();
+    } finally {
+      await tools.close();
+    }
+  });
+
   it("rejects a negative offset and a limit outside 1-1000", async () => {
     await writeConfig("tracking.config.yaml", "repos: [{ path: app }]\n");
     const tools = await connect(fakeDeps([], []).deps);

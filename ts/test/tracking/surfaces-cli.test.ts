@@ -398,6 +398,10 @@ describe.runIf(existsSync(CLI))("server arguments", () => {
     [["--memory=4GB"], "unknown option --memory", "--memory-limit=4GB"],
     [["--confg", "c.yaml"], "unknown option --confg", "audit --config c.yaml"],
     [["--workspace", "my data", "--hlep"], "unknown option --hlep", "--workspace 'my data' --help"],
+    // The server's flags and the audit command, written the other way round.
+    [["help"], "unknown command 'help'", "--help"],
+    [["version"], "unknown command 'version'", "--version"],
+    [["--audit", "--config", "c.yaml"], "unknown option --audit", "audit --config c.yaml"],
   ])("exits 2 on %j with the usage and the command probably meant", (argv, message, meant) => {
     const result = cli(argv);
     expect(result).toMatchObject({ code: 2, stdout: "" });

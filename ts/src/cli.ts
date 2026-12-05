@@ -110,10 +110,15 @@ function unknownArgument(argv: string[], i: number): UsageError {
     if (arg === "audit") return new UsageError("audit must be the first argument", auditCommand(argv));
     if (AUDIT_SUBCOMMANDS.includes(arg)) return new UsageError(`unknown command '${arg}'`, auditCommand(argv));
     if (didYouMean(arg, ["audit"])) return new UsageError(`unknown command '${arg}'`, auditCommand(rest([])));
+    // `help` or `version` for the flags.
+    const flag = didYouMean(arg, ["help", "version"]);
+    if (flag) return new UsageError(`unknown command '${arg}'`, rest([`--${flag}`]));
     return new UsageError(`unexpected argument '${arg}'`);
   }
   const flag = flagOf(arg);
   if (AUDIT_OPTIONS.includes(flag)) return new UsageError(`${flag} is an option of the audit command`, auditCommand(argv));
+  // `--audit` for the command.
+  if (didYouMean(flag.replace(/^-+/, ""), ["audit"])) return new UsageError(`unknown option ${flag}`, auditCommand(rest([])));
   // Not `-h`: a one-letter name is one edit away from any other.
   const options = [...SERVER_OPTIONS, "--help", "--version", ...AUDIT_OPTIONS];
   const known = didYouMean(flag.replace(/^-+/, ""), options.map((f) => f.slice(2)));

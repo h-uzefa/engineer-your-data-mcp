@@ -151,30 +151,37 @@ export function registerTrackingTools(server: McpServer, engine: DataEngine, dep
             a.location.column - b.location.column,
         );
       const page = matched.slice(offset, offset + (limit ?? (compact ? MAX_ROWS : DEFAULT_CALLS)));
-      const items: unknown[] = compact ? page.map(compactCall) : page;
-      return fitItems(items.length, (n) => {
-        const next = offset + n < matched.length ? offset + n : undefined;
-        let note: string | undefined;
-        if (next !== undefined) {
-          note =
-            `Showing matching calls ${offset + 1}-${offset + n} of ${matched.length}. Call again with offset ${next} for the next ones` +
-            `${compact ? "" : ", with compact to fit many more in each result,"} or narrow the search with \`event\` or \`file\`.`;
-        } else if (n === 0 && offset > 0 && matched.length) {
-          note = `offset ${offset} is past the last of the ${matched.length} matching calls.`;
-        }
-        return {
-          config,
-          total_calls: calls.length,
-          matched: matched.length,
-          offset,
-          ...(warnings.length && { warnings }),
-          calls: items.slice(0, n),
-          returned: n,
-          truncated: next !== undefined,
-          ...(next !== undefined && { next_offset: next }),
-          ...(note && { note }),
-        };
-      });
+      const respond = (items: unknown[], asCompact: boolean, tooLarge: boolean) =>
+        fitItems(items.length, (n) => {
+          const next = offset + n < matched.length ? offset + n : undefined;
+          const notes: string[] = [];
+          if (tooLarge) notes.push(`The call at offset ${offset} is too large to list in full, so this page lists calls compact: event, kind and location only.`);
+          if (next !== undefined) {
+            notes.push(
+              `Showing matching calls ${offset + 1}-${offset + n} of ${matched.length}. Call again with offset ${next} for the next ones` +
+                `${asCompact ? "" : ", with compact to fit many more in each result,"} or narrow the search with \`event\` or \`file\`.`,
+            );
+          } else if (n === 0 && offset > 0 && matched.length) {
+            notes.push(`offset ${offset} is past the last of the ${matched.length} matching calls.`);
+          }
+          return {
+            config,
+            total_calls: calls.length,
+            matched: matched.length,
+            offset,
+            ...(warnings.length && { warnings }),
+            ...(tooLarge && { compact: true }),
+            calls: items.slice(0, n),
+            returned: n,
+            truncated: next !== undefined,
+            ...(next !== undefined && { next_offset: next }),
+            ...(notes.length && { note: notes.join(" ") }),
+          };
+        });
+      const result = respond(compact ? page.map(compactCall) : page, compact, false);
+      // Not even one call fits in full detail (generated code with thousands of properties): list the page compact,
+      // so the next offset moves on instead of naming this one again.
+      return result.returned === 0 && page.length && !compact ? respond(page.map(compactCall), true, true) : result;
     },
   );
 }

@@ -95,9 +95,11 @@ export async function openSource(engine: DataEngine, source: string, layout: Lay
 /**
  * A relation with a fixed set of columns. `cells` says how values of the other columns become properties:
  * "typed" columns by their DuckDB type (VARCHAR a string, numbers and DECIMAL a number, BOOLEAN a boolean,
- * STRUCT and MAP an object, LIST an array, dates and times a string), and the "text" cells of a CSV by what
- * each holds: a JSON number, boolean, object or array is that, anything else a string, since a CSV column
- * has no type of its own. An empty cell or NULL is a property not sent.
+ * STRUCT and MAP an object, LIST an array, dates and times a string). A CSV is read as "text", so each of its
+ * columns is typed as a whole, as a warehouse column would be: when every cell in it is a JSON value (a number,
+ * boolean, object or array), each keeps its JSON type; otherwise the column is text and every cell a string, so
+ * text that only sometimes looks like a number (zip codes, coupon codes) is not taken for type drift.
+ * An empty cell or NULL is a property not sent.
  */
 async function describe(engine: DataEngine, sql: string, layout: Layout, cells: "typed" | "text", vendorExport: boolean): Promise<Relation> {
   const fields = layoutFields(layout);
@@ -107,9 +109,17 @@ async function describe(engine: DataEngine, sql: string, layout: Layout, cells: 
   if (vendorExport) return { sql, types };
   if (!layout.otherFieldsAreProperties) return { sql, types, unread: { names: others } };
   if (!others.length) return { sql, types, unread: { names: [] } };
-  const value = (column: string) => (cells === "text" ? `coalesce(try_cast(${column} AS JSON), to_json(${column}))` : `to_json(${column})`);
-  const map = `MAP {${others.map((name) => `${literal(name)}: ${value(ident(name))}`).join(", ")}}`;
+  const json = cells === "text" ? await jsonColumns(engine, sql, others) : new Set<string>();
+  const value = (name: string) => (json.has(name) ? `try_cast(${ident(name)} AS JSON)` : `to_json(${ident(name)})`);
+  const map = `MAP {${others.map((name) => `${literal(name)}: ${value(name)}`).join(", ")}}`;
   return { sql, types, otherFields: { map, nullIsMissing: true }, unread: { names: [] } };
+}
+
+/** The text columns in which every non-empty cell is a JSON value, found in one scan of the source. */
+async function jsonColumns(engine: DataEngine, sql: string, names: string[]): Promise<Set<string>> {
+  const tests = names.map((name, i) => `bool_and(${ident(name)} IS NULL OR try_cast(${ident(name)} AS JSON) IS NOT NULL) AS ${ident(`c${i}`)}`);
+  const { rows } = await engine.all(`SELECT ${tests.join(", ")} FROM ${sql}`);
+  return new Set(names.filter((_, i) => rows[0]?.[`c${i}`] === true));
 }
 
 /**

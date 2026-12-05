@@ -272,7 +272,7 @@ describe("generic sources", () => {
     ]);
   });
 
-  it("without columns.properties, reads every other column of a warehouse CSV as a property, typed by what each cell holds", async () => {
+  it("without columns.properties, reads every other column of a warehouse CSV as a property, typed by its column", async () => {
     const { events, warnings } = await load({
       destination: "warehouse",
       format: "generic",
@@ -288,8 +288,7 @@ describe("generic sources", () => {
         firstSeen: "2024-05-01T10:00:00.000Z",
         lastSeen: "2024-05-02T09:30:00.000Z",
         properties: [
-          // A CSV column has no type: numbers are numbers, and text where numbers are expected shows as drift.
-          { name: "amount", types: { number: 2, string: 1 }, missingRate: 0 },
+          { name: "amount", types: { number: 3 }, missingRate: 0 },
           // An empty cell is a property not sent.
           { name: "plan", types: { string: 2 }, missingRate: 1 / 3 },
           { name: "source", types: { string: 3 }, missingRate: 0 },
@@ -302,6 +301,42 @@ describe("generic sources", () => {
         firstSeen: "2024-05-03T08:00:00.000Z",
         lastSeen: "2024-05-03T08:00:00.000Z",
         properties: [{ name: "plan", types: { string: 1 }, missingRate: 0 }],
+      },
+    ]);
+  });
+
+  it("types a CSV column as a whole, so text that sometimes looks like a number is not reported as drift", async () => {
+    await writeFile(
+      path.join(dir, "exports/typed.csv"),
+      [
+        "event,ts,zip,coupon,amount,trial,meta,version",
+        'Order Placed,2024-05-01T10:00:00Z,02134,SAVE10,12.5,true,"{""a"": 1}",1.2.0',
+        'Order Placed,2024-05-02T10:00:00Z,10001,2024,N/A,false,"[1, 2]",2',
+        "Order Placed,2024-05-03T10:00:00Z,94105,,,,,3",
+        "",
+      ].join("\n"),
+    );
+    const { events, warnings } = await load({
+      destination: "warehouse",
+      format: "generic",
+      source: "exports/typed.csv",
+      columns: { event: "event", timestamp: "ts" },
+    });
+    expect(warnings).toEqual([]);
+    expect(events).toMatchObject([
+      {
+        name: "Order Placed",
+        count: 3,
+        properties: [
+          // A column with any text that isn't a JSON value is text, as a warehouse column of text would be.
+          { name: "amount", types: { string: 2 }, missingRate: 1 / 3 },
+          { name: "coupon", types: { string: 2 }, missingRate: 1 / 3 },
+          // Every value in it is JSON, so each keeps its JSON type.
+          { name: "meta", types: { object: 1, array: 1 }, missingRate: 1 / 3 },
+          { name: "trial", types: { boolean: 2 }, missingRate: 1 / 3 },
+          { name: "version", types: { string: 3 }, missingRate: 0 },
+          { name: "zip", types: { string: 3 }, missingRate: 0 },
+        ],
       },
     ]);
   });

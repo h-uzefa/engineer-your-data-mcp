@@ -232,6 +232,8 @@ runs:
         # and keeps those outside it (siblings such as ../shared) where they are. The resolvePackages packages
         # each repo has installed in the checkout are hard-linked (copied where links can't be made) into the
         # worktree, since the audit reads a package only inside its repo; so constants resolve as in the head audit.
+        # Event exports the head audit reads that the base commit lacks (downloaded by an earlier step) are linked
+        # in the same way, so both audits read the same events.
         base_config=.tracking-audit-base-config.json
         set +e
         node - "$CLI" "$top" "$tree" "$prefix" "$config_name" "$base_config" 2> "$out/prepare.err" <<'JS'
@@ -259,14 +261,25 @@ runs:
           if (path.isAbsolute(written)) return inside(top, written) ? path.join(tree, path.relative(top, written)) : written;
           return inside(tree, path.resolve(baseDir, written)) ? written : path.resolve(headDir, written);
         };
-        const copy = (from, to, root, seen) => {
+        // A hard link, or a copy where none can be made (another file system).
+        const link = (from, to) => {
+          try {
+            fs.linkSync(from, to);
+          } catch {
+            fs.copyFileSync(from, to);
+          }
+        };
+        // What the audit reads of a package, and no more: its folders, but not its own node_modules, hidden
+        // folders or symlinked folders, and its files, symlinked ones only while they stay inside the package.
+        const copy = (from, to, root) => {
           fs.mkdirSync(to, { recursive: true });
           for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
-            // The audit reads neither a package's own node_modules nor its hidden folders.
-            if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
             const source = path.join(from, entry.name);
             const target = path.join(to, entry.name);
-            // Like the audit, follow symlinks only while they stay inside the package (and lead somewhere).
+            if (entry.isDirectory()) {
+              if (entry.name !== "node_modules" && !entry.name.startsWith(".")) copy(source, target, root);
+              continue;
+            }
             let real = source;
             if (entry.isSymbolicLink()) {
               try {
@@ -274,20 +287,9 @@ runs:
               } catch {
                 continue;
               }
+              if (!inside(root, real)) continue;
             }
-            if (!inside(root, real)) continue;
-            const stat = fs.statSync(real);
-            if (stat.isDirectory()) {
-              if (seen.has(real)) continue;
-              seen.add(real);
-              copy(real, target, root, seen);
-            } else if (stat.isFile()) {
-              try {
-                fs.linkSync(real, target);
-              } catch {
-                fs.copyFileSync(real, target);
-              }
-            }
+            if (fs.statSync(real).isFile()) link(real, target);
           }
         };
         // Package names as the audit accepts them, so none leads out of a node_modules folder (it reports the others).
@@ -313,7 +315,72 @@ runs:
             // Read by the head audit only when its real path is inside the repo; the same here.
             if (!inside(fs.realpathSync(head), manifest) || fs.existsSync(target)) continue;
             const dir = path.dirname(manifest);
-            copy(dir, target, dir, new Set([dir]));
+            copy(dir, target, dir);
+          }
+        }
+        // The segments of a glob after its fixed folder (*, ?, [...] and **, as DuckDB matches them for the audit),
+        // as a test of a path relative to that folder.
+        const matcher = (parts) => {
+          const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const segment = (text) =>
+            text.replace(/\[(!?)([^\]]*)\]|\*|\?|[^*?[]+|\[/g, (m, not, set) => {
+              if (m === "*") return "[^/]*";
+              if (m === "?") return "[^/]";
+              if (set !== undefined) return `[${not ? "^" : ""}${set.replace(/[\\^]/g, "\\$&")}]`;
+              return escape(m);
+            });
+          const last = parts.length - 1;
+          const re = parts.map((p, i) => (p === "**" ? (i === last ? ".*" : "(?:[^/]*/)*") : segment(p) + (i < last ? "/" : ""))).join("");
+          return new RegExp(`^${re}$`);
+        };
+        const realHeadDir = fs.realpathSync(headDir);
+        for (const source of Array.isArray(config.observed) ? config.observed : []) {
+          if (!source || typeof source.source !== "string") continue;
+          try {
+            const segments = path.resolve(headDir, source.source).split(path.sep);
+            const first = segments.findIndex((s) => /[*?[]/.test(s));
+            const fixed = (first === -1 ? segments : segments.slice(0, first)).join(path.sep) || path.sep;
+            // The audit reads exports only inside the config's folder.
+            if (!inside(headDir, fixed)) continue;
+            const files = [];
+            if (first === -1) files.push(fixed);
+            else {
+              const rest = segments.slice(first);
+              const matches = matcher(rest);
+              const deep = rest.includes("**");
+              const hidden = rest.some((s) => s.startsWith("."));
+              const walk = (dir, depth) => {
+                let entries;
+                try {
+                  entries = fs.readdirSync(dir, { withFileTypes: true });
+                } catch {
+                  return;
+                }
+                for (const entry of entries) {
+                  if ((entry.name.startsWith(".") && !hidden) || entry.name === "node_modules") continue;
+                  const file = path.join(dir, entry.name);
+                  if (entry.isDirectory()) {
+                    if (deep || depth + 1 < rest.length) walk(file, depth + 1);
+                  } else if (matches.test(path.relative(fixed, file).split(path.sep).join("/"))) files.push(file);
+                }
+              };
+              walk(fixed, 0);
+            }
+            for (const file of files) {
+              const target = path.join(baseDir, path.relative(headDir, file));
+              if (fs.existsSync(target)) continue; // The base commit has its own.
+              let real;
+              try {
+                real = fs.realpathSync(file);
+              } catch {
+                continue;
+              }
+              if (!inside(realHeadDir, real) || !fs.statSync(real).isFile()) continue;
+              fs.mkdirSync(path.dirname(target), { recursive: true });
+              link(real, target);
+            }
+          } catch {
+            // Left to the base audit, which says what it can't read.
           }
         }
         if (config.plan && typeof config.plan === "object") config.plan.file = rebase(config.plan.file);

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -512,7 +512,7 @@ describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", ()
    * feature branch adding a call with a new warning; the runner's workspace is a one-commit clone of the
    * feature branch, as actions/checkout makes.
    */
-  async function pullRequest(base: Record<string, string> = APP) {
+  async function pullRequest(base: Record<string, string> = APP, change: Record<string, string> = {}) {
     const r = await runner({});
     const origin = path.join(r.dir, "origin");
     await mkdir(origin);
@@ -525,8 +525,14 @@ describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", ()
     git(origin, "commit", "-q", "-m", "base");
     const baseSha = git(origin, "rev-parse", "HEAD");
     git(origin, "checkout", "-q", "-b", "feature");
-    await mkdir(path.join(origin, "app/src"), { recursive: true });
-    await writeFile(path.join(origin, "app/src/report.ts"), `import posthog from "posthog-js";\nexport const report = () => posthog.capture("Report Downloaded", { format: "csv" });\n`);
+    const head = {
+      "app/src/report.ts": `import posthog from "posthog-js";\nexport const report = () => posthog.capture("Report Downloaded", { format: "csv" });\n`,
+      ...change,
+    };
+    for (const [name, content] of Object.entries(head)) {
+      await mkdir(path.dirname(path.join(origin, name)), { recursive: true });
+      await writeFile(path.join(origin, name), content);
+    }
     git(origin, "add", "-A");
     git(origin, "commit", "-q", "-m", "head");
     git(r.workspace, "clone", "-q", "--depth=1", "--branch", "feature", pathToFileURL(origin).href, ".");
@@ -576,6 +582,103 @@ describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", ()
     const report = JSON.parse(await readFile(out["json-file"]!, "utf8")) as { findings: { rule: string }[] };
     expect(report.findings.map((f) => f.rule)).toEqual(["property_unplanned"]);
     expect(head.stderr).toContain("left out: 2 in the baseline");
+  });
+
+  it("gives the base audit the files of an installed package that the head audit reads, and no others", async () => {
+    // The package's entry point is reached only through a symlinked folder, which the audit doesn't follow (like
+    // its own node_modules and hidden folders), so neither audit resolves the constant: the base audit must not
+    // read more of the package than the head audit, or its finding differs and the head's looks new.
+    const { r, env } = await pullRequest({
+      "tracking.config.yaml": "repos: [{ path: app }]\nplan: { file: plan.yaml }\nresolvePackages: ['@acme/events']\n",
+      "plan.yaml": APP["plan.yaml"],
+      ".gitignore": "node_modules/\n",
+      "app/src/signup.ts": `import posthog from "posthog-js";\nimport { EVENTS } from "@acme/events";\nexport const done = () => posthog.capture(EVENTS.SIGNED_UP, { plan: "pro" });\n`,
+    });
+    const installed = path.join(r.workspace, "app/node_modules/@acme/events");
+    await mkdir(path.join(installed, "src"), { recursive: true });
+    await writeFile(path.join(installed, "package.json"), JSON.stringify({ name: "@acme/events", version: "1.0.0", main: "dist/index.js" }));
+    await writeFile(path.join(installed, "src/index.js"), `export const EVENTS = { SIGNED_UP: "Signed Up" };\n`);
+    await symlink("src", path.join(installed, "dist"));
+
+    const base = r.exec(script("Audit the base branch"), env);
+    expect(base, base.stderr + base.stdout).toMatchObject({ code: 0 });
+    const file = (await r.outputs()).file!;
+    const head = r.exec(script("Run the tracking audit"), { ...env, FAIL_ON: "warning", BASELINE: "auto", BASE_FILE: file });
+    expect(head, head.stderr).toMatchObject({ code: 0 });
+    const report = JSON.parse(await readFile((await r.outputs())["json-file"]!, "utf8")) as { findings: { rule: string; event?: string }[] };
+    expect(report.findings.map((f) => `${f.rule}:${f.event}`)).toEqual(["property_unplanned:Report Downloaded"]);
+  });
+
+  it("gives the base audit the event exports an earlier step downloaded, so both audits read the same events", async () => {
+    const { r, env } = await pullRequest({
+      ...APP,
+      "tracking.config.yaml": [
+        "repos: [{ path: app }]",
+        "plan: { file: plan.yaml }",
+        "observed:",
+        "  - { destination: posthog, format: generic, source: 'exports/daily/*.jsonl', columns: { event: event, timestamp: ts } }",
+        "  - { destination: posthog, format: generic, source: exports/latest.jsonl, columns: { event: event, timestamp: ts } }",
+        "",
+      ].join("\n"),
+      ".gitignore": "exports/\n",
+    });
+    // Exports git doesn't track, in the head checkout only, as a download step before the action leaves them.
+    const line = (event: string) => `${JSON.stringify({ event, ts: "2024-05-01T10:00:00Z", plan: "pro" })}\n`;
+    await mkdir(path.join(r.workspace, "exports/daily"), { recursive: true });
+    await writeFile(path.join(r.workspace, "exports/daily/2024-05-01.jsonl"), line("Signed Up") + line("Legacy Thing"));
+    await writeFile(path.join(r.workspace, "exports/latest.jsonl"), line("Old Export"));
+    // Not matched by the pattern: left out.
+    await writeFile(path.join(r.workspace, "exports/daily/notes.txt"), "x\n");
+
+    const base = r.exec(script("Audit the base branch"), env);
+    expect(base, base.stderr + base.stdout).toMatchObject({ code: 0 });
+    expect(base.stdout).not.toContain("::warning");
+    const file = (await r.outputs()).file!;
+    expect(file).toBeDefined();
+    const known = JSON.parse(await readFile(file, "utf8")) as { findings: { rule: string; event?: string }[] };
+    expect(known.findings.filter((f) => f.rule === "observed_not_in_code").map((f) => f.event).sort()).toEqual(["Legacy Thing", "Old Export"]);
+    // The worktree is gone, and the checkout's exports are untouched.
+    expect(git(r.workspace, "worktree", "list").split("\n")).toHaveLength(1);
+    expect((await stat(path.join(r.workspace, "exports/latest.jsonl"))).nlink).toBe(1);
+
+    const head = r.exec(script("Run the tracking audit"), { ...env, FAIL_ON: "warning", BASELINE: "auto", BASE_FILE: file });
+    expect(head, head.stderr).toMatchObject({ code: 0 });
+    const report = JSON.parse(await readFile((await r.outputs())["json-file"]!, "utf8")) as { findings: { rule: string; event?: string }[] };
+    expect(report.findings.map((f) => f.rule)).not.toContain("observed_not_in_code");
+  });
+
+  it("resolves a workspace package kept in the checkout from the base commit's copy, so a renamed constant is new", async () => {
+    // A monorepo audited from its root: node_modules/@acme/events links to packages/events, which git tracks. The
+    // pull request renames the event behind the constant; the base audit must read the base commit's constant.
+    const events = (name: string) => `export const EVENTS = { SIGNED_UP: "${name}" };\n`;
+    const { r, env } = await pullRequest(
+      {
+        "tracking.config.yaml": "repos: [{ path: ., include: ['app/**'] }]\nplan: { file: plan.yaml }\nresolvePackages: ['@acme/events']\n",
+        "plan.yaml": APP["plan.yaml"],
+        ".gitignore": "node_modules/\n",
+        "packages/events/package.json": JSON.stringify({ name: "@acme/events", version: "1.0.0", main: "index.js" }),
+        "packages/events/index.js": events("Signed Up"),
+        "app/src/signup.ts": `import posthog from "posthog-js";\nimport { EVENTS } from "@acme/events";\nexport const done = () => posthog.capture(EVENTS.SIGNED_UP, { plan: "pro" });\n`,
+      },
+      { "packages/events/index.js": events("signed_up") },
+    );
+    await mkdir(path.join(r.workspace, "node_modules/@acme"), { recursive: true });
+    await symlink("../../packages/events", path.join(r.workspace, "node_modules/@acme/events"));
+
+    const base = r.exec(script("Audit the base branch"), env);
+    expect(base, base.stderr + base.stdout).toMatchObject({ code: 0 });
+    const file = (await r.outputs()).file!;
+    const known = JSON.parse(await readFile(file, "utf8")) as { findings: { rule: string; event?: string }[] };
+    expect(known.findings.map((f) => `${f.rule}:${f.event}`).sort()).toEqual(["planned_not_in_code:Report Downloaded"]);
+
+    const head = r.exec(script("Run the tracking audit"), { ...env, FAIL_ON: "warning", BASELINE: "auto", BASE_FILE: file });
+    expect(head, head.stderr).toMatchObject({ code: 0 });
+    const report = JSON.parse(await readFile((await r.outputs())["json-file"]!, "utf8")) as { findings: { rule: string; event?: string }[] };
+    expect(report.findings.map((f) => `${f.rule}:${f.event}`).sort()).toEqual([
+      "planned_not_in_code:Signed Up",
+      "property_unplanned:Report Downloaded",
+      "unplanned_event:signed_up",
+    ]);
   });
 
   it("audits the base commit in a separate worktree and fails only on findings the pull request adds", async () => {
