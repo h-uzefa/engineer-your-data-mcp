@@ -788,6 +788,19 @@ describe("inconsistent_properties", () => {
     expect(f!.evidence.calls!.map((c) => c.line)).toEqual([10]);
   });
 
+  it("names the keys a wrapper adds instead of calling its calls' properties none", () => {
+    const direct = call("Template Selected", { line: 1, props: { templateId: "a", templateName: "b" } });
+    const viaWrapper = call("Template Selected", { line: 2, callee: "TemplatesList" });
+    viaWrapper.properties.push({ name: "id", valueKind: "unknown", addedBy: "TemplatesLayout" }, { name: "title", valueKind: "unknown", addedBy: "TemplatesLayout" });
+    // A key the SDK wrapper adds to every call site is no difference between them, so it is not named.
+    for (const c of [direct, viaWrapper]) c.properties.push({ name: "version", valueKind: "string", addedBy: "Telemetry.track" });
+    const [f] = inconsistent({ calls: [direct, viaWrapper] });
+    expect(f!.message).toBe(
+      "`Template Selected` is sent with 2 different property sets across 2 call sites: " +
+        "no properties written at the call, plus `id` and `title` added by `TemplatesLayout` (1 call site); `templateId` and `templateName` (1 call site).",
+    );
+  });
+
   it("lists the variants and points at the minority call sites", () => {
     const [f] = inconsistent({ calls: [call("Search", { line: 1, props: { q: "a", n: 1 } }), call("Search", { line: 2, props: { q: "a", n: 2 } }), call("Search", { line: 3, props: {} })] });
     expect(f!.message).toBe("`Search` is sent with 2 different property sets across 3 call sites: `n` and `q` (2 call sites); no properties (1 call site).");

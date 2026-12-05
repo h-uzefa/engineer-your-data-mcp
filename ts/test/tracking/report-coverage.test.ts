@@ -142,6 +142,18 @@ describe("toMarkdown: coverage", () => {
     expect(md).toContain("No findings, but the coverage and input warnings are too long to show in a comment: see the JSON output before taking this as a clean pass.");
   });
 
+  it("says what was not audited when the coverage is too long to list beside findings", () => {
+    const huge = [coverage("web"), coverage("api", { callSites: 0, candidateWrappers: [candidate(`fn_${"x".repeat(60_000)}`, 3)] })];
+    const md = toMarkdown(audit({ calls: [call("Signed Up"), call("Logged In")], plan: [planned("Signed Up")], coverage: huge }));
+    expect(md.length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
+    expect(md).toContain("| warning | Event not in the tracking plan (`unplanned_event`) | 1 |");
+    // The findings are short; the coverage is what did not fit, and it can hide findings.
+    expect(md).not.toContain("The findings are too long");
+    expect(md).toContain(
+      "_This report is too long to list in a comment; see the JSON or SARIF output for the findings._ Not all of the code was audited, or reading the inputs raised warnings, which can hide findings: see `coverage` and `warnings` in the JSON output.",
+    );
+  });
+
   it("stays under the cap whatever a report read back from JSON carries in generatedAt", () => {
     const report = { ...audit({ calls: [call("Signed Up")] }), generatedAt: "x".repeat(MAX_MARKDOWN_CHARS + 1_000) };
     expect(toMarkdown(report).length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
@@ -155,7 +167,7 @@ describe("toMarkdown: coverage", () => {
     expect(md.length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
     expect(md).toContain("> [!WARNING]");
     expect(md).toContain("| warning | Planned event never sent (`planned_not_in_code`) | 1 |");
-    expect(md).toContain("_The findings are too long to list in a comment; see the JSON or SARIF output._");
+    expect(md).toContain("_This report is too long to list in a comment; see the JSON or SARIF output for the findings._ Not all of the code was audited");
   });
 });
 
@@ -220,7 +232,7 @@ describe("toMarkdown: what was left out", () => {
       expect(block.split("\n")).toEqual([
         "<details><summary><b>Ignored by config (3 entries, 1 stale)</b></summary>",
         "",
-        '- `ignore[1]` (rule `naming_convention`, event `Old*`): **stale**: matched nothing in this audit; remove it if it is no longer needed. Reason: renamed in 2024',
+        '- `ignore[1]` (rule `naming_convention`, event `Old*`): **stale**: left no finding out in this audit; remove it if it is no longer needed. Reason: renamed in 2024',
         "- `ignore[0]` (path `web/src/legacy/**`): matched 1 finding. Reason: being deleted",
         "- `ignore[2]` (rule `unplanned_event`, event `Logged In`): matched 1 finding. _No reason given._",
         "",
@@ -247,6 +259,48 @@ describe("toMarkdown: what was left out", () => {
 
     it("are not listed without ignore entries", () => {
       expect(toMarkdown(runAudit(scenario()))).not.toContain("Ignored by config");
+    });
+
+    it("show a reason as text: HTML in it cannot hide the rest of the report", () => {
+      const reason = "<!-- legacy, see </details> and `<Old>` in code";
+      const quiet = audit({ calls: [call("Signed Up"), call("Logged In")], plan: [planned("Signed Up")], config: config({ ignore: [{ event: "Logged In", reason }] }), warnings: ["src/broken.ts could not be parsed"] });
+      const text = toMarkdown(quiet);
+      expect(text).toContain("Reason: &lt;!-- legacy, see &lt;/details> and `<Old>` in code");
+      expect(text).not.toContain("<!--");
+      // Every collapsed block still closes where it should, so the input warnings stay in view.
+      expect(text.match(/<details>/g)).toHaveLength(2);
+      expect(text.match(/<\/details>/g)).toHaveLength(2);
+      expect(text).toContain("- src/broken.ts could not be parsed");
+    });
+
+    it("keep the text of a warning that reads like HTML, which GitHub would otherwise strip", () => {
+      const stale = audit({ calls: [call("Signed Up")], plan: [planned("Signed Up")], config: config({ ignore: [{ path: "src/legacy/**" }] }) });
+      expect(stale.warnings[0]).toContain('A `path` is matched against "<repo>/<file>" of the call sites');
+      expect(toMarkdown(stale)).toContain('A `path` is matched against "&lt;repo>/&lt;file>" of the call sites');
+    });
+
+    it("call an entry stale for leaving no finding out, without claiming it matched nothing", () => {
+      // The path matches one call site of a naming finding that another call site keeps in the report.
+      const billing = [call("Billing Updated", { repo: "api", file: "src/legacy/a.ts" }), call("Billing Updated", { repo: "api", file: "src/b.ts" })];
+      const partial = audit({ calls: [...snake, ...billing], config: config({ ignore: [{ path: "api/src/legacy/**" }] }) });
+      expect(partial.warnings).toEqual([]);
+      expect(toMarkdown(partial)).toContain("- `ignore[0]` (path `api/src/legacy/**`): **stale**: left no finding out in this audit; remove it if it is no longer needed. _No reason given._");
+    });
+
+    it("do not call an entry for an opt-in rule stale when that rule may not have run", () => {
+      const ignore: IgnoreEntry[] = [{ rule: "inconsistent_properties", event: "Search", reason: "two variants on purpose" }];
+      const calls = [call("Search", { props: { q: "a" } }), call("Search", { props: {} })];
+      const dormant = toMarkdown(audit({ calls, config: config({ ignore }) }));
+      expect(dormant).toContain("Ignored by config (1 entry)</b>");
+      expect(dormant).toContain(
+        "- `ignore[0]` (rule `inconsistent_properties`, event `Search`): left no finding out, but `inconsistent_properties` may not have run: it is off unless `rules` in the config turns it on. Reason: two variants on purpose",
+      );
+      expect(dormant).not.toContain("stale");
+      // Turned on, it ran (it reports `Filter`): an entry that matched none of its findings is stale.
+      const other = [call("Filter", { props: { q: "a" } }), call("Filter", { props: {} })];
+      const ran = toMarkdown(audit({ calls: other, config: config({ ignore, rules: { inconsistent_properties: "info" } }) }));
+      expect(ran).toContain("Ignored by config (1 entry, 1 stale)</b>");
+      expect(ran).toContain("- `ignore[0]` (rule `inconsistent_properties`, event `Search`): **stale**");
     });
   });
 

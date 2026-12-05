@@ -83,6 +83,23 @@ describe("fingerprints", () => {
       expect(applyBaseline(fixed, base).baseline).toEqual({ knownFindings: 2, newFindings: 0 });
     });
 
+    it("stays known when the call site its evidence lists first is fixed, for event- and call-level rules alike", () => {
+      // src/a.ts sorts before src/b.ts: the fixed call site is the one a file-based fingerprint would have used.
+      const sites = (fixed: boolean) => [
+        call("Signed Up", { file: "src/a.ts", line: 1, ...(fixed ? { props: { method: "email" } } : {}) }),
+        call("Signed Up", { file: "src/b.ts", line: 2 }),
+        ...(fixed ? [] : [call("legacy_opened", { file: "src/a.ts", line: 3 })]),
+        call("legacy_opened", { file: "src/b.ts", line: 4 }),
+      ];
+      const run = (fixed: boolean) => audit({ plan: plan.slice(0, 1), calls: sites(fixed), config: config({ naming: "Title Case" }) });
+      const [before, after] = [run(false), run(true)];
+      const rules = (r: AuditReport) => r.findings.map((f) => `${f.rule} ${f.event} ${f.evidence.calls?.map((c) => c.file).join(",")}`);
+      expect(rules(before)).toEqual(["property_missing Signed Up src/a.ts,src/b.ts", "unplanned_event legacy_opened src/a.ts,src/b.ts", "naming_convention legacy_opened src/a.ts,src/b.ts"]);
+      expect(rules(after)).toEqual(["property_missing Signed Up src/b.ts", "unplanned_event legacy_opened src/b.ts", "naming_convention legacy_opened src/b.ts"]);
+      expect(applyBaseline(after, before).findings).toEqual([]);
+      expect(applyBaseline(after, before).baseline).toEqual({ knownFindings: 3, newFindings: 0 });
+    });
+
     it("stays known when a call moves to another file", () => {
       const moved = missing([call("Signed Up", { file: "src/auth/signup.ts", line: 3 }), call("Signed Up", { file: "src/invite.ts", line: 20 })]);
       expect(applyBaseline(moved, base).findings).toEqual([]);

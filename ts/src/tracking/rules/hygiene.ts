@@ -231,7 +231,8 @@ function nearDuplicates(ctx: Context, byName: Map<string, TrackingCall[]>): { va
  * Only keys some call site writes itself are compared, and a key a wrapper
  * adds counts as sent by the calls through it: a call through a wrapper that
  * adds `orgId` and a direct call writing `orgId` send the same keys. Keys that
- * only wrappers add differ by wrapper, not by call site, so they are left out.
+ * only wrappers add differ by wrapper, not by call site, so they are left out
+ * of the comparison; the message still names them, with the wrapper.
  */
 function inconsistentPropertyRules(ctx: Context): Finding[] {
   if (dormant(ctx.config.rules, "inconsistent_properties")) return [];
@@ -263,9 +264,18 @@ function inconsistentProperties(name: string, closed: readonly TrackingCall[], g
 
   const variants = [...sets.values()].sort((a, b) => b.calls.length - a.calls.length || compareText(a.props.join(), b.props.join()));
   const differing = [...written].filter((p) => !variants.every((v) => v.props.includes(p))).sort(compareText);
-  const shown = variants
-    .slice(0, 4)
-    .map((v) => `${v.props.length ? list(v.props.map(code), 8) : "no properties"} (${count(v.calls.length, "call site")})`);
+  // Keys only a wrapper adds are not compared, but leaving them out of the message could say calls send nothing
+  // (a component that sends `id` and `title` for its callers); keys every call site gets are no difference and stay out.
+  const wrapperOnly = (c: TrackingCall) => c.properties.filter((p) => p.addedBy && !written.has(p.name) && !p.name.startsWith("$"));
+  const everywhere = closed.map((c) => new Set(wrapperOnly(c).map((p) => p.name))).reduce((all, keys) => new Set([...all].filter((k) => keys.has(k))));
+  const shown = variants.slice(0, 4).map((v) => {
+    const added = v.calls.flatMap(wrapperOnly).filter((p) => !everywhere.has(p.name));
+    const own = v.props.length ? list(v.props.map(code), 8) : "no properties";
+    const extra = added.length
+      ? ` written at the call, plus ${list([...new Set(added.map((p) => p.name))].sort(compareText).map(code), 8)} added by ${list([...new Set(added.map((p) => p.addedBy!))].sort(compareText).map(code))}`
+      : "";
+    return `${own}${extra} (${count(v.calls.length, "call site")})`;
+  });
   if (variants.length > 4) shown.push(`${num(variants.length - 4)} more`);
   return finding("inconsistent_properties", {
     event: name,

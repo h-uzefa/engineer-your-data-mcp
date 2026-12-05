@@ -2,7 +2,7 @@ import { NOT_A_CLEAN_PASS, needsAttention, sortCandidates, unsupportedSummary, w
 import { MAX_EVIDENCE_CALLS, RULE_ORDER, RULES, SEVERITY_ORDER } from "../rules/index.js";
 import { parseReport } from "../rules/input.js";
 import { code } from "../rules/names.js";
-import type { AuditReport, Finding, RepoCoverage, SourceLocation } from "../types.js";
+import type { AuditReport, Finding, IgnoreEntry, RepoCoverage, SourceLocation } from "../types.js";
 
 /** GitHub rejects comments over 65,536 characters; stay well clear of it. */
 export const MAX_MARKDOWN_CHARS = 50_000;
@@ -217,20 +217,28 @@ function candidateLines(coverage: readonly RepoCoverage[], max: number): string[
 /**
  * Each `ignore` entry with its reason and how many findings it matched (left
  * out, or took call sites out of), so ignores stay reviewable; collapsed,
- * after the findings. Stale entries, which matched nothing, come first.
+ * after the findings. Stale entries, which left no finding out, come first.
  */
 function ignoredLines(report: AuditReport, limit: number): string[] {
+  // An opt-in rule with no finding in the report may not have run, so entries for it cannot be judged (as the warning does not).
+  const ran = new Set(report.findings.map((f) => f.rule));
+  const unjudged = ({ entry }: { entry: IgnoreEntry }) => entry.rule !== undefined && RULES[entry.rule].optIn === true && !ran.has(entry.rule);
   const ignored = (report.suppressed?.ignored ?? []).map((ignore, index) => ({ ...ignore, index }));
   if (!ignored.length) return [];
-  const stale = ignored.filter((i) => i.matched === 0);
-  const ordered = [...stale, ...ignored.filter((i) => i.matched > 0)];
+  const stale = new Set(ignored.filter((i) => i.matched === 0 && !unjudged(i)));
+  const ordered = [...stale, ...ignored.filter((i) => !stale.has(i))];
   const shown = ordered.slice(0, Math.max(limit, IGNORES_SHOWN));
-  const summary = `${plural(ignored.length, "entry", "entries")}${stale.length ? `, ${num(stale.length)} stale` : ""}`;
+  const summary = `${plural(ignored.length, "entry", "entries")}${stale.size ? `, ${num(stale.size)} stale` : ""}`;
   const lines = [`<details><summary><b>Ignored by config (${summary})</b></summary>`, ""];
-  for (const { entry, matched, index } of shown) {
+  for (const ignore of shown) {
+    const { entry, matched, index } = ignore;
     const fields = (["rule", "event", "property", "path"] as const).flatMap((k) => (entry[k] !== undefined ? [`${k} ${code(clip(oneLine(entry[k]), 200))}`] : []));
-    const what = matched ? `matched ${plural(matched, "finding")}` : "**stale**: matched nothing in this audit; remove it if it is no longer needed";
-    const why = entry.reason?.trim() ? `Reason: ${clip(oneLine(entry.reason), 300)}` : "_No reason given._";
+    const what = matched
+      ? `matched ${plural(matched, "finding")}`
+      : unjudged(ignore)
+        ? `left no finding out, but \`${entry.rule}\` may not have run: it is off unless \`rules\` in the config turns it on`
+        : "**stale**: left no finding out in this audit; remove it if it is no longer needed";
+    const why = entry.reason?.trim() ? `Reason: ${inert(clip(oneLine(entry.reason), 300))}` : "_No reason given._";
     lines.push(`- \`ignore[${index}]\` (${fields.join(", ")}): ${what}. ${why}`);
   }
   if (ignored.length > shown.length) lines.push(`- _…and ${plural(ignored.length - shown.length, "more entry", "more entries")} (see \`suppressed.ignored\` in the JSON output)._`);
@@ -244,7 +252,7 @@ function warningLines(report: AuditReport, limit: number): string[] {
   if (!warnings.length) return [];
   const shown = warnings.slice(0, Math.max(limit, 2));
   const lines = [`<details><summary><b>Input warnings (${num(warnings.length)})</b></summary>`, ""];
-  for (const w of shown) lines.push(`- ${clip(oneLine(w))}`);
+  for (const w of shown) lines.push(`- ${inert(clip(oneLine(w)))}`);
   if (warnings.length > shown.length) lines.push(`- _…and ${plural(warnings.length - shown.length, "more warning")} (see the JSON output)._`);
   lines.push("", "</details>", "");
   return lines;
@@ -254,7 +262,14 @@ function warningLines(report: AuditReport, limit: number): string[] {
 function minimal(report: AuditReport): string {
   const lines = header(report);
   if (report.findings.length) {
-    lines.push(...ruleTable(groupFindings(report.findings)), "", "_The findings are too long to list in a comment; see the JSON or SARIF output._");
+    // Coverage and warnings may be what did not fit; they can hide findings, so they are not dropped silently.
+    const gaps = (report.coverage ?? []).some(needsAttention) || report.warnings.length > 0;
+    lines.push(
+      ...ruleTable(groupFindings(report.findings)),
+      "",
+      "_This report is too long to list in a comment; see the JSON or SARIF output for the findings._" +
+        (gaps ? " Not all of the code was audited, or reading the inputs raised warnings, which can hide findings: see `coverage` and `warnings` in the JSON output." : ""),
+    );
   } else {
     // What was not audited is what did not fit, so an empty report must not read as a clean pass.
     lines.push("No findings, but the coverage and input warnings are too long to show in a comment: see the JSON output before taking this as a clean pass.");
@@ -284,6 +299,31 @@ function where(location: SourceLocation, multiRepo: boolean): string {
 /** Names from code or data can contain line breaks, which would end a list item. */
 function oneLine(text: string): string {
   return text.replace(/\s*[\r\n]+\s*/g, " ");
+}
+
+/**
+ * Free text (an ignore reason, a warning) made inert: outside code spans a `<`
+ * would start HTML, and a stray `<!--` or `</details>` would hide or break the
+ * rest of the report. Code spans are kept as written, since `&lt;` would show
+ * literally inside them.
+ */
+function inert(text: string): string {
+  const html = (part: string) => part.replace(/</g, "&lt;");
+  let out = "";
+  let at = 0;
+  while (at < text.length) {
+    const open = text.indexOf("`", at);
+    if (open < 0) break;
+    out += html(text.slice(at, open));
+    const run = /^`+/.exec(text.slice(open))![0];
+    // A code span ends at the next run of exactly as many backticks; without one, the backticks are text.
+    const close = new RegExp(`(?<!\`)${run}(?!\`)`, "g");
+    close.lastIndex = open + run.length;
+    const end = close.exec(text);
+    at = end ? end.index + run.length : open + run.length;
+    out += text.slice(open, at);
+  }
+  return out + html(text.slice(at));
 }
 
 /** Text cut to `max` characters, so one huge name cannot push the comment over the limit. */
