@@ -14,9 +14,12 @@ export { VENDOR_LAYOUTS, type Layout, type VendorFormat } from "./formats.js";
  * values embedded in event or property names; past a cap only the most
  * frequent are kept and a warning says so. Tracking plans are far smaller
  * (Amplitude's default limit is 2,000 event types per project).
+ * The per-source property cap bounds memory: without it, the two caps above
+ * would let 5 million properties through from a few thousand records.
  */
 export const MAX_EVENTS_PER_SOURCE = 10_000;
 export const MAX_PROPERTIES_PER_EVENT = 500;
+export const MAX_PROPERTIES_PER_SOURCE = 200_000;
 
 export interface ObservedLoad {
   events: ObservedEvent[];
@@ -70,7 +73,11 @@ export async function loadObservedWithWarnings(engine: DataEngine, sources: read
     let result: Aggregated;
     try {
       const relation = await openSource(engine, source.source, layout, source.format !== "generic");
-      result = await aggregate(engine, relation, layout, { events: MAX_EVENTS_PER_SOURCE, properties: MAX_PROPERTIES_PER_EVENT });
+      result = await aggregate(engine, relation, layout, {
+        events: MAX_EVENTS_PER_SOURCE,
+        properties: MAX_PROPERTIES_PER_EVENT,
+        propertiesPerSource: MAX_PROPERTIES_PER_SOURCE,
+      });
       if (!result.events.length) warnings.push(await explainEmpty(engine, relation.sql, label, layout, result.unnamed, source.format));
     } catch (err) {
       throw withSource(err, label);
@@ -85,14 +92,17 @@ export async function loadObservedWithWarnings(engine: DataEngine, sources: read
   }
 
   const events = [...merged.values()].sort((a, b) => compare(a.destination, b.destination) || compare(a.name, b.name));
-  const capped = events.filter((e) => e.propertyCount > MAX_PROPERTIES_PER_EVENT);
+  // propertyCount is at least the number of properties kept, so this is every event that lost some to a cap.
+  const reported = (e: Merged) => Math.min(e.properties.size, MAX_PROPERTIES_PER_EVENT);
+  const capped = events.filter((e) => reported(e) < e.propertyCount);
   if (capped.length) {
-    const shown = capped.slice(0, 5).map((e) => `'${e.name}' (${e.destination}, ${e.propertyCount})`);
+    const shown = capped.slice(0, 5).map((e) => `'${e.name}' (${e.destination}, ${reported(e)} of ${e.propertyCount})`);
     const more = capped.length > shown.length ? ` and ${capped.length - shown.length} more` : "";
     warnings.push(
-      `${capped.length === 1 ? "1 event has" : `${capped.length} events have`} more than ${MAX_PROPERTIES_PER_EVENT} distinct properties; ` +
-        `only the ${MAX_PROPERTIES_PER_EVENT} most frequent are reported: ${shown.join(", ")}${more}. ` +
-        "This usually means ids or values are embedded in property names.",
+      `${capped.length === 1 ? "1 event has" : `${capped.length} events have`} more distinct properties than are reported ` +
+        `(at most ${MAX_PROPERTIES_PER_EVENT} per event and ${MAX_PROPERTIES_PER_SOURCE.toLocaleString("en")} per source); ` +
+        `only the most frequent are kept: ${shown.join(", ")}${more}. ` +
+        "This usually means ids or values are embedded in event or property names.",
     );
   }
   return { events: events.map(finish), warnings };
@@ -153,6 +163,11 @@ function sourceWarnings(result: Aggregated, label: string, layout: Layout): stri
   if (withoutTimestamp) {
     const field = "field" in layout.timestamp ? layout.timestamp.field : `${layout.properties}.${layout.timestamp.property}`;
     warnings.push(`${label}: ${some(withoutTimestamp, "event")} a missing or unreadable timestamp in '${field}'; first/last seen ignore it.`);
+  }
+  if (layout.properties && result.events.length && !sum((e) => e.withProperties)) {
+    warnings.push(
+      `${label}: no event has a value in '${layout.properties}', so no properties are reported. Check that the field name and format match the export.`,
+    );
   }
   const unreadable = sum((e) => e.unreadableProperties);
   if (unreadable) {

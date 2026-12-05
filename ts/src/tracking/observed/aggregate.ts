@@ -20,6 +20,8 @@ export interface EventAggregate {
   withoutTimestamp: number;
   /** Events whose properties were present but not a JSON object (or had duplicate keys). */
   unreadableProperties: number;
+  /** Events with a value in the properties field, readable or not. */
+  withProperties: number;
   /** Distinct property names before the cap. */
   propertyCount: number;
   /** The `cap` most frequent properties. */
@@ -39,13 +41,15 @@ export interface Limits {
   events: number;
   /** Most frequent properties kept per event. */
   properties: number;
+  /** Properties kept per source, over all events, so memory stays bounded when many events carry many properties. */
+  propertiesPerSource: number;
 }
 
 const PROPERTIES_MAP = "MAP(VARCHAR, JSON)";
 const ISO_8601 = "'%Y-%m-%dT%H:%M:%S.%gZ'";
 const NUMBER_TYPE = /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|FLOAT|DOUBLE|DECIMAL)\b/;
-/** A clock time followed by a UTC offset: `10:00:00Z`, `10:00:00.123+05:30`, `10:00 -0800`. */
-const UTC_OFFSET = String.raw`'\d:\d\d(:\d\d(\.\d*)?)?\s*([zZ]|[+-]\d\d(:?\d\d)?)\s*$'`;
+/** The date and optional clock time an ISO 8601 string starts with: `2024-01-01`, `2024-01-01T10:00:00.123`. */
+const DATE_TIME = String.raw`\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}([Tt ]\d{1,2}:\d\d(:\d\d(\.\d+)?)?)?`;
 
 /** json_type() results per contract kind; anything else counts as "unknown". */
 const KINDS: [Exclude<ValueKind, "unknown">, string][] = [
@@ -82,13 +86,13 @@ export async function aggregate(engine: DataEngine, relation: Relation, layout: 
     ${layout.trackOnly ? `WHERE ${ident(layout.trackOnly.field)} = ${literal(layout.trackOnly.value)}` : ""}`;
   const parsed = `SELECT event, props_raw, ${properties.map} AS props, ts_raw FROM (${read})`;
   const events = `
-    SELECT event, props, props_raw IS NOT NULL AND props IS NULL AS unreadable, ${timestamp} AS ts
+    SELECT event, props, props_raw IS NOT NULL AS has_props, props_raw IS NOT NULL AND props IS NULL AS unreadable, ${timestamp} AS ts
     FROM (${parsed})
     ${layout.identityEvents.length ? `WHERE event IS NULL OR event NOT IN (${layout.identityEvents.map(literal).join(", ")})` : ""}`;
   // Years outside 1000-9999 are garbage (bad units, zeros) and can't be written as ISO 8601.
-  const checked = `SELECT event, props, unreadable, CASE WHEN year(ts) BETWEEN 1000 AND 9999 THEN ts END AS ts FROM (${events})`;
+  const checked = `SELECT event, props, has_props, unreadable, CASE WHEN year(ts) BETWEEN 1000 AND 9999 THEN ts END AS ts FROM (${events})`;
   const entries = `
-    SELECT event, ts, unreadable,
+    SELECT event, ts, has_props, unreadable,
       unnest(list_prepend({'key': NULL::VARCHAR, 'value': NULL::JSON}, IF(event IS NULL, [], coalesce(map_entries(props), [])))) AS e
     FROM (${checked})`;
   const skip = [internalSql("e.key", layout.internal), ...(properties.nullIsMissing ? ["e.value IS NULL"] : [])];
@@ -99,8 +103,9 @@ export async function aggregate(engine: DataEngine, relation: Relation, layout: 
         min(ts) ${marker} AS first_ts, max(ts) ${marker} AS last_ts,
         count(*) FILTER (WHERE e.key IS NULL AND ts IS NULL) AS no_ts,
         count(*) FILTER (WHERE e.key IS NULL AND unreadable) AS unreadable,
+        count(*) FILTER (WHERE e.key IS NULL AND has_props) AS with_props,
         ${KINDS.map(([kind, test]) => `count(*) FILTER (WHERE ${test}) AS ${ident(`n_${kind}`)}`).join(",\n        ")}
-      FROM (SELECT event, ts, unreadable, e, json_type(e.value) AS kind FROM (${entries}))
+      FROM (SELECT event, ts, has_props, unreadable, e, json_type(e.value) AS kind FROM (${entries}))
       WHERE e.key IS NULL OR NOT (${skip.join(" OR ")})
       GROUP BY event, e.key
     ),
@@ -108,14 +113,23 @@ export async function aggregate(engine: DataEngine, relation: Relation, layout: 
       SELECT event, row_number() OVER (ORDER BY n DESC, event) AS event_rank,
         count(*) OVER () AS event_names, sum(n) OVER () AS event_records
       FROM grouped WHERE name IS NULL AND event IS NOT NULL
+    ),
+    kept AS (
+      SELECT g.*, r.event_rank, r.event_names, r.event_records,
+        count(g.name) OVER (PARTITION BY g.event) AS property_count,
+        row_number() OVER (PARTITION BY g.event, g.name IS NULL ORDER BY g.n DESC, g.name) AS property_rank
+      FROM grouped g LEFT JOIN ranked r ON g.event = r.event
+      WHERE g.event IS NULL OR r.event_rank <= ${limits.events}
     )
-    SELECT g.*, r.event_names, r.event_records,
-      strftime(g.first_ts, ${ISO_8601}) AS first_seen, strftime(g.last_ts, ${ISO_8601}) AS last_seen,
-      count(g.name) OVER (PARTITION BY g.event) AS property_count
-    FROM grouped g LEFT JOIN ranked r ON g.event = r.event
-    WHERE g.event IS NULL OR r.event_rank <= ${limits.events}
-    QUALIFY g.name IS NULL OR row_number() OVER (PARTITION BY g.event, g.name IS NULL ORDER BY g.n DESC, g.name) <= ${limits.properties}
-    ORDER BY g.event NULLS FIRST, g.name NULLS FIRST`;
+    SELECT event, name, n, no_ts, unreadable, with_props, ${KINDS.map(([kind]) => ident(`n_${kind}`)).join(", ")},
+      event_names, event_records, property_count,
+      strftime(first_ts, ${ISO_8601}) AS first_seen, strftime(last_ts, ${ISO_8601}) AS last_seen
+    FROM kept
+    WHERE name IS NULL OR property_rank <= ${limits.properties}
+    -- The per-source budget is shared out evenly: every event's most frequent property, then every event's second, ...
+    QUALIFY name IS NULL
+      OR row_number() OVER (PARTITION BY name IS NULL ORDER BY property_rank, event_rank) <= ${limits.propertiesPerSource}
+    ORDER BY event NULLS FIRST, name NULLS FIRST`;
 
   return collect((await engine.all(sql)).rows);
 }
@@ -136,6 +150,7 @@ function collect(rows: Row[]): Aggregated {
         ...(row.first_seen !== null ? { firstSeen: String(row.first_seen), lastSeen: String(row.last_seen) } : {}),
         withoutTimestamp: Number(row.no_ts),
         unreadableProperties: Number(row.unreadable),
+        withProperties: Number(row.with_props),
         propertyCount: Number(row.property_count),
         properties: [],
       };
@@ -188,15 +203,21 @@ function timestampSql(value: string, type: string, field: string): string {
 }
 
 /**
- * Text timestamps: epoch numbers, or ISO 8601 strings. Strings without an
- * offset are taken as UTC, which is what every vendor export uses; casting
- * them through TIMESTAMPTZ would apply the machine's time zone instead.
+ * Text timestamps: epoch numbers, or ISO 8601 strings. A string that ends
+ * with its date and time is taken as UTC, which is what every vendor export
+ * uses; anything after the time (`Z`, `+02:00`, ` UTC`, ` America/New_York`)
+ * is a zone and is applied. Both casts are needed: TIMESTAMP silently drops
+ * a zone, and TIMESTAMPTZ applies the machine's time zone when there is none.
+ * Text that doesn't start with an ISO date counts as unreadable.
  */
 function textTimestampSql(text: string): string {
   const number = `TRY_CAST(${text} AS DOUBLE)`;
+  // DuckDB rejects a space before a numeric offset or `Z` (`10:00:00 +02:00`).
+  const zoned = String.raw`regexp_replace(${text}, '\s+([+-]\d|[zZ]\s*$)', '\1')`;
   return `CASE WHEN ${number} IS NOT NULL THEN ${epochSql(number)}
-    WHEN regexp_matches(${text}, ${UTC_OFFSET}) THEN timezone('UTC', TRY_CAST(${text} AS TIMESTAMPTZ))
-    ELSE TRY_CAST(${text} AS TIMESTAMP) END`;
+    WHEN regexp_full_match(${text}, '${DATE_TIME}\\s*') THEN TRY_CAST(${text} AS TIMESTAMP)
+    WHEN regexp_matches(${text}, '^${DATE_TIME}') THEN timezone('UTC', TRY_CAST(${zoned} AS TIMESTAMPTZ))
+    END`;
 }
 
 /**

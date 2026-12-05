@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { TABLE_NAME, ident, literal, type DataEngine } from "../../engine/engine.js";
-import { UserError, pathExists } from "../../engine/workspace.js";
+import { UserError, pathExists, type Workspace } from "../../engine/workspace.js";
 import { layoutFields, type Layout } from "./formats.js";
 
 /** Something to SELECT from, with the DuckDB type of each field the layout reads. */
@@ -35,6 +35,12 @@ export async function openSource(engine: DataEngine, source: string, layout: Lay
   if (TABLE_NAME.test(source) && (await engine.tableExists(source))) return describe(engine, ident(source), layout);
 
   const files = await matchFiles(engine, source);
+  const archive = files.find((file) => path.extname(file).toLowerCase() === ".zip");
+  if (archive) {
+    throw new UserError(
+      `'${engine.workspace.relative(archive)}' is a zip archive. Unzip it and point the source at the files inside, e.g. 'export/*.json.gz'.`,
+    );
+  }
   const containers = new Set(files.map((file) => containerOf(file) ?? (vendorExport ? "json" : undefined)));
   if (containers.has(undefined)) {
     const unknown = files.find((file) => !containerOf(file))!;
@@ -46,7 +52,7 @@ export async function openSource(engine: DataEngine, source: string, layout: Lay
     throw new UserError(`'${source}' matches files of different formats (${[...containers].join(", ")}). Use one source per format.`);
   }
 
-  const list = `[${files.map(literal).join(", ")}]`;
+  const list = `[${files.map((file) => literal(globLiteral(engine.workspace, file))).join(", ")}]`;
   const unionByName = files.length > 1 ? ", union_by_name = true" : "";
   switch ([...containers][0]!) {
     case "json": {
@@ -96,17 +102,30 @@ async function matchFiles(engine: DataEngine, source: string): Promise<string[]>
   const firstGlob = segments.findIndex((segment) => GLOB.test(segment));
   const base = await workspace.resolve(segments.slice(0, firstGlob).join(path.sep) || path.sep, { mustExist: false });
   if (!(await pathExists(base))) throw noMatch(source);
-  const pattern = path.join(base, ...segments.slice(firstGlob));
+  const pattern = path.join(globLiteral(workspace, base), ...segments.slice(firstGlob));
+  // DuckDB's glob also matches hidden files (.DS_Store, .git/...); skip them, as shells do, unless the pattern names them.
+  const hidden = (file: string) => path.relative(base, file).split(path.sep).some((segment) => segment.startsWith("."));
+  const wantsHidden = segments.slice(firstGlob).some((segment) => segment.startsWith("."));
 
   const listed = await engine.all("SELECT file FROM glob(?) ORDER BY file", [pattern]);
   const files: string[] = [];
   for (const row of listed.rows) {
+    if (!wantsHidden && hidden(String(row.file))) continue;
     // A symlink inside the workspace may point outside it.
     const file = await workspace.resolve(String(row.file), { mustExist: true });
     if ((await stat(file)).isFile()) files.push(file);
   }
   if (!files.length) throw noMatch(source);
   return files;
+}
+
+/**
+ * DuckDB expands glob characters in every path it reads; bracketing them makes
+ * a real path match only itself. The workspace root stays as written, because
+ * DuckDB checks paths against it before expanding them.
+ */
+function globLiteral(workspace: Workspace, file: string): string {
+  return workspace.root + file.slice(workspace.root.length).replace(/[*?[]/g, "[$&]");
 }
 
 function containerOf(file: string): Container | undefined {

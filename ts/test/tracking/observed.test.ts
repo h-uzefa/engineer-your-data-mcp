@@ -8,6 +8,7 @@ import { DataEngine, UserError, Workspace } from "../../src/index.js";
 import {
   MAX_EVENTS_PER_SOURCE,
   MAX_PROPERTIES_PER_EVENT,
+  MAX_PROPERTIES_PER_SOURCE,
   loadObserved,
   loadObservedWithWarnings,
 } from "../../src/tracking/observed/index.js";
@@ -211,6 +212,38 @@ describe("generic sources", () => {
     ]);
   });
 
+  it("reads map properties and epoch-number timestamps from a table, and rejects other types", async () => {
+    await engine.exec(`
+      CREATE OR REPLACE TABLE map_events AS
+      SELECT * FROM (VALUES
+        ('search', 1704103200123::BIGINT, MAP {'query': 'shoes', 'filter': NULL}),
+        ('search', 1704103260::BIGINT, MAP {'query': 'hats'})
+      ) AS t(name, sent_at, props)`);
+    const { events } = await load({
+      destination: "warehouse",
+      format: "generic",
+      source: "map_events",
+      columns: { event: "name", timestamp: "sent_at", properties: "props" },
+    });
+    expect(events).toEqual([
+      {
+        name: "search",
+        destination: "warehouse",
+        count: 2,
+        firstSeen: "2024-01-01T10:00:00.123Z",
+        lastSeen: "2024-01-01T10:01:00.000Z",
+        properties: [
+          { name: "filter", types: { null: 1 }, missingRate: 1 },
+          { name: "query", types: { string: 2 }, missingRate: 0 },
+        ],
+      },
+    ]);
+
+    await expect(
+      load({ destination: "warehouse", format: "generic", source: "map_events", columns: { event: "name", timestamp: "sent_at", properties: "sent_at" } }),
+    ).rejects.toThrow(/The properties field 'sent_at' has type BIGINT; expected a JSON object/);
+  });
+
   it("works without a properties column", async () => {
     const { events } = await load({
       destination: "warehouse",
@@ -219,6 +252,40 @@ describe("generic sources", () => {
       columns: { event: "name", timestamp: "ts" },
     });
     expect(events).toMatchObject([{ name: "invite_sent", count: 3, properties: [] }]);
+  });
+});
+
+describe("timestamps", () => {
+  it("applies named time zones and offsets written after a space, instead of dropping them", async () => {
+    const stamps: Record<string, string> = {
+      NewYork: "2024-01-01 10:00:00 America/New_York",
+      Abbreviation: "2024-01-01 10:00:00 CET",
+      SpacedOffset: "2024-01-01 10:00:00 +02:00",
+      SpacedZulu: "2024-01-01 10:00:00 Z",
+      Naive: "2024-01-01 10:00:00",
+      BeforeChrist: "2024-01-01 10:00:00 BC",
+    };
+    await writeFile(
+      path.join(dir, "exports/zones.ndjson"),
+      Object.entries(stamps)
+        .map(([event, timestamp]) => JSON.stringify({ type: "track", event, timestamp, properties: {} }))
+        .join("\n"),
+    );
+
+    const { events, warnings } = await load({ destination: "segment", format: "segment", source: "exports/zones.ndjson" });
+
+    expect(Object.fromEntries(events.map((e) => [e.name, e.firstSeen]))).toEqual({
+      NewYork: "2024-01-01T15:00:00.000Z",
+      Abbreviation: "2024-01-01T09:00:00.000Z",
+      SpacedOffset: "2024-01-01T08:00:00.000Z",
+      SpacedZulu: "2024-01-01T10:00:00.000Z",
+      Naive: "2024-01-01T10:00:00.000Z",
+      // Not a time zone: reported as unreadable rather than read as year 2024.
+      BeforeChrist: "",
+    });
+    expect(warnings).toEqual([
+      "'exports/zones.ndjson' (segment): 1 event has a missing or unreadable timestamp in 'timestamp'; first/last seen ignore it.",
+    ]);
   });
 });
 
@@ -259,10 +326,43 @@ describe("combining and capping", () => {
     expect(properties.filter((p) => p.missingRate === 0)).toHaveLength(10);
     expect(properties.at(-1)!.name).toBe(`p${total - 1}`);
     expect(warnings).toEqual([
-      `1 event has more than ${MAX_PROPERTIES_PER_EVENT} distinct properties; only the ${MAX_PROPERTIES_PER_EVENT} most frequent are reported: ` +
-        `'Wide' (mixpanel, ${total}). This usually means ids or values are embedded in property names.`,
+      `1 event has more distinct properties than are reported (at most ${MAX_PROPERTIES_PER_EVENT} per event and ` +
+        `${MAX_PROPERTIES_PER_SOURCE.toLocaleString("en")} per source); only the most frequent are kept: ` +
+        `'Wide' (mixpanel, ${MAX_PROPERTIES_PER_EVENT} of ${total}). This usually means ids or values are embedded in event or property names.`,
     ]);
   });
+
+  it("bounds the properties reported per source, sharing them out so every event keeps its most frequent", async () => {
+    // Many generated event names that each carry many properties: the per-event cap alone would let
+    // MAX_EVENTS_PER_SOURCE x MAX_PROPERTIES_PER_EVENT rows (5 million) reach JavaScript.
+    const names = 1_000;
+    const perEvent = MAX_PROPERTIES_PER_SOURCE / names + 50;
+    const props = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`p${String(i).padStart(3, "0")}`, i]));
+    const lines: string[] = [];
+    for (let i = 0; i < names; i++) {
+      const event = `Viewed /item/${String(i).padStart(4, "0")}`;
+      // The ten properties sent twice are each event's most frequent.
+      lines.push(JSON.stringify({ event, properties: { time: 1704103200, ...props(perEvent) } }));
+      lines.push(JSON.stringify({ event, properties: { time: 1704103200, ...props(10) } }));
+    }
+    await writeFile(path.join(dir, "exports/generated.jsonl"), lines.join("\n"));
+
+    const { events, warnings } = await load({ destination: "mixpanel", format: "mixpanel", source: "exports/generated.jsonl" });
+
+    expect(events).toHaveLength(names);
+    expect(events.reduce((n, e) => n + e.properties.length, 0)).toBe(MAX_PROPERTIES_PER_SOURCE);
+    for (const event of events) {
+      expect(event.properties).toHaveLength(MAX_PROPERTIES_PER_SOURCE / names);
+      expect(event.properties.filter((p) => p.missingRate === 0)).toHaveLength(10);
+    }
+    expect(warnings).toEqual([
+      `${names} events have more distinct properties than are reported (at most ${MAX_PROPERTIES_PER_EVENT} per event and ` +
+        `${MAX_PROPERTIES_PER_SOURCE.toLocaleString("en")} per source); only the most frequent are kept: ` +
+        `'Viewed /item/0000' (mixpanel, 200 of ${perEvent}), 'Viewed /item/0001' (mixpanel, 200 of ${perEvent}), ` +
+        `'Viewed /item/0002' (mixpanel, 200 of ${perEvent}), 'Viewed /item/0003' (mixpanel, 200 of ${perEvent}), ` +
+        `'Viewed /item/0004' (mixpanel, 200 of ${perEvent}) and ${names - 5} more. This usually means ids or values are embedded in event or property names.`,
+    ]);
+  }, 60_000);
 
   it("reports the event cap, keeping the most frequent names", async () => {
     const extra = 11;
@@ -317,6 +417,28 @@ describe("errors and warnings", () => {
     ).rejects.toThrow(/Unknown column\(s\): time\. Available: event, timestamp, distinct_id, properties/);
   });
 
+  it("says to unzip a zip archive instead of reading it as JSON", async () => {
+    await writeFile(path.join(dir, "exports/amplitude-export.zip"), Buffer.from("PK\x03\x04"));
+    await expect(load({ destination: "amplitude", format: "amplitude", source: "exports/amplitude-export.zip" })).rejects.toThrow(
+      new UserError(
+        "'exports/amplitude-export.zip' (amplitude): 'exports/amplitude-export.zip' is a zip archive. Unzip it and point the source at the files inside, e.g. 'export/*.json.gz'.",
+      ),
+    );
+  });
+
+  it("warns when no event has a value in the properties field", async () => {
+    const { events, warnings } = await load({
+      destination: "warehouse",
+      format: "generic",
+      source: "fixtures/generic.ndjson",
+      columns: { event: "name", timestamp: "ts", properties: "properties" },
+    });
+    expect(events).toMatchObject([{ name: "invite_sent", count: 3, properties: [] }]);
+    expect(warnings).toEqual([
+      "'fixtures/generic.ndjson' (warehouse): no event has a value in 'properties', so no properties are reported. Check that the field name and format match the export.",
+    ]);
+  });
+
   it("warns about properties that aren't a JSON object", async () => {
     await writeFile(
       path.join(dir, "exports/odd.jsonl"),
@@ -343,6 +465,33 @@ describe("errors and warnings", () => {
     await mkdir(path.join(dir, "linked"));
     await symlink(path.join(outer, "outside.jsonl"), path.join(dir, "linked/events.jsonl"));
     await expect(load({ destination: "mixpanel", format: "mixpanel", source: "linked/*.jsonl" })).rejects.toThrow(/outside the workspace/);
+  });
+
+  it("reads matched files once each, even when their paths contain glob characters", async () => {
+    // Unescaped, DuckDB would expand 'events[1].jsonl' to 'events1.jsonl' and read that file twice.
+    await mkdir(path.join(dir, "exports/brackets"));
+    await writeFile(path.join(dir, "exports/brackets/events[1].jsonl"), '{"event":"Bracketed","properties":{"time":1704103200}}\n');
+    await writeFile(path.join(dir, "exports/brackets/events1.jsonl"), '{"event":"Plain","properties":{"time":1704103200}}\n');
+    const { events } = await load({ destination: "mixpanel", format: "mixpanel", source: "exports/brackets/*.jsonl" });
+    expect(events.map((e) => [e.name, e.count])).toEqual([
+      ["Bracketed", 1],
+      ["Plain", 1],
+    ]);
+
+  });
+
+  it("skips hidden files such as .DS_Store, as shell globs do", async () => {
+    await mkdir(path.join(dir, "exports/logs/.cache"), { recursive: true });
+    await cp(path.join(dir, "exports/segment/1709251200000.6f1c2b.gz"), path.join(dir, "exports/logs/1709251200000.6f1c2b.gz"));
+    await writeFile(path.join(dir, "exports/logs/.DS_Store"), Buffer.from([0, 0, 0, 1, 66, 117, 100, 49]));
+    await writeFile(path.join(dir, "exports/logs/.cache/state.gz"), "not an export");
+
+    for (const source of ["exports/logs/*", "exports/logs/**"]) {
+      const { events } = await load({ destination: "segment", format: "segment", source });
+      expect(events.map((e) => [e.name, e.count]), source).toEqual([["Order Completed", 2]]);
+    }
+    // Asking for hidden files by name still reads them.
+    await expect(load({ destination: "segment", format: "segment", source: "exports/logs/.DS_*" })).rejects.toThrow(/\.DS_Store/);
   });
 
   it("validates sources at the boundary", async () => {
