@@ -1,0 +1,550 @@
+import type { AuditConfig } from "../types.js";
+import { objectKey } from "./analyze.js";
+import { isSinkMethod, objectKeys, sdkForName, type Destination } from "./sdks.js";
+import type { Project } from "./symbols.js";
+import { unwrapLocal, type CallRecord, type FileSummary, type FnInfo, type Target, type Val } from "./values.js";
+
+export interface ArgPath {
+  arg: number;
+  property?: string;
+}
+
+/** Where the event name sits; `nameKeys` are properties read when an event *object* is passed (`event.name`). */
+export interface EventPath extends ArgPath {
+  nameKeys?: string[];
+}
+
+export interface Wrapper {
+  name?: string;
+  owner?: string;
+  ownerTypes?: string[];
+  display: string;
+  file: FileSummary;
+  fnId: number;
+  event: EventPath;
+  properties?: ArgPath;
+  destinations: Set<string>;
+  /** This wrapper first, then the wrappers it calls, down to the SDK. */
+  via: string[];
+}
+
+/** How to read a matched call: which argument holds the name and properties, and where it ends up. */
+export interface CallSpec {
+  event: EventPath;
+  properties?: ArgPath;
+  destinations: Iterable<string>;
+  via: readonly string[];
+  wrapper?: Wrapper;
+  /** Strength of the evidence: 3 SDK or configured, 2 resolved binding, 1 name with analytics receiver, 0 name only. */
+  rank: number;
+}
+
+type ConfigWrapper = AuditConfig["wrappers"][number];
+
+/** Receivers, factories and import paths that say "this is analytics code". */
+const TRACKING_HINT = /analytic|telemetr|track|segment|mixpanel|amplitude|posthog|rudder/i;
+
+/** Names too common to match on an import path alone: `logger.log("x")`, `emitter.emit("change")`. */
+const VERY_GENERIC = new Set([
+  "add", "alias", "apply", "bind", "call", "create", "debug", "dispatch", "emit", "error", "event", "execute", "fetch",
+  "fire", "flush", "get", "group", "handle", "identify", "info", "init", "invoke", "load", "log", "next", "on", "page",
+  "post", "process", "publish", "push", "put", "record", "reject", "report", "request", "reset", "resolve", "run",
+  "save", "send", "set", "start", "stop", "submit", "then", "trigger", "update", "use", "warn", "write",
+]);
+
+const MAX_ROUNDS = 25;
+
+export class Wrappers {
+  private readonly byFn = new Map<string, Wrapper>();
+  private readonly byName = new Map<string, Wrapper[]>();
+  private readonly byOwner = new Map<string, Wrapper[]>();
+  private readonly byFile = new Map<string, Wrapper[]>();
+  /** Classes declared in the analysed files, with what they extend or implement. */
+  private readonly classes = new Map<string, string[]>();
+  private self?: { file: FileSummary; fnId: number };
+  private readonly configured: { callee: string; wrapper: ConfigWrapper }[];
+  /** Calls matched by name but refused by the false-positive guard (final pass only). */
+  readonly rejected: { file: FileSummary; rec: CallRecord }[] = [];
+  readonly configHits = new Map<string, number>();
+
+  constructor(
+    private readonly project: Project,
+    config: ConfigWrapper[],
+  ) {
+    this.configured = config.map((wrapper) => ({ callee: normalizeCallee(wrapper.callee), wrapper }));
+    for (const c of this.configured) this.configHits.set(c.wrapper.callee, 0);
+  }
+
+  get all(): Wrapper[] {
+    return [...this.byFn.values()];
+  }
+
+  /** Method and function names any wrapper or configured callee can be called by. */
+  names(): Set<string> {
+    const names = new Set<string>(this.byName.keys());
+    for (const c of this.configured) names.add(c.callee.split(".").pop()!);
+    return names;
+  }
+
+  /**
+   * Find wrappers: functions that pass one of their parameters as the event
+   * name to a sink or to another wrapper. Each round re-derives every
+   * wrapper from the previous round's set, until nothing changes, so chains
+   * of any depth (app → shared SDK repo → vendor SDK) are found and the
+   * result doesn't depend on the order files were read in.
+   */
+  discover(files: FileSummary[]): void {
+    for (const f of files) for (const [cls, supers] of f.classes) this.classes.set(cls, [...(this.classes.get(cls) ?? []), ...supers]);
+    const candidates = files.filter((f) => !f.isTest && f.fns.size);
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      const next = new Map<string, Wrapper>();
+      for (const file of candidates)
+        for (const fn of file.fns.values()) {
+          const w = this.infer(file, fn);
+          if (w) next.set(`${file.abs}#${fn.id}`, w);
+        }
+      const stable = next.size === this.byFn.size && [...next].every(([k, w]) => fingerprint(w) === fingerprint(this.byFn.get(k)));
+      this.reindex(next);
+      if (stable) return;
+    }
+  }
+
+  /** Is `fn` a wrapper, given the wrappers known so far? Its strongest-evidence call decides how it's read. */
+  private infer(file: FileSummary, fn: FnInfo): Wrapper | undefined {
+    let best: { rank: number; spec: CallSpec; event: EventPath; properties?: ArgPath } | undefined;
+    const destinations = new Set<string>();
+    let properties: ArgPath | undefined;
+    for (const rec of fn.flows) {
+      this.self = { file, fnId: fn.id };
+      const spec = this.match(file, rec, false);
+      this.self = undefined;
+      // Direct recursion still resolves to itself.
+      if (!spec || (spec.wrapper?.file === file && spec.wrapper.fnId === fn.id)) continue;
+      const ev = this.valueAt(file, rec.args, spec.event);
+      const flow = ev && paramFlow(ev, fn.id);
+      if (!flow || flow.path.length > 1) continue;
+      const props = spec.properties && this.valueAt(file, rec.args, spec.properties);
+      const pflow = props && propsFlow(props, fn.id);
+      properties ??= pflow;
+      for (const d of spec.destinations) destinations.add(d);
+      const event: EventPath = { arg: flow.index, property: flow.path[0] };
+      const nameKeys = flow.path.length === 0 ? [...new Set([...flow.nameKeys, ...(spec.event.nameKeys ?? [])])] : flow.nameKeys;
+      if (nameKeys.length) event.nameKeys = nameKeys;
+      if (!best || spec.rank > best.rank) best = { rank: spec.rank, spec, event, properties: pflow };
+    }
+    if (!best) return undefined;
+    return {
+      name: fn.name,
+      owner: fn.owner,
+      ownerTypes: fn.ownerTypes,
+      display: fn.display,
+      file,
+      fnId: fn.id,
+      event: best.event,
+      properties: best.properties ?? properties,
+      destinations,
+      via: [fn.display, ...best.spec.via],
+    };
+  }
+
+  private reindex(wrappers: Map<string, Wrapper>): void {
+    this.byFn.clear();
+    this.byName.clear();
+    this.byOwner.clear();
+    this.byFile.clear();
+    for (const [key, w] of wrappers) {
+      this.byFn.set(key, w);
+      push(this.byFile, w.file.abs, w);
+      if (!w.name) continue;
+      push(this.byName, w.name, w);
+      // Typed receivers name the class or an interface it implements: `telemetry: Telemetry`.
+      for (const owner of new Set([w.owner, ...(w.ownerTypes ?? [])])) if (owner) push(this.byOwner, `${owner}.${w.name}`, w);
+    }
+  }
+
+  /** Decide whether a call sends an event, and how to read it. `final` records guard rejections. */
+  match(file: FileSummary, rec: CallRecord, final: boolean): CallSpec | undefined {
+    const configured = this.configured.find((c) => rec.callee === c.callee || rec.callee.endsWith(`.${c.callee}`));
+    if (configured) return this.configSpec(file, rec, configured, final);
+    const t = rec.target;
+    if (t.k === "sdk") return this.sdkSpec(file, rec, t.dest, t.gtag, 3);
+    const precise = this.precise(file, t);
+    if (precise) return precise === "none" ? undefined : specOf(precise, 2);
+    if (t.k === "member") {
+      const dest = this.sdkByEvidence(file, t);
+      if (dest) return this.sdkSpec(file, rec, dest, false, 2);
+    }
+    if (t.k === "ident" && (t.bind.k === "import" || t.bind.k === "result" || t.bind.k === "free")) {
+      const source = t.bind.k === "free" ? undefined : t.bind.source;
+      return this.byNameMatch(file, rec, t.name, {
+        receiver: t.bind.k === "result" ? t.bind.context : "",
+        source: source ?? "",
+        // `const capture = usePostHogCapture()`: the wrapper is most likely defined in the factory's module.
+        origin: t.bind.k === "result" && source ? this.project.module(file, source) : undefined,
+        anyName: t.bind.k === "result" && !t.bind.destructured,
+      }, final);
+    }
+    if (t.k === "member") {
+      const r = t.recv;
+      const source = r.k === "import" || r.k === "hint" || r.k === "other" ? r.source : undefined;
+      return this.byNameMatch(file, rec, t.method, {
+        receiver: r.k === "hint" || r.k === "other" ? (r.context ?? t.recvText) : t.recvText,
+        receiverName: t.recvText.replace(/\(\)$/, "").split(".").pop(),
+        source: source ?? "",
+        origin: source && r.k !== "import" ? this.project.module(file, source) : undefined,
+      }, final);
+    }
+    return undefined;
+  }
+
+  private configSpec(file: FileSummary, rec: CallRecord, c: (typeof this.configured)[number], final: boolean): CallSpec {
+    if (final) this.configHits.set(c.wrapper.callee, (this.configHits.get(c.wrapper.callee) ?? 0) + 1);
+    // Without declared destinations, keep the ones discovery found for the same callee.
+    let destinations: Iterable<string> = c.wrapper.destinations ?? [];
+    if (!c.wrapper.destinations) {
+      const t = rec.target;
+      const found = t.k === "sdk" ? undefined : this.precise(file, t);
+      if (t.k === "sdk") destinations = [t.dest];
+      else if (found && found !== "none") destinations = found.destinations;
+    }
+    return {
+      event: { arg: c.wrapper.event.arg, property: c.wrapper.event.property },
+      properties: c.wrapper.properties ? { arg: c.wrapper.properties.arg } : undefined,
+      destinations,
+      via: [c.wrapper.callee],
+      rank: 3,
+    };
+  }
+
+  private sdkSpec(file: FileSummary, rec: CallRecord, dest: Destination, gtag: boolean, rank: number): CallSpec | undefined {
+    if (gtag) {
+      const first = rec.args[0] && unwrapLocal(rec.args[0]);
+      if (!first || first.k !== "str" || first.v !== "event") return undefined;
+      return { event: { arg: 1 }, properties: { arg: 2 }, destinations: [dest], via: [], rank };
+    }
+    const arg = rec.args[0];
+    const first = arg && unwrapLocal(arg.k === "spread" ? arg.val : arg);
+    // An object literal decides; a forwarded variable takes the form of the SDK flavour this file imports.
+    const objectForm =
+      !!arg && (this.object(file, arg) !== undefined || (first?.k !== "str" && first?.k !== "tpl" && first?.k !== "concat" && file.sdkServer.has(dest)));
+    if (objectForm) {
+      const keys = objectKeys(dest);
+      return { event: { arg: 0, property: keys.event }, properties: { arg: 0, property: keys.properties }, destinations: [dest], via: [], rank };
+    }
+    return { event: { arg: 0 }, properties: { arg: 1 }, destinations: [dest], via: [], rank };
+  }
+
+  /**
+   * Resolve the callee through bindings: local functions, imports, `this`
+   * in the owning class, module-level objects and typed receivers.
+   * "none" means the callee is known and is not a wrapper.
+   */
+  private precise(file: FileSummary, t: Target): Wrapper | "none" | undefined {
+    if (t.k === "ident") {
+      if (t.bind.k === "local") return this.byFn.get(`${file.abs}#${t.bind.fnId}`) ?? "none";
+      if (t.bind.k === "import") {
+        const r = this.project.importBinding(file, t.bind.source, t.bind.imported);
+        if (!r) return undefined;
+        return ("file" in r && r.val.k === "fn" && this.byFn.get(`${r.file.abs}#${r.val.id}`)) || "none";
+      }
+      return undefined;
+    }
+    if (t.k !== "member") return undefined;
+    const recv = t.recv;
+    switch (recv.k) {
+      case "this":
+        return recv.owner ? this.ownerMethod(recv.owner, t.method, file) : undefined;
+      case "import": {
+        const r = this.project.importBinding(file, recv.source, recv.imported);
+        return r ? this.methodOf(r, t.method, file) : undefined;
+      }
+      case "local": {
+        const r = this.project.binding(file, recv.name, 0);
+        return r ? this.methodOf(r, t.method, file) : undefined;
+      }
+      case "hint": {
+        // Walk up `extends`/`implements`; if every type is a class of ours and none wraps this method, it isn't tracking.
+        const seen = new Set<string>();
+        const queue = [...recv.classes];
+        let allKnown = true;
+        while (queue.length) {
+          const cls = queue.shift()!;
+          if (seen.has(cls)) continue;
+          seen.add(cls);
+          const w = this.ownerMethod(cls, t.method, file);
+          if (w) return w;
+          const supers = this.classes.get(cls);
+          if (supers) queue.push(...supers);
+          else allKnown = false;
+        }
+        return allKnown ? "none" : undefined;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  private methodOf(r: NonNullable<ReturnType<Project["importBinding"]>>, method: string, from: FileSummary): Wrapper | "none" | undefined {
+    if ("ns" in r) {
+      const exp = this.project.exportValue(r.ns, method, new Set(), 0);
+      if (!exp || !("file" in exp)) return undefined;
+      return exp.val.k === "fn" ? (this.byFn.get(`${exp.file.abs}#${exp.val.id}`) ?? "none") : undefined;
+    }
+    const d = this.project.deref(r.file, r.val);
+    if (!d) return undefined;
+    if ("ns" in d) return this.methodOf(d, method, from);
+    if (d.val.k === "new") return this.ownerMethod(d.val.cls, method, from);
+    if (d.val.k === "obj") {
+      const m = objectKey(d.val, method);
+      const f = m && this.project.deref(d.file, m);
+      if (f && "file" in f && f.val.k === "fn") return this.byFn.get(`${f.file.abs}#${f.val.id}`) ?? "none";
+    }
+    return undefined;
+  }
+
+  private ownerMethod(owner: string, method: string, from: FileSummary): Wrapper | undefined {
+    return pick(this.byOwner.get(`${owner}.${method}`)?.filter((w) => !this.isSelf(w)), from);
+  }
+
+  /** While inferring a function, it can't be its own wrapper (that would make discovery oscillate). */
+  private isSelf(w: Wrapper): boolean {
+    return !!this.self && w.file === this.self.file && w.fnId === this.self.fnId;
+  }
+
+  /** Name-based SDK detection, only with an import of that SDK in the same file as evidence. */
+  private sdkByEvidence(file: FileSummary, t: Target & { k: "member" }): Destination | undefined {
+    if (!file.sdkImports.size) return undefined;
+    const last = t.recvText.replace(/\(\)$/, "").split(".").pop() ?? "";
+    const named = sdkForName(last);
+    if (named && file.sdkImports.has(named) && isSinkMethod(named, t.method)) return named;
+    // `const api = getPostHog(); api.capture(...)` in a file that imports posthog-js.
+    if (t.recv.k === "other")
+      for (const dest of file.sdkImports) if (isSinkMethod(dest, t.method)) return dest;
+    return undefined;
+  }
+
+  /**
+   * Match by function or method name, guarded against generic names. The
+   * call is accepted when its receiver (or the factory that produced it)
+   * looks like analytics code or came from the wrapper's module; else, for
+   * names that aren't very generic, when it was imported from an analytics
+   * path; else, for multi-word names like `trackEvent`, when it passes a
+   * name-like event argument. The event argument must exist either way.
+   */
+  private byNameMatch(file: FileSummary, rec: CallRecord, name: string, evidence: Evidence, final: boolean): CallSpec | undefined {
+    let all = this.byName.get(name)?.filter((w) => !this.isSelf(w)) ?? [];
+    if (evidence.origin) {
+      // `const capture = useEvalCapture()`: the factory's module defines the function it returns, under any name.
+      const local = (this.byFile.get(evidence.origin.abs) ?? []).filter((w) => !this.isSelf(w));
+      const named = local.filter((w) => w.name === name);
+      if (named.length) all = named;
+      else if (local.length && evidence.anyName) all = local;
+    }
+    if (!all.length) return undefined;
+    const wrapper = this.choose(all, file, rec, evidence);
+    if (!wrapper) return undefined;
+    const ev = this.valueAt(file, rec.args, wrapper.event);
+    const strong = TRACKING_HINT.test(evidence.receiver) || (evidence.origin !== undefined && wrapper.file === evidence.origin);
+    // One-word names (`track`, `capture`) are everywhere: `t.capture("screen")`, `meta.track("failed")`.
+    const oneWord = /^[a-z]+$/.test(name);
+    const accepted =
+      ev !== undefined &&
+      (strong || (!VERY_GENERIC.has(name) && (TRACKING_HINT.test(evidence.source) || (!oneWord && this.nameLike(file, ev)))));
+    if (!accepted) {
+      if (final) this.rejected.push({ file, rec });
+      return undefined;
+    }
+    return specOf(wrapper, strong ? 1 : 0);
+  }
+
+  /**
+   * Several wrappers can share a name (a frontend `TelemetryService.track`
+   * and a backend `Telemetry.track`). Pick the one the call fits best: its
+   * arguments can hold the event, it lives in the module that produced the
+   * receiver, its class (or an interface it implements) is named like the
+   * receiver, and it sits close by in the directory tree.
+   */
+  private choose(list: Wrapper[], file: FileSummary, rec: CallRecord, evidence: Evidence): Wrapper | undefined {
+    let best: Wrapper | undefined;
+    let bestScore = Number.NEGATIVE_INFINITY;
+    const receiverName = evidence.receiverName?.toLowerCase();
+    for (const w of list) {
+      const ev = this.valueAt(file, rec.args, w.event);
+      let score = ev === undefined ? -1000 : 0;
+      if (w.file === file) score += 1_000_000;
+      else if (evidence.origin && w.file === evidence.origin) score += 100_000;
+      if (receiverName && [w.owner, ...(w.ownerTypes ?? [])].some((o) => o?.toLowerCase() === receiverName)) score += 8;
+      if (ev && w.event.nameKeys?.length && this.object(file, ev)) score += 4;
+      score += proximity(w.file, file);
+      if (score > bestScore) {
+        best = w;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  /** Something that reads as an event name: a string, template, constant or registry member. */
+  private nameLike(file: FileSummary, val: Val): boolean {
+    const u = unwrapLocal(val);
+    switch (u.k) {
+      case "str":
+      case "tpl":
+      case "concat":
+      case "unres":
+        return true;
+      case "ref":
+        return u.path.length > 0 || this.project.stringOf(file, u) !== undefined;
+      case "this":
+        return u.path.length >= 2;
+      default:
+        return false;
+    }
+  }
+
+  /** The argument (or a property of an object argument) at `p`. */
+  valueAt(file: FileSummary, args: readonly Val[], p: ArgPath): Val | undefined {
+    let v: Val | undefined;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i]!;
+      if (a.k === "spread") {
+        // `fn(...args)` forwards a rest parameter: argument p is the wrapper's parameter index + (p - i).
+        const inner = unwrapLocal(a.val);
+        if (inner.k === "rest" && p.arg >= i) v = { k: "param", fn: inner.fn, index: inner.index + p.arg - i, path: [], s: a.s, e: a.e };
+        break;
+      }
+      if (i === p.arg) {
+        v = a;
+        break;
+      }
+    }
+    if (!v || p.property === undefined) return v;
+    const u = unwrapLocal(v);
+    if (u.k === "param") return { ...u, path: [...u.path, p.property] };
+    const obj = this.object(file, v);
+    if (!obj) {
+      // A literal of another type can't carry the key (`track("x")` vs a `track({ event })` wrapper);
+      // a variable holding the object can, with an unknown value.
+      if (["str", "tpl", "concat", "num", "bool", "null", "arr", "fn"].includes(u.k)) return undefined;
+      return { k: "dyn", kind: "unknown", s: v.s, e: v.e };
+    }
+    const found = objectKey(obj, p.property);
+    if (found) return found;
+    // Not in the literal: absent, unless a spread we can't see might supply it.
+    const hidden = obj.open || obj.spreads.some((sp) => !["obj", "param", "ref"].includes(unwrapLocal(sp).k));
+    return hidden ? { k: "dyn", kind: "unknown", s: obj.s, e: obj.e } : undefined;
+  }
+
+  /** An object literal value, following constants. */
+  object(file: FileSummary, val: Val): (Val & { k: "obj" }) | undefined {
+    const u = unwrapLocal(val);
+    if (u.k === "obj") return u;
+    if (u.k !== "ref") return undefined;
+    const d = this.project.deref(file, u);
+    return d && "file" in d && d.val.k === "obj" ? d.val : undefined;
+  }
+}
+
+function specOf(w: Wrapper, rank: number): CallSpec {
+  return { event: w.event, properties: w.properties, destinations: w.destinations, via: w.via, wrapper: w, rank };
+}
+
+/** What a wrapper resolves to, for detecting the end of discovery. */
+function fingerprint(w: Wrapper | undefined): string {
+  return w ? JSON.stringify([w.event, w.properties, [...w.destinations].sort(), w.via]) : "";
+}
+
+interface Evidence {
+  /** Receiver text plus the factory that produced it, e.g. "useTelemetry telemetry". */
+  receiver: string;
+  /** Last segment of the receiver, compared with class and interface names. */
+  receiverName?: string;
+  /** Import path of the receiver or function. */
+  source: string;
+  /** The module the receiver's factory was imported from. */
+  origin?: FileSummary;
+  /** The callee is the factory's result itself, so a wrapper of any name in `origin` can be it. */
+  anyName?: boolean;
+}
+
+/** The wrapper defined nearest to the call: same file, then closest by path. */
+function pick(list: Wrapper[] | undefined, from: FileSummary): Wrapper | undefined {
+  if (!list?.length) return undefined;
+  let best: Wrapper | undefined;
+  let bestScore = -1;
+  for (const w of list) {
+    const score = w.file === from ? Number.MAX_SAFE_INTEGER : proximity(w.file, from);
+    if (score > bestScore) {
+      best = w;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/**
+ * Directory closeness: shared leading directories weigh most, shared
+ * directory names anywhere (`frontend`, `server`) break ties between
+ * sibling packages.
+ */
+function proximity(a: FileSummary, b: FileSummary): number {
+  if (a.repo !== b.repo) return 0;
+  const pa = a.rel.split("/").slice(0, -1);
+  const pb = b.rel.split("/").slice(0, -1);
+  let prefix = 0;
+  while (prefix < pa.length && prefix < pb.length && pa[prefix] === pb[prefix]) prefix++;
+  const names = new Set(pb);
+  const overlap = pa.filter((d) => names.has(d)).length;
+  return 1 + 4 * prefix + overlap;
+}
+
+function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+export function normalizeCallee(callee: string): string {
+  return callee.replace(/\?\./g, ".").replace(/!/g, "").replace(/\s+/g, "");
+}
+
+/** Leaves of a value through locals and alternatives (`a ? b : c`, `a ?? b`). */
+function leaves(v: Val, out: Val[], depth = 0): Val[] {
+  if (depth > 6) return out;
+  if (v.k === "local") leaves(v.val, out, depth + 1);
+  else if (v.k === "alt") for (const o of v.options) leaves(o, out, depth + 1);
+  else out.push(v);
+  return out;
+}
+
+/**
+ * Which parameter of `fnId` a value comes from. For
+ * `typeof e === "string" ? e : e.name` this is parameter `e` with name key
+ * "name", so call sites passing event objects still resolve.
+ */
+export function paramFlow(v: Val, fnId: number): { index: number; path: string[]; nameKeys: string[] } | undefined {
+  const params = leaves(v, []).filter((l): l is Val & { k: "param" } => l.k === "param" && l.fn === fnId);
+  if (!params.length) return undefined;
+  const primary = params.reduce((a, b) => (b.path.length < a.path.length ? b : a));
+  const nameKeys = params
+    .filter((p) => p.index === primary.index && p.path.length === primary.path.length + 1 && primary.path.every((k, i) => p.path[i] === k))
+    .map((p) => p.path.at(-1)!);
+  return { index: primary.index, path: primary.path, nameKeys };
+}
+
+function propsFlow(v: Val, fnId: number): ArgPath | undefined {
+  for (const leaf of leaves(v, [])) {
+    if (leaf.k === "param" && leaf.fn === fnId && leaf.path.length <= 1) return { arg: leaf.index, property: leaf.path[0] };
+    if (leaf.k === "obj")
+      for (const sp of leaf.spreads) {
+        const inner = propsFlow(sp, fnId);
+        if (inner) return inner;
+      }
+  }
+  return undefined;
+}
+
+/** True when a value is (or may be) a parameter: such calls are a wrapper's plumbing, not call sites. */
+export function isParamFlow(v: Val): boolean {
+  return leaves(v, []).some((l) => l.k === "param" || l.k === "rest");
+}

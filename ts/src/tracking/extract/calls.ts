@@ -1,0 +1,152 @@
+import { createHash } from "node:crypto";
+import type { EventNameRef, PropertyRef, SourceLocation, TrackingCall, ValueKind } from "../types.js";
+import type { Project } from "./symbols.js";
+import { position, unwrapLocal, type CallRecord, type FileSummary, type Val } from "./values.js";
+import { isParamFlow, type CallSpec, type Wrappers } from "./wrappers.js";
+
+const MAX_EXPRESSION = 200;
+const MAX_LITERAL = 200;
+
+export function callId(loc: SourceLocation): string {
+  return createHash("sha1").update(`${loc.repo}:${loc.file}:${loc.line}:${loc.column}`).digest("hex").slice(0, 16);
+}
+
+export function locationOf(file: FileSummary, offset: number): SourceLocation {
+  return { repo: file.repo, file: file.rel, ...position(file.lineStarts, offset) };
+}
+
+/**
+ * Turn a matched call into a TrackingCall, or undefined when it sends no
+ * event (an optional event prop left out) or only forwards a parameter (the
+ * body of a wrapper, whose own call sites are reported instead).
+ */
+export function buildCall(
+  project: Project,
+  wrappers: Wrappers,
+  file: FileSummary,
+  source: string,
+  rec: CallRecord,
+  spec: CallSpec,
+): TrackingCall | undefined {
+  const ev = wrappers.valueAt(file, rec.args, spec.event);
+  if (!ev || isParamFlow(ev)) return undefined;
+  const text = (v: Val) => collapse(source.slice(v.s, v.e));
+  const event = eventName(project, file, ev, spec.event.nameKeys ?? [], text);
+
+  let props: Val | undefined;
+  let exclude: string | undefined;
+  if (spec.properties) {
+    props = wrappers.valueAt(file, rec.args, spec.properties);
+    // `logEvent(ev)` sending `ev.type` as the name and `ev` as properties: the name isn't a property.
+    if (spec.properties.property === undefined && spec.properties.arg === spec.event.arg) exclude = spec.event.property;
+  } else if (spec.event.property !== undefined) {
+    // `logEvent({ type: "X", plan: "pro" })`: the other keys of the object are the properties.
+    props = wrappers.valueAt(file, rec.args, { arg: spec.event.arg });
+    exclude = spec.event.property;
+  } else {
+    // The wrapper's handling of properties wasn't visible (e.g. they go through a sanitiser):
+    // an object literal right after the name is still what the caller sends.
+    const next = wrappers.valueAt(file, rec.args, { arg: spec.event.arg + 1 });
+    if (next && unwrapLocal(next).k === "obj") props = next;
+  }
+  const { properties, open } = propertiesOf(wrappers, file, props, exclude);
+  const location = locationOf(file, rec.at);
+  return {
+    id: callId(location),
+    location,
+    callee: rec.callee,
+    via: [...spec.via],
+    destinations: [...new Set(spec.destinations)].sort(),
+    event,
+    properties,
+    propertiesOpen: open,
+    isTest: file.isTest,
+  };
+}
+
+function eventName(project: Project, file: FileSummary, val: Val, nameKeys: string[], text: (v: Val) => string): EventNameRef {
+  const expression = text(val);
+  const u = unwrapLocal(val);
+  if (u.k === "str" && val.k === "str") return { kind: "literal", name: u.v };
+  if (u.k === "tpl" || u.k === "concat") {
+    const parts = u.k === "tpl" ? interleave(u.quasis, u.exprs) : u.parts;
+    // Interpolations that are constants are filled in; the rest become `*`.
+    const pattern = parts
+      .map((p) => (typeof p === "string" ? p : (project.stringOf(file, p)?.value ?? "*")))
+      .join("")
+      .replace(/\*+/g, "*");
+    return { kind: "template", expression, pattern };
+  }
+  if (u.k === "str" || u.k === "ref" || u.k === "obj" || u.k === "new") {
+    const resolved = resolveName(project, file, val, nameKeys);
+    return resolved
+      ? { kind: "reference", expression, name: resolved.value, definedAt: locationOf(resolved.file, resolved.at) }
+      : { kind: "reference", expression };
+  }
+  if (u.k === "unres" || u.k === "this") return { kind: "reference", expression };
+  return { kind: "dynamic", expression };
+}
+
+function resolveName(project: Project, file: FileSummary, val: Val, nameKeys: string[]) {
+  const direct = project.stringOf(file, val);
+  if (direct) return direct;
+  // Event-definition objects: `track(EVENTS.SIGNED_UP)` where the wrapper reads `.name`.
+  const d = project.deref(file, val);
+  if (!d || !("file" in d) || d.val.k !== "obj") return undefined;
+  for (const key of nameKeys) {
+    const v = d.val.props.get(key);
+    const s = v && project.stringOf(d.file, v);
+    if (s) return s;
+  }
+  return undefined;
+}
+
+function interleave(quasis: string[], exprs: Val[]): (string | Val)[] {
+  const out: (string | Val)[] = [];
+  quasis.forEach((q, i) => {
+    out.push(q);
+    if (exprs[i]) out.push(exprs[i]);
+  });
+  return out;
+}
+
+function propertiesOf(wrappers: Wrappers, file: FileSummary, val: Val | undefined, exclude: string | undefined): { properties: PropertyRef[]; open: boolean } {
+  if (!val) return { properties: [], open: false };
+  const obj = wrappers.object(file, val);
+  // A variable or call result: the properties exist but aren't visible here.
+  if (!obj) return { properties: [], open: unwrapLocal(val).k !== "null" };
+  const properties: PropertyRef[] = [];
+  for (const [name, v] of obj.props) {
+    if (name === exclude) continue;
+    properties.push(propertyRef(name, v));
+  }
+  return { properties, open: obj.open || obj.spreads.length > 0 };
+}
+
+/** Literal kinds only: identifiers and other expressions are "unknown", as the contract says. */
+function propertyRef(name: string, v: Val): PropertyRef {
+  switch (v.k) {
+    case "str":
+      return v.v.length <= MAX_LITERAL ? { name, valueKind: "string", literal: v.v } : { name, valueKind: "string" };
+    case "num":
+      return { name, valueKind: "number", literal: v.v };
+    case "bool":
+      return { name, valueKind: "boolean", literal: v.v };
+    case "null":
+      return { name, valueKind: "null", literal: null };
+    case "tpl":
+    case "concat":
+      return { name, valueKind: "string" };
+    case "obj":
+      return { name, valueKind: "object" };
+    case "arr":
+      return { name, valueKind: "array" };
+    default:
+      return { name, valueKind: "unknown" satisfies ValueKind };
+  }
+}
+
+function collapse(text: string): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length > MAX_EXPRESSION ? `${t.slice(0, MAX_EXPRESSION - 1)}…` : t;
+}

@@ -1,0 +1,1323 @@
+import {
+  parseSync,
+  visitorKeys,
+  type BindingPattern,
+  type CallExpression,
+  type Class,
+  type Expression,
+  type Function as FunctionNode,
+  type JSXOpeningElement,
+  type ArrowFunctionExpression,
+  type Node,
+  type ObjectExpression,
+  type ParamPattern,
+  type PropertyKey,
+  type Statement,
+  type TSEnumDeclaration,
+  type TSTypeAnnotation,
+  type VariableDeclarator,
+} from "oxc-parser";
+import { extractScripts } from "./files.js";
+import { GTAG, isServerPackage, isSinkFunction, isSinkMethod, sdkForGlobal, sdkForPackage, type Destination } from "./sdks.js";
+import {
+  lineStartsOf,
+  type CallRecord,
+  type ExportEntry,
+  type FileSummary,
+  type FnInfo,
+  type IdentBind,
+  type Receiver,
+  type Target,
+  type TopBinding,
+  type Val,
+} from "./values.js";
+
+export interface FileRef {
+  repo: string;
+  rel: string;
+  abs: string;
+  isTest: boolean;
+}
+
+export interface AnalyzeOptions {
+  /**
+   * "index": symbols, exports and wrapper candidates (calls that use a
+   * parameter). "calls": additionally record every call `want` accepts.
+   */
+  mode: "index" | "calls";
+  want?: (target: Target, name: string) => boolean;
+}
+
+export type AnalyzeResult = { ok: true; summary: FileSummary } | { ok: false; error: string };
+
+/** Parse one file and summarise what the extractor needs from it. Never throws for bad input. */
+export function analyzeFile(file: FileRef, text: string, options: AnalyzeOptions): AnalyzeResult {
+  let code = text;
+  let filename = file.abs;
+  if (/\.(vue|svelte)$/.test(file.abs)) {
+    const scripts = extractScripts(text);
+    if (!scripts) return { ok: true, summary: emptySummary(file, text) };
+    code = scripts.code;
+    filename = `${file.abs}.${scripts.lang}`;
+  }
+  let result;
+  try {
+    result = parseSync(filename, code, { preserveParens: false, sourceType: "unambiguous" });
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+  const errors = result.errors.filter((e) => e.severity === "Error");
+  if (errors.length) return { ok: false, error: errors[0]!.message };
+  const analyzer = new Analyzer(file, code, options);
+  analyzer.run(result.program.body);
+  return { ok: true, summary: analyzer.summary };
+}
+
+function emptySummary(file: FileRef, text: string): FileSummary {
+  return {
+    ...file,
+    lineStarts: lineStartsOf(text),
+    top: new Map(),
+    exports: new Map(),
+    stars: [],
+    fns: new Map(),
+    calls: [],
+    sdkImports: new Set(),
+    sdkServer: new Set(),
+    classes: new Map(),
+  };
+}
+
+// ── Scopes ─────────────────────────────────────────────────────────────────
+
+interface Binding {
+  k: "const" | "let" | "param" | "fn" | "class" | "import" | "other";
+  scope: Scope;
+  top: boolean;
+  init?: Expression | TSEnumDeclaration;
+  /** Destructuring path into `init`. */
+  path?: string[];
+  val?: Val | null;
+  param?: { fn: number; index: number; path: string[]; rest: boolean };
+  fnNode?: FunctionNode | ArrowFunctionExpression;
+  source?: string;
+  imported?: string;
+  types?: string[];
+  sdk?: Destination | null;
+}
+
+interface Scope {
+  parent: Scope | undefined;
+  vars: Map<string, Binding>;
+}
+
+interface ClassCtx {
+  name: string;
+  /** Superclass and implemented interfaces: `class TelemetryService implements Telemetry`. */
+  types: string[];
+  fields: Map<string, { sdk?: Destination; classes: string[] }>;
+  pending: { rec: CallRecord; method: string; field: string; recvText: string }[];
+}
+
+interface ThisCtx {
+  owner?: string;
+  cls?: ClassCtx;
+}
+
+interface FnMeta {
+  name?: string;
+  owner?: string;
+  ownerTypes?: string[];
+  display: string;
+}
+
+const TS_EXPRESSIONS = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression",
+  "TSExportAssignment",
+]);
+const MAX_DEPTH = 12;
+const MAX_ARGS = 6;
+/** Calls whose result is the object passed in: lets `Object.freeze({...})` and `defineEvents({...})` registries resolve. */
+const PASS_THROUGH = /^(Object\.(freeze|seal)|define[A-Z]\w*)$/;
+/** Higher-order components that return the component they're given. */
+const COMPONENT_WRAPPERS = /^((React\.)?(forwardRef|memo)|observer)$/;
+
+type Fn = FunctionNode | ArrowFunctionExpression;
+
+class Analyzer {
+  readonly summary: FileSummary;
+  private readonly module: Scope = { parent: undefined, vars: new Map() };
+  private readonly fnStack: number[] = [];
+  private readonly thisStack: ThisCtx[] = [];
+  private readonly meta = new Map<number, FnMeta>();
+
+  constructor(
+    file: FileRef,
+    code: string,
+    private readonly options: AnalyzeOptions,
+  ) {
+    this.summary = emptySummary(file, code);
+  }
+
+  run(body: Statement[]): void {
+    this.hoist(body, this.module);
+    for (const stmt of body) this.visit(stmt, this.module);
+    this.collectTop();
+    this.collectExports(body);
+  }
+
+  // ── Declarations ─────────────────────────────────────────────────────────
+
+  private hoist(statements: readonly Node[], scope: Scope): void {
+    for (const stmt of statements) {
+      let decl: Node | null = stmt;
+      if (stmt.type === "ExportNamedDeclaration") decl = stmt.declaration;
+      else if (stmt.type === "ExportDefaultDeclaration") {
+        const d = stmt.declaration;
+        decl = (d.type === "FunctionDeclaration" || d.type === "ClassDeclaration") && d.id ? d : null;
+      }
+      if (!decl) continue;
+      switch (decl.type) {
+        case "VariableDeclaration":
+          // `declare const analytics: ...` describes a global; it stays free so globals are recognised.
+          if (decl.declare) break;
+          for (const d of decl.declarations) this.bindDeclarator(d, decl.kind === "const", scope);
+          break;
+        case "FunctionDeclaration":
+          if (decl.id) this.bind(scope, decl.id.name, { k: "fn", fnNode: decl });
+          break;
+        case "ClassDeclaration":
+          if (decl.id) this.bind(scope, decl.id.name, { k: "class" });
+          break;
+        case "TSEnumDeclaration":
+          this.bind(scope, decl.id.name, { k: "const", init: decl });
+          break;
+        case "ImportDeclaration": {
+          const source = decl.source.value;
+          this.noteImport(source);
+          for (const spec of decl.specifiers) {
+            const imported =
+              spec.type === "ImportDefaultSpecifier"
+                ? "default"
+                : spec.type === "ImportNamespaceSpecifier"
+                  ? "*"
+                  : spec.imported.type === "Literal"
+                    ? spec.imported.value
+                    : spec.imported.name;
+            this.bind(scope, spec.local.name, { k: "import", source, imported });
+          }
+          break;
+        }
+        case "TSImportEqualsDeclaration": {
+          const ref = decl.moduleReference;
+          if (ref.type === "TSExternalModuleReference") {
+            this.noteImport(ref.expression.value);
+            this.bind(scope, decl.id.name, { k: "import", source: ref.expression.value, imported: "*" });
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  private bind(scope: Scope, name: string, b: Omit<Binding, "scope" | "top">): void {
+    scope.vars.set(name, { ...b, scope, top: scope === this.module });
+  }
+
+  private bindDeclarator(d: VariableDeclarator, isConst: boolean, scope: Scope): void {
+    const init = d.init ? unwrap(d.init) : undefined;
+    const required = init && requireSource(init);
+    if (required !== undefined) {
+      this.noteImport(required);
+      if (d.id.type === "Identifier") this.bind(scope, d.id.name, { k: "import", source: required, imported: "*" });
+      else if (d.id.type === "ObjectPattern")
+        for (const p of d.id.properties) {
+          const key = p.type === "Property" ? keyName(p.key, p.computed) : undefined;
+          const local = p.type === "Property" ? patternName(p.value) : undefined;
+          if (key && local) this.bind(scope, local, { k: "import", source: required, imported: key });
+        }
+      return;
+    }
+    if (d.id.type === "Identifier") {
+      const fn = init && (isFunction(init) ? init : componentOf(init));
+      if (isConst && fn) {
+        this.bind(scope, d.id.name, { k: "fn", fnNode: fn });
+        return;
+      }
+      this.bind(scope, d.id.name, {
+        k: isConst ? "const" : "let",
+        init: d.init ?? undefined,
+        types: typeNames(d.id.typeAnnotation),
+      });
+      return;
+    }
+    this.bindPattern(d.id, isConst ? "const" : "let", scope, d.init ?? undefined, []);
+  }
+
+  private bindPattern(p: BindingPattern, k: "const" | "let" | "other", scope: Scope, init: Expression | undefined, path: string[]): void {
+    switch (p.type) {
+      case "Identifier":
+        this.bind(scope, p.name, k === "other" ? { k } : { k, init, path, types: typeNames(p.typeAnnotation) });
+        break;
+      case "AssignmentPattern":
+        this.bindPattern(p.left, k, scope, init, path);
+        break;
+      case "ObjectPattern":
+        for (const prop of p.properties) {
+          if (prop.type === "RestElement") this.bindPattern(prop.argument, "other", scope, undefined, []);
+          else {
+            const key = keyName(prop.key, prop.computed);
+            this.bindPattern(prop.value, key === undefined ? "other" : k, scope, init, key === undefined ? [] : [...path, key]);
+          }
+        }
+        break;
+      case "ArrayPattern":
+        for (const el of p.elements) if (el) this.bindPattern(el.type === "RestElement" ? el.argument : el, "other", scope, undefined, []);
+        break;
+    }
+  }
+
+  private bindParams(fn: Fn, scope: Scope): void {
+    let index = 0;
+    for (const p of fn.params as ParamPattern[]) {
+      if (index === 0 && p.type === "Identifier" && p.name === "this") continue;
+      if (p.type === "RestElement") {
+        if (p.argument.type === "Identifier")
+          this.bind(scope, p.argument.name, { k: "param", param: { fn: fn.start, index, path: [], rest: true } });
+        else if (p.argument.type === "ArrayPattern")
+          p.argument.elements.forEach((el, j) => {
+            if (el && el.type !== "RestElement") this.bindParam(el, fn.start, index + j, [], scope);
+          });
+        else this.bindPattern(p.argument, "other", scope, undefined, []);
+      } else if (p.type === "TSParameterProperty") this.bindParam(p.parameter, fn.start, index, [], scope);
+      else this.bindParam(p, fn.start, index, [], scope);
+      index++;
+    }
+  }
+
+  private bindParam(p: BindingPattern, fn: number, index: number, path: string[], scope: Scope): void {
+    switch (p.type) {
+      case "Identifier":
+        this.bind(scope, p.name, { k: "param", param: { fn, index, path, rest: false }, types: typeNames(p.typeAnnotation) });
+        break;
+      case "AssignmentPattern":
+        this.visit(p.right, scope);
+        this.bindParam(p.left, fn, index, path, scope);
+        break;
+      case "ObjectPattern":
+        for (const prop of p.properties) {
+          const key = prop.type === "Property" ? keyName(prop.key, prop.computed) : undefined;
+          if (prop.type === "Property" && key !== undefined) this.bindParam(prop.value, fn, index, [...path, key], scope);
+          else this.bindPattern(prop.type === "RestElement" ? prop.argument : prop.value, "other", scope, undefined, []);
+        }
+        break;
+      case "ArrayPattern":
+        this.bindPattern(p, "other", scope, undefined, []);
+        break;
+    }
+  }
+
+  private lookup(scope: Scope, name: string): Binding | undefined {
+    for (let s: Scope | undefined = scope; s; s = s.parent) {
+      const b = s.vars.get(name);
+      if (b) return b;
+    }
+    return undefined;
+  }
+
+  private noteImport(source: string): void {
+    const dest = sdkForPackage(source);
+    if (!dest) return;
+    this.summary.sdkImports.add(dest);
+    if (isServerPackage(source)) this.summary.sdkServer.add(dest);
+  }
+
+  // ── Walk ─────────────────────────────────────────────────────────────────
+
+  private visit(node: Node, scope: Scope): void {
+    switch (node.type) {
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+        this.visitFunction(node, scope, node.id?.name);
+        return;
+      case "ArrowFunctionExpression":
+        this.visitFunction(node, scope, undefined);
+        return;
+      case "ClassDeclaration":
+      case "ClassExpression":
+        this.visitClass(node, scope, undefined);
+        return;
+      case "VariableDeclarator":
+        if (node.id.type !== "Identifier") this.visitPatternDefaults(node.id, scope);
+        if (node.init) this.visitNamed(node.init, scope, node.id.type === "Identifier" ? node.id.name : undefined, undefined);
+        return;
+      case "ObjectExpression":
+        this.visitObject(node, scope, undefined);
+        return;
+      case "AssignmentExpression":
+        this.visitAssignment(node.left, node.right, scope);
+        return;
+      case "CallExpression":
+        this.onCall(node, scope);
+        break;
+      case "JSXOpeningElement":
+        this.onJsx(node, scope);
+        break;
+      case "ImportExpression":
+        if (node.source.type === "Literal" && typeof node.source.value === "string") this.noteImport(node.source.value);
+        break;
+      case "ExportDefaultDeclaration":
+        this.visitNamed(node.declaration as Expression, scope, "default", undefined);
+        return;
+      case "BlockStatement":
+      case "StaticBlock":
+        this.visitStatements(node.body, scope);
+        return;
+      case "SwitchStatement": {
+        this.visit(node.discriminant, scope);
+        const inner = this.child(scope);
+        this.hoist(node.cases.flatMap((c) => c.consequent), inner);
+        for (const c of node.cases) {
+          if (c.test) this.visit(c.test, inner);
+          for (const s of c.consequent) this.visit(s, inner);
+        }
+        return;
+      }
+      case "ForStatement":
+      case "ForInStatement":
+      case "ForOfStatement": {
+        const inner = this.child(scope);
+        const decl = node.type === "ForStatement" ? node.init : node.left;
+        if (decl && decl.type === "VariableDeclaration")
+          for (const d of decl.declarations) this.bindPattern(d.id, "other", inner, undefined, []);
+        this.visitChildren(node, inner);
+        return;
+      }
+      case "CatchClause": {
+        const inner = this.child(scope);
+        if (node.param) this.bindPattern(node.param, "other", inner, undefined, []);
+        this.visit(node.body, inner);
+        return;
+      }
+      case "ImportDeclaration":
+      case "TSModuleDeclaration":
+        return;
+    }
+    if (node.type.startsWith("TS") && !TS_EXPRESSIONS.has(node.type)) return;
+    this.visitChildren(node, scope);
+  }
+
+  private visitChildren(node: Node, scope: Scope): void {
+    const keys = visitorKeys[node.type];
+    if (!keys) return;
+    const record = node as unknown as Record<string, unknown>;
+    for (const key of keys) {
+      const child = record[key];
+      if (Array.isArray(child)) {
+        for (const c of child) if (c && typeof c === "object" && "type" in c) this.visit(c as Node, scope);
+      } else if (child && typeof child === "object" && "type" in child) this.visit(child as Node, scope);
+    }
+  }
+
+  private visitStatements(body: readonly Node[], scope: Scope): void {
+    const inner = body.some(isDeclaration) ? this.child(scope) : scope;
+    if (inner !== scope) this.hoist(body, inner);
+    for (const stmt of body) this.visit(stmt, inner);
+  }
+
+  private visitPatternDefaults(p: BindingPattern, scope: Scope): void {
+    if (p.type === "AssignmentPattern") {
+      this.visit(p.right, scope);
+      this.visitPatternDefaults(p.left, scope);
+    } else if (p.type === "ObjectPattern") {
+      for (const prop of p.properties) this.visitPatternDefaults(prop.type === "RestElement" ? prop.argument : prop.value, scope);
+    } else if (p.type === "ArrayPattern") {
+      for (const el of p.elements) if (el) this.visitPatternDefaults(el.type === "RestElement" ? el.argument : el, scope);
+    }
+  }
+
+  private child(scope: Scope): Scope {
+    return { parent: scope, vars: new Map() };
+  }
+
+  /** Visit an expression that a parent names: `const x = () => {}`, `{ x() {} }`, `this.x = function () {}`. */
+  private visitNamed(node: Node, scope: Scope, name: string | undefined, owner: string | undefined, thisCtx?: ThisCtx): void {
+    const inner = unwrap(node as Expression);
+    if (isFunction(inner)) {
+      // The name callers use: the binding's, except for `export default function name() {}`.
+      const own = inner.type === "ArrowFunctionExpression" ? undefined : inner.id?.name;
+      this.visitFunction(inner, scope, name === "default" ? (own ?? name) : (name ?? own), owner, thisCtx);
+    }
+    else if (inner.type === "ObjectExpression") this.visitObject(inner, scope, name);
+    else if (inner.type === "ClassExpression" || inner.type === "ClassDeclaration") this.visitClass(inner, scope, name);
+    else this.visit(node, scope);
+  }
+
+  private visitObject(node: ObjectExpression, scope: Scope, owner: string | undefined): void {
+    for (const prop of node.properties) {
+      if (prop.type === "SpreadElement") {
+        this.visit(prop.argument, scope);
+        continue;
+      }
+      if (prop.computed) this.visit(prop.key as Node, scope);
+      const name = keyName(prop.key, prop.computed);
+      const value = unwrap(prop.value);
+      if (isFunction(value) && value.type === "FunctionExpression")
+        this.visitFunction(value, scope, name ?? value.id?.name, owner, { owner });
+      else this.visitNamed(prop.value, scope, name, owner);
+    }
+  }
+
+  private visitAssignment(left: Node, right: Expression, scope: Scope): void {
+    const cls = this.thisStack.at(-1)?.cls;
+    if (left.type === "MemberExpression" && !left.computed && left.property.type === "Identifier") {
+      const target = unwrap(left.object);
+      if (target.type === "ThisExpression" && cls) {
+        const field = cls.fields.get(left.property.name) ?? { classes: [] };
+        field.sdk ??= this.sdkOf(right, scope);
+        const v = unwrap(right);
+        if (v.type === "NewExpression" && v.callee.type === "Identifier") field.classes.push(v.callee.name);
+        cls.fields.set(left.property.name, field);
+      }
+      this.visit(left.object, scope);
+      this.visitNamed(right, scope, left.property.name, exprText(target));
+      return;
+    }
+    this.visit(left, scope);
+    this.visit(right, scope);
+  }
+
+  private visitFunction(fn: Fn, scope: Scope, name: string | undefined, owner?: string, thisCtx?: ThisCtx): void {
+    const id = fn.start;
+    const ownerTypes = thisCtx?.cls && thisCtx.cls.name === owner && thisCtx.cls.types.length ? thisCtx.cls.types : undefined;
+    this.meta.set(id, { name, owner, ownerTypes, display: owner && name ? `${owner}.${name}` : (name ?? "(anonymous)") });
+    const inner = this.child(scope);
+    this.bindParams(fn, inner);
+    const isArrow = fn.type === "ArrowFunctionExpression";
+    if (!isArrow) this.thisStack.push(thisCtx ?? {});
+    this.fnStack.push(id);
+    const body = fn.body;
+    if (body && body.type === "BlockStatement") {
+      this.hoist(body.body, inner);
+      for (const stmt of body.body) this.visit(stmt, inner);
+    } else if (body) this.visit(body, inner);
+    this.fnStack.pop();
+    if (!isArrow) this.thisStack.pop();
+  }
+
+  private visitClass(node: Class, scope: Scope, hint: string | undefined): void {
+    const name = node.id?.name ?? hint ?? "(class)";
+    for (const d of node.decorators) this.visit(d, scope);
+    if (node.superClass) this.visit(node.superClass, scope);
+    const types: string[] = [];
+    if (node.superClass?.type === "Identifier") types.push(node.superClass.name);
+    for (const i of node.implements ?? []) if (i.expression.type === "Identifier") types.push(i.expression.name);
+    const ctx: ClassCtx = { name, types, fields: new Map(), pending: [] };
+    if (node.id) this.summary.classes.set(name, types);
+    const field = (key: string) => {
+      const f = ctx.fields.get(key) ?? { classes: [] };
+      ctx.fields.set(key, f);
+      return f;
+    };
+    // Field evidence first: methods may use `this.client` before the declaration that types it.
+    for (const m of node.body.body) {
+      if (m.type === "PropertyDefinition" || m.type === "AccessorProperty") {
+        const key = keyName(m.key, m.computed);
+        if (key === undefined) continue;
+        const f = field(key);
+        const types = typeNames(m.typeAnnotation);
+        f.classes.push(...types);
+        f.sdk ??= this.sdkFromTypes(types, scope) ?? (m.value ? this.sdkOf(m.value, scope) : undefined);
+        const v = m.value && unwrap(m.value);
+        if (v && v.type === "NewExpression" && v.callee.type === "Identifier") f.classes.push(v.callee.name);
+      } else if (m.type === "MethodDefinition") {
+        const key = keyName(m.key, m.computed);
+        if (m.kind === "get" && key !== undefined && m.value.body) {
+          const ret = m.value.body.body.find((s) => s.type === "ReturnStatement");
+          if (ret?.type === "ReturnStatement" && ret.argument) field(key).sdk ??= this.sdkOf(ret.argument, scope);
+        }
+        if (m.kind === "constructor")
+          for (const p of m.value.params)
+            if (p.type === "TSParameterProperty") {
+              const param = p.parameter.type === "AssignmentPattern" ? p.parameter.left : p.parameter;
+              if (param.type !== "Identifier") continue;
+              const types = typeNames(param.typeAnnotation);
+              const f = field(param.name);
+              f.classes.push(...types);
+              f.sdk ??= this.sdkFromTypes(types, scope);
+            }
+      }
+    }
+    const thisCtx: ThisCtx = { owner: name, cls: ctx };
+    for (const m of node.body.body) {
+      if (m.type === "MethodDefinition") {
+        for (const d of m.decorators) this.visit(d, scope);
+        if (m.computed) this.visit(m.key as Node, scope);
+        this.visitFunction(m.value, scope, keyName(m.key, m.computed), name, thisCtx);
+      } else if (m.type === "PropertyDefinition" || m.type === "AccessorProperty") {
+        for (const d of m.decorators) this.visit(d, scope);
+        if (!m.value) continue;
+        this.thisStack.push(thisCtx);
+        this.visitNamed(m.value, scope, keyName(m.key, m.computed), name, thisCtx);
+        this.thisStack.pop();
+      } else if (m.type === "StaticBlock") {
+        this.thisStack.push(thisCtx);
+        this.visit(m, scope);
+        this.thisStack.pop();
+      }
+    }
+    for (const p of ctx.pending) {
+      const f = ctx.fields.get(p.field);
+      if (f?.sdk && isSinkMethod(f.sdk, p.method)) p.rec.target = { k: "sdk", dest: f.sdk, gtag: false };
+      else
+        p.rec.target = {
+          k: "member",
+          method: p.method,
+          recvText: p.recvText,
+          recv: f?.classes.length ? { k: "hint", classes: f.classes, context: p.recvText } : { k: "other", context: p.recvText },
+        };
+    }
+  }
+
+  // ── Calls ────────────────────────────────────────────────────────────────
+
+  private onCall(node: CallExpression, scope: Scope): void {
+    const callee = unwrap(node.callee);
+    let target: Target = { k: "other" };
+    let name = "";
+    let pendingField: string | undefined;
+    if (callee.type === "Identifier") {
+      name = callee.name;
+      target = this.identTarget(name, scope);
+    } else if (callee.type === "MemberExpression") {
+      const method = memberName(callee);
+      if (method !== undefined) {
+        name = method;
+        const obj = unwrap(callee.object);
+        const recvText = exprText(obj);
+        const cls = this.thisStack.at(-1)?.cls;
+        if (method === GTAG && isGlobalObject(obj, scope, this)) target = { k: "sdk", dest: "ga4", gtag: true };
+        else if (cls && obj.type === "MemberExpression" && unwrap(obj.object).type === "ThisExpression" && memberName(obj) !== undefined) {
+          pendingField = memberName(obj);
+          target = { k: "member", method, recvText, recv: { k: "other", context: recvText } };
+        } else {
+          const dest = this.sdkOf(obj, scope);
+          target =
+            dest && isSinkMethod(dest, method)
+              ? { k: "sdk", dest, gtag: false }
+              : { k: "member", method, recvText, recv: this.receiverOf(obj, scope, recvText) };
+        }
+      }
+    }
+    const rec = this.record(name, target, node.arguments.length > 0, () => ({
+      at: node.start,
+      callee: exprText(callee),
+      target,
+      args: this.summarizeArgs(node, scope),
+    }));
+    if (rec && pendingField !== undefined && target.k === "member")
+      this.thisStack.at(-1)!.cls!.pending.push({ rec, method: target.method, field: pendingField, recvText: target.recvText });
+  }
+
+  /**
+   * `<TrackedButton trackingEvent="x" plan={plan} />` passes its props as one
+   * object, so a component that forwards a prop to a sink is a wrapper and
+   * its JSX usages are call sites.
+   */
+  private onJsx(node: JSXOpeningElement, scope: Scope): void {
+    if (node.name.type !== "JSXIdentifier" || !/^[A-Z]/.test(node.name.name)) return;
+    const name = node.name.name;
+    const target = this.identTarget(name, scope);
+    this.record(name, target, node.attributes.length > 0, () => {
+      const props = new Map<string, Val>();
+      const spreads: Val[] = [];
+      for (const attr of node.attributes) {
+        if (attr.type === "JSXSpreadAttribute") {
+          spreads.push(this.summarize(attr.argument, scope, 1));
+          continue;
+        }
+        if (attr.name.type !== "JSXIdentifier") continue;
+        const v = attr.value;
+        const s = attr.start;
+        const e = attr.end;
+        if (!v) props.set(attr.name.name, { k: "bool", v: true, s, e });
+        else if (v.type === "Literal") props.set(attr.name.name, { k: "str", v: v.value, s: v.start, e: v.end });
+        else if (v.type === "JSXExpressionContainer")
+          props.set(attr.name.name, v.expression.type === "JSXEmptyExpression" ? { k: "dyn", kind: "unknown", s, e } : this.summarize(v.expression, scope, 1));
+        else props.set(attr.name.name, { k: "dyn", kind: "object", s: v.start, e: v.end });
+      }
+      return { at: node.start, callee: name, target, args: [{ k: "obj", props, spreads, open: false, s: node.start, e: node.end }] };
+    });
+  }
+
+  /**
+   * Keep a call: in "calls" mode when `want` accepts it, in "index" mode
+   * when its arguments use a parameter of an enclosing function (a flow).
+   */
+  private record(name: string, target: Target, hasArgs: boolean, build: () => CallRecord): CallRecord | undefined {
+    if (this.options.mode === "calls") {
+      if (!name || !this.options.want?.(target, name)) return undefined;
+      const rec = build();
+      this.summary.calls.push(rec);
+      return rec;
+    }
+    if (!this.fnStack.length || !hasArgs) return undefined;
+    const rec = build();
+    const ids = new Set<number>();
+    for (const a of rec.args) paramFns(a, ids, 0);
+    if (!ids.size) return undefined;
+    for (const id of ids) this.fnInfo(id).flows.push(rec);
+    return rec;
+  }
+
+  private fnInfo(id: number): FnInfo {
+    let info = this.summary.fns.get(id);
+    if (!info) {
+      const meta = this.meta.get(id) ?? { display: "(anonymous)" };
+      info = { id, name: meta.name, owner: meta.owner, ownerTypes: meta.ownerTypes, display: meta.display, at: id, flows: [] };
+      this.summary.fns.set(id, info);
+    }
+    return info;
+  }
+
+  private identTarget(name: string, scope: Scope): Target {
+    const b = this.lookup(scope, name);
+    if (!b) return name === GTAG ? { k: "sdk", dest: "ga4", gtag: true } : { k: "ident", name, bind: { k: "free" } };
+    let bind: IdentBind = { k: "other" };
+    switch (b.k) {
+      case "import": {
+        const dest = sdkForPackage(b.source!);
+        if (dest && isSinkFunction(dest, b.imported!)) return { k: "sdk", dest, gtag: false };
+        bind = { k: "import", source: b.source!, imported: b.imported! };
+        break;
+      }
+      case "fn":
+        bind = { k: "local", fnId: b.fnNode!.start };
+        break;
+      case "const":
+      case "let": {
+        const init = b.init && b.init.type !== "TSEnumDeclaration" ? unwrapAwait(b.init) : undefined;
+        if (init?.type === "CallExpression") {
+          const fn = unwrap(init.callee);
+          const root = rootIdent(fn);
+          const rb = root ? this.lookup(b.scope, root) : undefined;
+          bind = { k: "result", context: exprText(fn), source: rb?.k === "import" ? rb.source : undefined, destructured: !!b.path?.length };
+        } else if (init?.type === "MemberExpression") bind = { k: "result", context: exprText(init), destructured: !!b.path?.length };
+        break;
+      }
+    }
+    return { k: "ident", name, bind };
+  }
+
+  private receiverOf(obj: Expression, scope: Scope, recvText: string): Receiver {
+    if (obj.type === "ThisExpression") return { k: "this", owner: this.thisStack.at(-1)?.owner };
+    if (obj.type === "NewExpression" && obj.callee.type === "Identifier") return { k: "hint", classes: [obj.callee.name], context: recvText };
+    if (obj.type !== "Identifier") return { k: "other", context: recvText };
+    const b = this.lookup(scope, obj.name);
+    if (!b) return { k: "other", context: recvText };
+    if (b.k === "import") return { k: "import", source: b.source!, imported: b.imported! };
+    if (b.top && (b.k === "const" || b.k === "class" || b.k === "fn")) return { k: "local", name: obj.name };
+    const classes = [...(b.types ?? [])];
+    const init = b.init && b.init.type !== "TSEnumDeclaration" ? unwrapAwait(b.init) : undefined;
+    let context = recvText;
+    let source: string | undefined;
+    if (init?.type === "NewExpression" && init.callee.type === "Identifier") classes.push(init.callee.name);
+    else if (init?.type === "CallExpression") {
+      const fn = unwrap(init.callee);
+      context = `${exprText(fn)} ${recvText}`;
+      const root = rootIdent(fn);
+      const rb = root ? this.lookup(b.scope, root) : undefined;
+      if (rb?.k === "import") source = rb.source;
+      // Singletons: `const a = Analytics.getInstance()`.
+      if (fn.type === "MemberExpression" && root && /^[A-Z]/.test(root)) classes.push(root);
+    }
+    return classes.length ? { k: "hint", classes, context, source } : { k: "other", context, source };
+  }
+
+  private summarizeArgs(node: CallExpression, scope: Scope): Val[] {
+    return node.arguments.slice(0, MAX_ARGS).map((a) =>
+      a.type === "SpreadElement" ? { k: "spread", val: this.summarize(a.argument, scope, 0), s: a.start, e: a.end } : this.summarize(a, scope, 0),
+    );
+  }
+
+  // ── SDK evidence ─────────────────────────────────────────────────────────
+
+  /** Which SDK an expression evaluates to, from imports, globals, `new`, type annotations and initialisers. */
+  private sdkOf(node: Expression, scope: Scope, depth = 0): Destination | undefined {
+    if (depth > MAX_DEPTH) return undefined;
+    const e = unwrapAwait(node);
+    switch (e.type) {
+      case "Identifier": {
+        const b = this.lookup(scope, e.name);
+        if (!b) return sdkForGlobal(e.name);
+        if (b.k === "import") return sdkForPackage(b.source!);
+        if (b.k === "const" || b.k === "let" || b.k === "param") {
+          if (b.sdk !== undefined) return b.sdk ?? undefined;
+          b.sdk = null;
+          let dest = this.sdkFromTypes(b.types ?? [], b.scope);
+          // `const { default: posthog } = await import("posthog-js")` keeps the SDK; other destructured keys don't.
+          const whole = !b.path?.length || (b.path.length === 1 && b.path[0] === "default");
+          if (!dest && b.init && b.init.type !== "TSEnumDeclaration" && whole) dest = this.sdkOf(b.init, b.scope, depth + 1);
+          b.sdk = dest ?? null;
+          return dest;
+        }
+        return undefined;
+      }
+      case "MemberExpression": {
+        const obj = unwrap(e.object);
+        const prop = memberName(e);
+        if (prop === undefined) return undefined;
+        if (isGlobalObject(obj, scope, this)) return sdkForGlobal(prop);
+        if (prop === "default" || prop === "instance" || prop === "client") return this.sdkOf(obj, scope, depth + 1);
+        return undefined;
+      }
+      case "CallExpression": {
+        const callee = unwrap(e.callee);
+        if (callee.type === "MemberExpression") return this.sdkOf(callee.object, scope, depth + 1);
+        if (callee.type === "Identifier") {
+          const b = this.lookup(scope, callee.name);
+          if (b?.k === "fn" && b.fnNode) return this.returnsSdk(b.fnNode, depth);
+          return this.sdkOf(callee, scope, depth + 1);
+        }
+        return undefined;
+      }
+      case "NewExpression":
+        return this.sdkOf(e.callee, scope, depth + 1);
+      case "ConditionalExpression":
+        return this.sdkOf(e.consequent, scope, depth + 1) ?? this.sdkOf(e.alternate, scope, depth + 1);
+      case "LogicalExpression":
+        return this.sdkOf(e.left, scope, depth + 1) ?? this.sdkOf(e.right, scope, depth + 1);
+      case "ImportExpression":
+        return e.source.type === "Literal" && typeof e.source.value === "string" ? sdkForPackage(e.source.value) : undefined;
+      default:
+        return undefined;
+    }
+  }
+
+  /** A module-level helper like `getClient = () => client` whose returned value is an SDK client. */
+  private returnsSdk(fn: Fn, depth: number): Destination | undefined {
+    const body = fn.body;
+    if (!body) return undefined;
+    if (body.type !== "BlockStatement") return this.sdkOf(body, this.module, depth + 1);
+    for (const stmt of body.body)
+      if (stmt.type === "ReturnStatement" && stmt.argument) {
+        const dest = this.sdkOf(stmt.argument, this.module, depth + 1);
+        if (dest) return dest;
+      }
+    return undefined;
+  }
+
+  private sdkFromTypes(types: readonly string[], scope: Scope): Destination | undefined {
+    for (const t of types) {
+      const b = this.lookup(scope, t);
+      if (b?.k === "import") {
+        const dest = sdkForPackage(b.source!);
+        if (dest) return dest;
+      }
+    }
+    return undefined;
+  }
+
+  isFree(name: string, scope: Scope): boolean {
+    return !this.lookup(scope, name);
+  }
+
+  // ── Values ───────────────────────────────────────────────────────────────
+
+  private summarize(node: Expression, scope: Scope, depth: number): Val {
+    const s = node.start;
+    const e = node.end;
+    if (depth > MAX_DEPTH) return { k: "dyn", kind: "unknown", s, e };
+    switch (node.type) {
+      case "Literal": {
+        const v = node.value;
+        if (typeof v === "string") return { k: "str", v, s, e };
+        if (typeof v === "number") return { k: "num", v, s, e };
+        if (typeof v === "boolean") return { k: "bool", v, s, e };
+        if (v === null && !("regex" in node && node.regex)) return { k: "null", s, e };
+        return { k: "dyn", kind: "unknown", s, e };
+      }
+      case "TemplateLiteral": {
+        const quasis = node.quasis.map((q) => q.value.cooked ?? q.value.raw);
+        if (!node.expressions.length) return { k: "str", v: quasis[0] ?? "", s, e };
+        return { k: "tpl", quasis, exprs: node.expressions.map((x) => this.summarize(x, scope, depth + 1)), s, e };
+      }
+      case "BinaryExpression": {
+        if (node.operator === "+") {
+          const parts: Val[] = [];
+          const flatten = (x: Expression): void => {
+            const u = unwrap(x);
+            if (u.type === "BinaryExpression" && u.operator === "+") {
+              flatten(u.left);
+              flatten(u.right);
+            } else parts.push(this.summarize(u, scope, depth + 1));
+          };
+          flatten(node);
+          if (parts.some((p) => p.k === "str" || p.k === "tpl")) return { k: "concat", parts, s, e };
+          return { k: "dyn", kind: "unknown", s, e };
+        }
+        const kind = /^(==|!=|===|!==|<|>|<=|>=|instanceof|in)$/.test(node.operator) ? "boolean" : "number";
+        return { k: "dyn", kind, s, e };
+      }
+      case "Identifier":
+        return this.identVal(node.name, scope, s, e);
+      case "ThisExpression":
+        return { k: "this", path: [], s, e };
+      case "MemberExpression":
+        return this.memberVal(node, scope);
+      case "ObjectExpression": {
+        const props = new Map<string, Val>();
+        const spreads: Val[] = [];
+        let open = false;
+        for (const p of node.properties) {
+          if (p.type === "SpreadElement") {
+            spreads.push(this.summarize(p.argument, scope, depth + 1));
+            continue;
+          }
+          const key = keyName(p.key, p.computed);
+          if (key === undefined) {
+            open = true;
+            continue;
+          }
+          props.set(key, p.method || p.kind !== "init" ? { k: "fn", id: p.value.start, s: p.value.start, e: p.value.end } : this.summarize(p.value, scope, depth + 1));
+        }
+        return { k: "obj", props, spreads, open, s, e };
+      }
+      case "ArrayExpression":
+        return { k: "arr", s, e };
+      case "ConditionalExpression":
+        return { k: "alt", options: [this.summarize(node.consequent, scope, depth + 1), this.summarize(node.alternate, scope, depth + 1)], s, e };
+      case "LogicalExpression":
+        return { k: "alt", options: [this.summarize(node.left, scope, depth + 1), this.summarize(node.right, scope, depth + 1)], s, e };
+      case "UnaryExpression":
+        if (node.operator === "!" || node.operator === "delete") return { k: "dyn", kind: "boolean", s, e };
+        if (node.operator === "typeof") return { k: "dyn", kind: "string", s, e };
+        if ((node.operator === "-" || node.operator === "+") && node.argument.type === "Literal" && typeof node.argument.value === "number")
+          return { k: "num", v: node.operator === "-" ? -node.argument.value : node.argument.value, s, e };
+        return { k: "dyn", kind: node.operator === "void" ? "unknown" : "number", s, e };
+      case "UpdateExpression":
+        return { k: "dyn", kind: "number", s, e };
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+        return { k: "fn", id: node.start, s, e };
+      case "NewExpression":
+        return node.callee.type === "Identifier" ? { k: "new", cls: node.callee.name, s, e } : { k: "dyn", kind: "object", s, e };
+      case "CallExpression": {
+        const arg = node.arguments[0];
+        const callee = exprText(unwrap(node.callee));
+        if (node.arguments.length === 1 && arg && arg.type !== "SpreadElement" && PASS_THROUGH.test(callee)) {
+          const inner = this.summarize(arg, scope, depth + 1);
+          if (unwrapVal(inner).k === "obj") return inner;
+        }
+        const component = componentOf(node);
+        if (component) return { k: "fn", id: component.start, s, e };
+        return { k: "dyn", kind: "unknown", s, e };
+      }
+      case "TSAsExpression":
+      case "TSSatisfiesExpression":
+      case "TSNonNullExpression":
+      case "TSTypeAssertion":
+      case "TSInstantiationExpression":
+      case "ParenthesizedExpression":
+      case "ChainExpression":
+        return this.summarize(node.expression, scope, depth);
+      default:
+        return { k: "dyn", kind: "unknown", s, e };
+    }
+  }
+
+  private identVal(name: string, scope: Scope, s: number, e: number): Val {
+    const b = this.lookup(scope, name);
+    if (!b) return { k: "dyn", kind: "unknown", s, e };
+    if (b.top) return b.k === "let" || b.k === "other" || b.k === "param" ? { k: "dyn", kind: "unknown", s, e } : { k: "ref", root: name, path: [], s, e };
+    switch (b.k) {
+      case "param":
+        return b.param!.rest
+          ? { k: "rest", fn: b.param!.fn, index: b.param!.index, s, e }
+          : { k: "param", fn: b.param!.fn, index: b.param!.index, path: b.param!.path, s, e };
+      case "const":
+        return { k: "local", val: this.constVal(b), s, e };
+      case "fn":
+        return { k: "fn", id: b.fnNode!.start, s, e };
+      default:
+        return { k: "dyn", kind: "unknown", s, e };
+    }
+  }
+
+  private memberVal(node: Expression & { type: "MemberExpression" }, scope: Scope): Val {
+    const s = node.start;
+    const e = node.end;
+    const path: string[] = [];
+    let cur: Expression = node;
+    while (cur.type === "MemberExpression") {
+      const key = memberName(cur);
+      if (key === undefined) return { k: "dyn", kind: "unknown", s, e };
+      path.unshift(key);
+      cur = unwrap(cur.object);
+    }
+    if (cur.type === "ThisExpression") return { k: "this", path, s, e };
+    if (cur.type !== "Identifier") return { k: "dyn", kind: "unknown", s, e };
+    const b = this.lookup(scope, cur.name);
+    // A member of an unknown global (`EVENTS.X` with no declaration) is still a reference, just unresolvable.
+    if (!b) return { k: "unres", s, e };
+    const root = this.identVal(cur.name, scope, cur.start, cur.end);
+    if (root.k === "dyn" && b.k !== "const") return { k: "dyn", kind: "unknown", s, e };
+    const resolved = selectPath(root, path, s, e);
+    return resolved.k === "local" || resolved.k === "ref" || resolved.k === "param" || resolved.k === "unres"
+      ? resolved
+      : { k: "local", val: resolved, s, e };
+  }
+
+  private constVal(b: Binding): Val {
+    if (b.val) return b.val;
+    const init = b.init;
+    if (!init || b.val === null) return { k: "dyn", kind: "unknown", s: 0, e: 0 };
+    b.val = null;
+    let val = init.type === "TSEnumDeclaration" ? this.enumVal(init, b.scope) : this.summarize(init, b.scope, 1);
+    if (b.path?.length) val = selectPath(val, b.path, init.start, init.end);
+    b.val = val;
+    return val;
+  }
+
+  private enumVal(node: TSEnumDeclaration, scope: Scope): Val {
+    const props = new Map<string, Val>();
+    let next = 0;
+    for (const m of node.body.members) {
+      const key = m.id.type === "Identifier" ? m.id.name : m.id.type === "Literal" ? m.id.value : undefined;
+      if (key === undefined) continue;
+      if (m.initializer) {
+        const v = this.summarize(m.initializer, scope, 1);
+        props.set(key, v);
+        next = v.k === "num" ? v.v + 1 : Number.NaN;
+      } else {
+        props.set(key, Number.isNaN(next) ? { k: "dyn", kind: "number", s: m.start, e: m.end } : { k: "num", v: next, s: m.start, e: m.end });
+        next++;
+      }
+    }
+    return { k: "obj", props, spreads: [], open: false, s: node.start, e: node.end };
+  }
+
+  // ── Module surface ───────────────────────────────────────────────────────
+
+  private collectTop(): void {
+    for (const [name, b] of this.module.vars) {
+      let top: TopBinding;
+      switch (b.k) {
+        case "import":
+          top = { k: "import", source: b.source!, imported: b.imported! };
+          break;
+        case "fn":
+          top = { k: "fn", id: b.fnNode!.start };
+          break;
+        case "class":
+          top = { k: "class" };
+          break;
+        case "const":
+          top = { k: "const", val: this.constVal(b) };
+          break;
+        default:
+          top = { k: "var" };
+      }
+      this.summary.top.set(name, top);
+    }
+  }
+
+  private collectExports(body: Statement[]): void {
+    const { exports, top } = this.summary;
+    const setDefault = (node: Node): void => {
+      const d = unwrap(node as Expression);
+      if (d.type === "Identifier") exports.set("default", { k: "local", name: d.name });
+      else if ((d.type === "FunctionDeclaration" || d.type === "ClassDeclaration") && d.id) exports.set("default", { k: "local", name: d.id.name });
+      else {
+        top.set(
+          "default",
+          isFunction(d) ? { k: "fn", id: d.start } : d.type === "ClassDeclaration" || d.type === "ClassExpression" ? { k: "class" } : { k: "const", val: this.summarize(d, this.module, 0) },
+        );
+        exports.set("default", { k: "local", name: "default" });
+      }
+    };
+    for (const stmt of body) {
+      switch (stmt.type) {
+        case "ExportNamedDeclaration": {
+          if (stmt.exportKind === "type") break;
+          if (stmt.declaration) for (const n of declaredNames(stmt.declaration)) exports.set(n, { k: "local", name: n });
+          for (const spec of stmt.specifiers) {
+            if (spec.exportKind === "type") continue;
+            const exported = moduleExportName(spec.exported);
+            const local = moduleExportName(spec.local);
+            const entry: ExportEntry = stmt.source ? { k: "reexport", source: stmt.source.value, imported: local } : { k: "local", name: local };
+            exports.set(exported, entry);
+          }
+          break;
+        }
+        case "ExportAllDeclaration":
+          if (stmt.exportKind === "type") break;
+          if (stmt.exported) exports.set(moduleExportName(stmt.exported), { k: "ns", source: stmt.source.value });
+          else this.summary.stars.push(stmt.source.value);
+          break;
+        case "ExportDefaultDeclaration":
+          setDefault(stmt.declaration);
+          break;
+        case "TSExportAssignment":
+          setDefault(stmt.expression);
+          break;
+        case "ExpressionStatement": {
+          // CommonJS: `module.exports = {...}` and `exports.name = ...`.
+          const x = stmt.expression;
+          if (x.type !== "AssignmentExpression" || x.operator !== "=" || x.left.type !== "MemberExpression") break;
+          const left = exprText(x.left);
+          if (left === "module.exports") setDefault(x.right);
+          else {
+            const m = /^(?:module\.)?exports\.(\w+)$/.exec(left);
+            if (m) {
+              const local = `exports.${m[1]}`;
+              top.set(local, isFunction(unwrap(x.right)) ? { k: "fn", id: unwrap(x.right).start } : { k: "const", val: this.summarize(x.right, this.module, 0) });
+              exports.set(m[1]!, { k: "local", name: local });
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+}
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+
+function isFunction(node: Node): node is Fn {
+  return node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "FunctionDeclaration";
+}
+
+/** `forwardRef(function Button(props) {...})` is still that component. */
+function componentOf(node: Expression): Fn | undefined {
+  if (node.type !== "CallExpression" || !COMPONENT_WRAPPERS.test(exprText(node.callee))) return undefined;
+  const arg = node.arguments[0];
+  if (!arg || arg.type === "SpreadElement") return undefined;
+  const fn = unwrap(arg);
+  return isFunction(fn) ? fn : undefined;
+}
+
+function isDeclaration(node: Node): boolean {
+  return (
+    node.type === "VariableDeclaration" ||
+    node.type === "FunctionDeclaration" ||
+    node.type === "ClassDeclaration" ||
+    node.type === "TSEnumDeclaration"
+  );
+}
+
+/** Drop TypeScript-only wrappers and parentheses. */
+export function unwrap(node: Expression): Expression {
+  let n = node;
+  for (;;) {
+    switch (n.type) {
+      case "TSAsExpression":
+      case "TSSatisfiesExpression":
+      case "TSNonNullExpression":
+      case "TSTypeAssertion":
+      case "TSInstantiationExpression":
+      case "ParenthesizedExpression":
+      case "ChainExpression":
+        n = n.expression as Expression;
+        continue;
+      default:
+        return n;
+    }
+  }
+}
+
+function unwrapAwait(node: Expression): Expression {
+  const n = unwrap(node);
+  return n.type === "AwaitExpression" ? unwrap(n.argument) : n;
+}
+
+function unwrapVal(v: Val): Val {
+  return v.k === "local" ? unwrapVal(v.val) : v;
+}
+
+function requireSource(init: Expression): string | undefined {
+  if (init.type !== "CallExpression" || init.callee.type !== "Identifier" || init.callee.name !== "require") return undefined;
+  const arg = init.arguments[0];
+  return arg && arg.type === "Literal" && typeof arg.value === "string" ? arg.value : undefined;
+}
+
+function keyName(key: PropertyKey, computed: boolean): string | undefined {
+  if (key.type === "Identifier" && !computed) return key.name;
+  if (key.type === "Literal" && (typeof key.value === "string" || typeof key.value === "number")) return String(key.value);
+  if (key.type === "TemplateLiteral" && !key.expressions.length) return key.quasis[0]?.value.cooked ?? undefined;
+  return undefined;
+}
+
+function memberName(node: Expression & { type: "MemberExpression" }): string | undefined {
+  if (!node.computed) return node.property.type === "Identifier" ? node.property.name : undefined;
+  const p = node.property;
+  return p.type === "Literal" && typeof p.value === "string" ? p.value : undefined;
+}
+
+function moduleExportName(n: { type: string; name?: string; value?: unknown }): string {
+  return n.type === "Literal" ? String(n.value) : (n.name ?? "");
+}
+
+function patternName(p: BindingPattern): string | undefined {
+  if (p.type === "Identifier") return p.name;
+  if (p.type === "AssignmentPattern") return patternName(p.left);
+  return undefined;
+}
+
+function declaredNames(decl: Node): string[] {
+  switch (decl.type) {
+    case "VariableDeclaration":
+      return decl.declarations.flatMap((d) => patternNames(d.id));
+    case "FunctionDeclaration":
+    case "ClassDeclaration":
+      return decl.id ? [decl.id.name] : [];
+    case "TSEnumDeclaration":
+      return [decl.id.name];
+    default:
+      return [];
+  }
+}
+
+function patternNames(p: BindingPattern): string[] {
+  switch (p.type) {
+    case "Identifier":
+      return [p.name];
+    case "AssignmentPattern":
+      return patternNames(p.left);
+    case "ObjectPattern":
+      return p.properties.flatMap((prop) => patternNames(prop.type === "RestElement" ? prop.argument : prop.value));
+    case "ArrayPattern":
+      return p.elements.flatMap((el) => (el ? patternNames(el.type === "RestElement" ? el.argument : el) : []));
+    default:
+      return [];
+  }
+}
+
+function typeNames(annotation: TSTypeAnnotation | null | undefined): string[] {
+  if (!annotation) return [];
+  const out: string[] = [];
+  const visit = (t: Node): void => {
+    if (t.type === "TSTypeReference") {
+      let name: Node = t.typeName;
+      while (name.type === "TSQualifiedName") name = name.left;
+      if (name.type === "Identifier") out.push(name.name);
+    } else if (t.type === "TSUnionType" || t.type === "TSIntersectionType") for (const x of t.types) visit(x);
+  };
+  visit(annotation.typeAnnotation);
+  return out;
+}
+
+function rootIdent(node: Expression): string | undefined {
+  let n = node;
+  for (;;) {
+    n = unwrap(n);
+    if (n.type === "Identifier") return n.name;
+    if (n.type === "MemberExpression") n = n.object;
+    else if (n.type === "CallExpression") n = n.callee;
+    else return undefined;
+  }
+}
+
+function isGlobalObject(node: Expression, scope: Scope, analyzer: Analyzer): boolean {
+  return node.type === "Identifier" && /^(window|globalThis|self)$/.test(node.name) && analyzer.isFree(node.name, scope);
+}
+
+/**
+ * Compact text of a callee or receiver, with optional chaining, non-null
+ * assertions and casts removed so equivalent calls compare equal.
+ */
+export function exprText(node: Expression): string {
+  const n = unwrap(node);
+  switch (n.type) {
+    case "Identifier":
+      return n.name;
+    case "ThisExpression":
+      return "this";
+    case "Super":
+      return "super";
+    case "MemberExpression": {
+      const key = memberName(n);
+      return key !== undefined ? `${exprText(n.object)}.${key}` : `${exprText(n.object)}[…]`;
+    }
+    case "CallExpression":
+      return `${exprText(n.callee)}()`;
+    case "AwaitExpression":
+      return exprText(n.argument);
+    case "NewExpression":
+      return `new ${exprText(n.callee)}()`;
+    default:
+      return "(…)";
+  }
+}
+
+/** Follow a property path through a summarised value. */
+export function selectPath(val: Val, path: readonly string[], s: number, e: number): Val {
+  let v = val;
+  for (let i = 0; i < path.length; i++) {
+    const key = path[i]!;
+    const rest = path.slice(i + 1);
+    const u = unwrapVal(v);
+    switch (u.k) {
+      case "ref":
+        return { k: "ref", root: u.root, path: [...u.path, key, ...rest], s, e };
+      case "param":
+        return { k: "param", fn: u.fn, index: u.index, path: [...u.path, key, ...rest], s, e };
+      case "this":
+        return { k: "this", path: [...u.path, key, ...rest], s, e };
+      case "rest":
+        // `args[1]` of `(...args)` is parameter index + 1.
+        if (!/^\d+$/.test(key)) return { k: "unres", s, e };
+        return { k: "param", fn: u.fn, index: u.index + Number(key), path: rest, s, e };
+      case "obj": {
+        const found = objectKey(u, key);
+        if (!found) return { k: "unres", s, e };
+        v = found;
+        break;
+      }
+      default:
+        return { k: "unres", s, e };
+    }
+  }
+  return v;
+}
+
+/** A key of an object value, looking through spreads (last one wins). */
+export function objectKey(obj: Val & { k: "obj" }, key: string): Val | undefined {
+  const own = obj.props.get(key);
+  if (own) return own;
+  for (let i = obj.spreads.length - 1; i >= 0; i--) {
+    const sp = unwrapVal(obj.spreads[i]!);
+    if (sp.k === "obj") {
+      const v = objectKey(sp, key);
+      if (v) return v;
+    } else if (sp.k === "param") return { k: "param", fn: sp.fn, index: sp.index, path: [...sp.path, key], s: sp.s, e: sp.e };
+    else if (sp.k === "ref") return { k: "ref", root: sp.root, path: [...sp.path, key], s: sp.s, e: sp.e };
+  }
+  return undefined;
+}
+
+/** Ids of functions whose parameters appear in a value (where an event name or properties could come from). */
+function paramFns(v: Val, out: Set<number>, depth: number): void {
+  if (depth > 10) return;
+  switch (v.k) {
+    case "param":
+    case "rest":
+      out.add(v.fn);
+      break;
+    case "local":
+    case "spread":
+      paramFns(v.val, out, depth + 1);
+      break;
+    case "alt":
+      for (const o of v.options) paramFns(o, out, depth + 1);
+      break;
+    case "obj":
+      for (const p of v.props.values()) paramFns(p, out, depth + 1);
+      for (const p of v.spreads) paramFns(p, out, depth + 1);
+      break;
+  }
+}
