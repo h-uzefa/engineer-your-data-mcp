@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { analyzeFile, objectKey } from "./analyze.js";
 import type { ModuleResolver } from "./modules.js";
-import { unwrapLocal, type FileSummary, type Val } from "./values.js";
+import { unwrapLocal, type FileSummary, type StringPool, type Val } from "./values.js";
 
 export interface FileMeta {
   repo: string;
@@ -21,6 +21,35 @@ export interface ResolvedString {
 
 const MAX_HOPS = 24;
 
+/** A Map or Set no one may add to: shared by every kept summary whose collection is empty, so a write fails loudly. */
+class EmptyMap<K, V> extends Map<K, V> {
+  override set(): this {
+    throw new Error("internal: a kept file summary is read-only");
+  }
+}
+class EmptySet<T> extends Set<T> {
+  override add(): this {
+    throw new Error("internal: a kept file summary is read-only");
+  }
+}
+const EMPTY_MAP: Map<never, never> = new EmptyMap();
+const EMPTY_SET: Set<never> = new EmptySet();
+/** Frozen, so a push fails loudly (ES modules are strict). */
+const EMPTY_LIST = Object.freeze([]) as unknown as never[];
+
+function shareEmpty(s: FileSummary): void {
+  if (!s.exports.size) s.exports = EMPTY_MAP;
+  if (!s.fns.size) s.fns = EMPTY_MAP;
+  if (!s.sdkImports.size) s.sdkImports = EMPTY_SET;
+  if (!s.sdkServer.size) s.sdkServer = EMPTY_SET;
+  if (!s.analytics.size) s.analytics = EMPTY_MAP;
+  if (!s.suppressions.size) s.suppressions = EMPTY_MAP;
+  if (!s.classes.size) s.classes = EMPTY_MAP;
+  if (!s.returns.size) s.returns = EMPTY_MAP;
+  if (!s.stars.length) s.stars = EMPTY_LIST;
+  if (!s.calls.length) s.calls = EMPTY_LIST;
+}
+
 /**
  * Cross-file symbol table over file summaries. Files outside the scanned
  * set (excluded by globs, or tests) are summarised on demand when an import
@@ -31,15 +60,49 @@ export class Project {
   readonly failures: { meta: FileMeta; message: string }[] = [];
   private readonly lazyFailed = new Set<string>();
   private readonly lookupCache = new Map<string, Resolved | null>();
+  /** Wrapper discovery is over: summaries no longer need the calls inside their functions. */
+  private discovered = false;
 
   constructor(
     readonly resolver: ModuleResolver,
     private readonly known: Map<string, FileMeta>,
+    readonly pool: StringPool,
   ) {}
 
   /** A file that already failed (and was reported): don't retry it on demand. */
   markFailed(abs: string): void {
     this.lazyFailed.add(abs);
+  }
+
+  /**
+   * Keep a file's summary in compact form: strings detached from its source text, flows dropped once discovery is
+   * done, and empty collections shared (most files have no classes, analytics imports or wrapper candidates).
+   */
+  keep(summary: FileSummary): FileSummary {
+    summary.candidates = EMPTY_LIST;
+    if (this.discovered) {
+      summary.fns.clear();
+      summary.deferred = undefined;
+    }
+    this.pool.detach(summary);
+    shareEmpty(summary);
+    this.summaries.set(summary.abs, summary);
+    return summary;
+  }
+
+  /** A kept summary's flows read again in full (see `FileSummary.deferred`), replacing the partial ones. */
+  refreshFlows(summary: FileSummary, fresh: FileSummary): void {
+    summary.fns = fresh.fns.size ? this.pool.detach(fresh.fns) : EMPTY_MAP;
+    summary.deferred = undefined;
+  }
+
+  /** After wrapper discovery: drop what only discovery reads (the calls inside each function), here and in later loads. */
+  discoveryDone(): void {
+    this.discovered = true;
+    for (const s of this.summaries.values()) {
+      s.fns.clear();
+      s.deferred = undefined;
+    }
   }
 
   /** The repo of the file `spec` resolves to from `from`, without analysing that file. */
@@ -73,8 +136,7 @@ export class Project {
       this.failures.push({ meta, message: result.error });
       return undefined;
     }
-    this.summaries.set(abs, result.summary);
-    return result.summary;
+    return this.keep(result.summary);
   }
 
   /** What `import { name } from spec` (or default / `* as`) refers to. */
