@@ -61,8 +61,10 @@ export function buildCall(
   let exclude: string | undefined;
   if (spec.properties) {
     props = wrappers.valueAt(file, rec.args, spec.properties);
-    // `logEvent(ev)` sending `ev.type` as the name and `ev` as properties: the name isn't a property.
-    if (spec.properties.property === undefined && spec.properties.arg === spec.event.arg) exclude = spec.event.property;
+    // `logEvent(ev)` sending `ev.type` as the name and `ev` as properties: the name isn't a property. Nor is it in a
+    // request body sent as a whole (`fetch(url, { body: JSON.stringify({ event, plan }) })`).
+    const [parent, key] = spec.event.sub !== undefined ? [spec.event.property, spec.event.sub] : [undefined, spec.event.property];
+    if (spec.properties.arg === spec.event.arg && spec.properties.property === parent && spec.properties.sub === undefined) exclude = key;
   } else if (spec.event.property !== undefined && !spec.wrapper) {
     // A configured `logEvent({ type: "X", plan: "pro" })`: the other keys of the object are the properties.
     // Not for discovered wrappers: their other keys are visibly not forwarded (`<Button eventName label>`).
@@ -216,8 +218,11 @@ function interleave(quasis: string[], exprs: Val[]): (string | Val)[] {
   return out;
 }
 
-function propertiesOf(wrappers: Wrappers, file: FileSummary, val: Val | undefined, exclude: string | undefined): { properties: PropertyRef[]; open: boolean } {
-  if (!val) return { properties: [], open: false };
+function propertiesOf(wrappers: Wrappers, file: FileSummary, sent: Val | undefined, exclude: string | undefined): { properties: PropertyRef[]; open: boolean } {
+  if (!sent) return { properties: [], open: false };
+  // `JSON.stringify({ ... })` sends the keys of the object it serialises.
+  const u = unwrapLocal(sent);
+  const val = u.k === "dyn" && u.json ? u.json : sent;
   const obj = wrappers.object(file, val);
   // A variable or call result: the properties exist but aren't visible here.
   if (!obj) return { properties: [], open: unwrapLocal(val).k !== "null" };

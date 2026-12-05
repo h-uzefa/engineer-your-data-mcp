@@ -8,7 +8,19 @@ import { parseSync } from "oxc-parser";
  * generated code. Hidden ones (.git, .next, .output, .turbo) are skipped too. An `include` glob naming one
  * of them as a path segment (`src/generated/**`) has it walked after all.
  */
-const SKIPPED_DIRS = new Set(["node_modules", "dist", "build", "vendor", "coverage", "out", "storybook-static", "generated"]);
+const SKIPPED_DIRS = new Set(["node_modules", "dist", "build", "coverage", "out", "storybook-static", "generated"]);
+/**
+ * Third-party code checked into a repo: folders of vendored libraries (`static/vendor`, `third_party`,
+ * `public/libraries`), and script files named like a release of a library (`lodash@4.17.21.js`,
+ * `jquery-3.6.0.js`) or minified (`app.min.js`). Their source files are skipped as {@link VENDORED}, so
+ * what was left out is counted rather than silent. An `include` glob naming such a folder has it read.
+ */
+const VENDORED_DIRS = ["vendor", "third_party", "third-party", "public/libraries"];
+// Each suffix after the version (`.slim`, `-beta`, `.1`) is a separator and word characters only, so a name splits one
+// way: `[\w-]+` would let every `-a` of `x-1.2.3-a-a-a...` end a suffix or not, and testing a name take exponential time.
+const VENDORED_NAME = /(?:@v?\d+(?:\.\d+)+|-v?\d+\.\d+\.\d+)(?:[.-]\w+)*\.[cm]?js$|[.-]min\.[cm]?js$/;
+/** The `skipped` reason of a vendored file. */
+export const VENDORED = "vendored bundle";
 export const SOURCE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"];
 const SOURCE_EXT = new Set(SOURCE_EXTENSIONS);
 /** Languages that commonly hold tracking code the extractor doesn't read, counted so a thin result is explained. */
@@ -63,8 +75,11 @@ export async function listRepoFiles(root: string, include?: string[], exclude?: 
   const includes = include?.length ? include.map(globToRegExp) : undefined;
   const excludes = (exclude ?? []).map(globToRegExp);
   // Default-skipped folders an include glob names explicitly, e.g. `src/generated/**`.
-  const forced = new Set((include ?? []).flatMap((g) => g.split("/")).filter((s) => SKIPPED_DIRS.has(s) || /^\.[^.*]/.test(s)));
+  const segments = new Set((include ?? []).flatMap((g) => g.split("/")));
+  const forced = new Set([...segments].filter((s) => SKIPPED_DIRS.has(s) || /^\.[^.*]/.test(s)));
   const skipDir = (name: string) => (SKIPPED_DIRS.has(name) || name.startsWith(".")) && !forced.has(name);
+  const vendoredDirs = VENDORED_DIRS.filter((d) => !segments.has(d.split("/").pop()!));
+  const vendored = (e: Entry) => VENDORED_NAME.test(e.name) || vendoredDirs.some((d) => `/${e.rel}`.includes(`/${d}/`));
   const out: RepoFiles = { scanned: [], all: new Map(), packageJsons: [], tsconfigs: [], skipped: [], unsupported: {}, lister: "walk", warnings: [] };
 
   let entries: Entry[] | undefined;
@@ -81,8 +96,14 @@ export async function listRepoFiles(root: string, include?: string[], exclude?: 
   entries ??= await walkEntries(root, skipDir, out);
 
   const inGlobs = (rel: string) => (!includes || includes.some((re) => re.test(rel))) && !excludes.some((re) => re.test(rel));
-  for (let i = 0; i < entries.length; i += STAT_BATCH) {
-    const batch = entries.slice(i, i + STAT_BATCH);
+  // Vendored files are never read, so not checked on disk either; nor are other files below a vendored folder counted.
+  const listed: Entry[] = [];
+  for (const e of entries) {
+    if (!vendored(e)) listed.push(e);
+    else if ((isSourceName(e.name) || MINIFIED_NAME.test(e.name)) && inGlobs(e.rel)) out.skipped.push({ file: e.rel, reason: VENDORED });
+  }
+  for (let i = 0; i < listed.length; i += STAT_BATCH) {
+    const batch = listed.slice(i, i + STAT_BATCH);
     const checked = await Promise.all(batch.map((e) => checkEntry(e, realRoot)));
     checked.forEach((result, j) => {
       const e = batch[j]!;
@@ -357,9 +378,11 @@ export async function listPackageFiles(root: string, dir: string): Promise<{ fil
   return { files, truncated, unreadable };
 }
 
+const MINIFIED_NAME = /[.-]min\.[cm]?js$/;
+
 function isSourceName(name: string): boolean {
   if (name.endsWith(".d.ts") || name.endsWith(".d.mts") || name.endsWith(".d.cts")) return false;
-  if (/[.-]min\.[cm]?js$/.test(name)) return false;
+  if (MINIFIED_NAME.test(name)) return false;
   return SOURCE_EXT.has(path.extname(name));
 }
 

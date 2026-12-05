@@ -45,6 +45,7 @@ function shareEmpty(s: FileSummary): void {
   if (!s.analytics.size) s.analytics = EMPTY_MAP;
   if (!s.suppressions.size) s.suppressions = EMPTY_MAP;
   if (!s.classes.size) s.classes = EMPTY_MAP;
+  if (!s.messengers.size) s.messengers = EMPTY_SET;
   if (!s.returns.size) s.returns = EMPTY_MAP;
   if (!s.stars.length) s.stars = EMPTY_LIST;
   if (!s.calls.length) s.calls = EMPTY_LIST;
@@ -204,6 +205,17 @@ export class Project {
       default:
         return undefined;
     }
+  }
+
+  /**
+   * The name a class is declared with, for a name `file` knows it by: `Processors` after
+   * `import Processors from "./Processors"` is the `class Processor` that module exports. Other names stay as they are.
+   */
+  className(file: FileSummary, name: string): string {
+    const b = file.top.get(name);
+    if (b?.k !== "import") return name;
+    const r = this.importBinding(file, b.source, b.imported);
+    return r && "file" in r && r.val.k === "new" ? r.val.cls : name;
   }
 
   /** Follow `ref`/`local` values until reaching a concrete value or a namespace. */

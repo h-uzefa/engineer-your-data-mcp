@@ -230,6 +230,25 @@ export const SINK_TEXT = new RegExp(
   `(?<![\\w$])(?:${[...SINK_NAMES].filter((n) => n !== "event").join("|")}|dataLayer)(?![\\w$])|\\.event\\s*\\(`,
 );
 
+/**
+ * A first-party analytics endpoint: a URL path with an `analytics`, `telemetry`, `track` or `tracking` segment
+ * (`/api/v2/analytics/event`, `${base}/telemetry/page-hide`). A request posting an event-shaped body to one is a
+ * sink whose destination is unknown (whatever the backend forwards to).
+ */
+export const ANALYTICS_URL = /(?:^|\/)(?:analytics|telemetry|track|tracking)(?:[/?#]|$)/;
+/**
+ * Source text that may hold such a request, for skipping the files that can't: a request call, and a URL with such a
+ * segment (an import of `@acme/telemetry` alone matches the second).
+ */
+export function mentionsAnalyticsRequest(text: string): boolean {
+  // `api.post<T>(` with its type arguments, or a comparison: a filter that may let through what the parse then drops.
+  // Not `<[^>]*>`: with no `>` after it, every `.post <` would scan the rest of the file.
+  return /(?:(?<![\w$])fetch|\.post|\.sendBeacon)\s*[<(]/.test(text) && /\/(?:analytics|telemetry|track|tracking)(?:[/?#`'"]|$)/m.test(text);
+}
+/** Keys of a request body that hold an event name; the generic ones only next to a `properties` key. */
+export const HTTP_EVENT_KEYS = ["event", "eventName", "event_name", "eventType", "event_type"];
+export const HTTP_GENERIC_EVENT_KEYS = ["type", "name", "action"];
+
 /** Analytics packages (the package name is the first group) and the destination their events reach. */
 const ANALYTICS_PACKAGES: readonly (readonly [RegExp, Destination])[] = [
   [/^(posthog-js|posthog-node|posthog-react-native|@posthog\/[^/]+)(\/|$)/, "posthog"],
