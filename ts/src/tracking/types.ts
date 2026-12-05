@@ -82,6 +82,45 @@ export interface TrackingCall {
   /** True when properties include a spread or a non-literal object, so the list may be incomplete. */
   propertiesOpen: boolean;
   isTest: boolean;
+  /**
+   * Rules silenced at this call site by a comment on the same line or the line above:
+   * `// tracking-audit-ignore` (every rule, "*") or `// tracking-audit-ignore naming_convention, unplanned_event`.
+   * Absent when there is no such comment.
+   */
+  suppress?: (FindingRule | "*")[];
+}
+
+// ── Coverage ──────────────────────────────────────────────────────────────
+
+/**
+ * What the extractor could and could not read in one repo, so an empty or thin
+ * result is never silent: unsupported languages, analytics imports with no
+ * recognised calls, and functions that look like tracking calls but weren't matched.
+ */
+export interface RepoCoverage {
+  repo: string;
+  /** Source files read for call sites (after include/exclude, .gitignore and skip rules). */
+  filesScanned: number;
+  /** Files in languages the extractor doesn't read, by extension, e.g. { ".py": 412, ".swift": 80 }. */
+  unsupportedFiles: Record<string, number>;
+  parseFailures: number;
+  callSites: number;
+  wrappersDiscovered: number;
+  /** Analytics packages imported in this repo with no recognised call to them, e.g. "@segment/analytics-next". */
+  silentAnalyticsImports: string[];
+  /** Calls that look like tracking (name-like first argument, tracking-like name) but weren't recognised. */
+  candidateWrappers: CandidateWrapper[];
+}
+
+export interface CandidateWrapper {
+  /** As written at call sites, e.g. "platform.analytics.logEvent". */
+  callee: string;
+  callSites: number;
+  example: SourceLocation;
+  /** Why it looks like tracking, e.g. "64 calls pass an event-like name in property `type`". */
+  reason: string;
+  /** A wrapper entry that would include these calls if added to the config. */
+  suggestedWrapper: AuditConfig["wrappers"][number];
 }
 
 // ── Plan ──────────────────────────────────────────────────────────────────
@@ -177,7 +216,15 @@ export interface AuditConfig {
    * without one form a single group, as for one product split over several repos;
    * give unrelated repos audited together different groups.
    */
-  repos: { name: string; path: string; include?: string[]; exclude?: string[]; group?: string }[];
+  repos: {
+    name: string;
+    path: string;
+    include?: string[];
+    exclude?: string[];
+    group?: string;
+    /** Naming style for this repo, overriding the top-level `naming`; "off" skips the naming check here. */
+    naming?: NamingStyle | "off";
+  }[];
   /** Tracking plan file (absolute after `loadConfig`); format auto-detected when omitted. */
   plan?: { file: string; format?: "yaml" | "avo" | "segment-protocols" | "amplitude" | "mixpanel-lexicon" };
   observed?: ObservedSource[];
@@ -230,6 +277,30 @@ export interface AuditConfig {
   includeTests: boolean;
   /** Limits the rules use; defaults in `DEFAULT_THRESHOLDS`. */
   thresholds?: Partial<Thresholds>;
+  /** Turn rules off or change their severity, e.g. { naming_convention: "off", unplanned_event: "error" }. */
+  rules?: Partial<Record<FindingRule, "off" | Finding["severity"]>>;
+  /** Known findings to leave out. Every field given must match; event, property and path accept `*` globs. */
+  ignore?: IgnoreEntry[];
+  /**
+   * "partial" when the configured repos are only part of what sends the planned events (one repo per CI
+   * run): plan entries no scanned repo sends are then not reported as planned_not_in_code. Default "full".
+   */
+  planCoverage?: "full" | "partial";
+  /**
+   * Installed packages (under each repo's node_modules) whose source may be read, never executed,
+   * to resolve event-name constants imported from them, e.g. ["@acme/analytics-events"].
+   */
+  resolvePackages?: string[];
+}
+
+export interface IgnoreEntry {
+  rule?: FindingRule;
+  event?: string;
+  property?: string;
+  /** Matched against "repo/file" of the finding's call sites, e.g. "web/src/legacy/**". */
+  path?: string;
+  /** Why it is ignored; shown in reports so ignores stay reviewable. */
+  reason?: string;
 }
 
 export interface Thresholds {
@@ -269,6 +340,12 @@ export type FindingRule =
   | "unresolved_event_name"; // dynamic name the checker could not resolve
 
 export interface Finding {
+  /**
+   * Stable identity for baselines and SARIF partialFingerprints: a hash of rule, event, property,
+   * destination and the repo/file of the first call site, but not line numbers, so it survives
+   * unrelated edits. Set by runAudit on every finding it returns.
+   */
+  fingerprint?: string;
   rule: FindingRule;
   severity: "error" | "warning" | "info";
   event?: string;
@@ -307,4 +384,8 @@ export interface AuditReport {
    * property lists. Empty when everything was read.
    */
   warnings: string[];
+  /** Per-repo coverage; set by runAudit whenever extraction coverage was passed in. */
+  coverage?: RepoCoverage[];
+  /** Findings left out, by mechanism, so a quiet report is explainable. */
+  suppressed?: { byRuleConfig: number; byIgnore: number; byComment: number; byBaseline: number };
 }
