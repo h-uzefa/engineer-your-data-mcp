@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { GOLDEN_DIR, auditConfig, corpusOf, corpusRoots, loadGoldens, locateRepo, parseGolden, verifyCorpus } from "../../eval/golden.mjs";
+import { GOLDEN_DIR, auditConfig, byCorpusSet, corpusOf, corpusRoots, loadGoldens, locateRepo, parseGolden, verifyCorpus } from "../../eval/golden.mjs";
 import { checkExtracted, evaluateRepo, resolvedName, total, totalsByCorpus } from "../../eval/metrics.mjs";
 import { formatTable, percent } from "../../eval/table.mjs";
 import type { EventNameRef, TrackingCall } from "../../src/tracking/types.js";
@@ -93,6 +93,20 @@ describe("parseGolden", () => {
   it("puts a golden set in the original corpus unless it names another", () => {
     expect(corpusOf(parseGolden(golden(), "demo.json"))).toBe("original");
     expect(corpusOf(parseGolden({ ...golden(), corpus: "heldout" }, "demo.json"))).toBe("heldout");
+  });
+
+  it("groups golden sets by corpus set in labelling order, unlisted sets last by name", () => {
+    const set = (repo: string, corpus?: string) => parseGolden({ ...golden(), repo, ...(corpus && { corpus }) }, `${repo}.json`);
+    const ordered = byCorpusSet([set("a", "zeta"), set("b", "blind2"), set("c"), set("d", "heldout"), set("e", "alpha"), set("f", "blind2"), set("g")]);
+    expect(ordered.map((g) => [g.repo, corpusOf(g)])).toEqual([
+      ["c", "original"],
+      ["g", "original"],
+      ["d", "heldout"],
+      ["b", "blind2"],
+      ["f", "blind2"],
+      ["e", "alpha"],
+      ["a", "zeta"],
+    ]);
   });
 
   it("names the source and path in errors", () => {

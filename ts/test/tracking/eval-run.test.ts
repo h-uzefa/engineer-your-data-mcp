@@ -86,10 +86,15 @@ async function sandbox() {
 }
 
 describe("run.mjs", () => {
-  it("scores every repo as a first run and with its declared wrappers, per corpus set", async () => {
+  it("scores every repo as a first run and with its declared wrappers, per corpus set in labelling order", async () => {
     const { root, original, heldout, exec } = await sandbox();
+    // Blind round 2 in a root of its own; its name sorts before "heldout", but it was labelled after it.
+    const blind2 = path.join(root, "blind2");
+    await writeFile(path.join(root, "eval", "golden", "aardvark.json"), JSON.stringify(golden("aardvark", "blind2")));
+    await mkdir(path.join(blind2, "aardvark", "src"), { recursive: true });
+    await copyFile(APP, path.join(blind2, "aardvark", "src", "app.ts"));
     const report = path.join(root, "out", "report.json");
-    const result = await exec(["--json", report], [original, heldout]);
+    const result = await exec(["--json", report], [original, heldout, blind2]);
     expect(result.stderr).not.toContain("Error");
     expect(result.code).toBe(0);
 
@@ -97,23 +102,26 @@ describe("run.mjs", () => {
     const row = (label: string, mode: string) => lines.find((l) => new RegExp(`^${label}\\s+${mode}\\s`).test(l));
     expect(row("demo", "first-run")).toMatch(/\s50\.0%/);
     expect(lines[lines.indexOf(row("demo", "first-run")!) + 1]).toMatch(/^\s+declared\s.*\s100\.0%/);
-    expect(row("TOTAL original", "first-run")).toBeDefined();
-    expect(row("TOTAL heldout", "first-run")).toBeDefined();
-    expect(row("TOTAL", "first-run")).toMatch(/\s4\s+2\s+2\s+50\.0%/);
+    const totals = ["original", "heldout", "blind2"].map((set) => lines.indexOf(row(`TOTAL ${set}`, "first-run")!));
+    expect(totals.every((i) => i >= 0)).toBe(true);
+    expect([...totals].sort((a, b) => a - b)).toEqual(totals);
+    expect(row("TOTAL", "first-run")).toMatch(/\s6\s+3\s+3\s+50\.0%/);
     expect(result.stdout).toContain(
       "First run, no wrappers declared: original (1 repo, 2 labelled calls): recall 50.0%, precision 100.0%, names 100.0%; " +
-        "heldout (1 repo, 2 labelled calls): recall 50.0%, precision 100.0%, names 100.0%.",
+        "heldout (1 repo, 2 labelled calls): recall 50.0%, precision 100.0%, names 100.0%; " +
+        "blind2 (1 repo, 2 labelled calls): recall 50.0%, precision 100.0%, names 100.0%.",
     );
 
     const json = JSON.parse(await readFile(report, "utf8"));
     expect(json.headline).toBe("firstRun");
-    expect(json.corpusRoots).toEqual([original, heldout]);
-    expect(json.totals.firstRun.all.counts).toMatchObject({ golden: 4, matched: 2 });
-    expect(json.totals.declared.all.counts).toMatchObject({ golden: 4, matched: 4 });
-    expect(json.totals.firstRun.sets.map((s: { corpus: string }) => s.corpus)).toEqual(["original", "heldout"]);
+    expect(json.corpusRoots).toEqual([original, heldout, blind2]);
+    expect(json.totals.firstRun.all.counts).toMatchObject({ golden: 6, matched: 3 });
+    expect(json.totals.declared.all.counts).toMatchObject({ golden: 6, matched: 6 });
+    expect(json.totals.firstRun.sets.map((s: { corpus: string }) => s.corpus)).toEqual(["original", "heldout", "blind2"]);
     expect(json.repos.map((r: { repo: string; corpus: string; checkout: string }) => [r.repo, r.corpus, r.checkout])).toEqual([
       ["demo", "original", path.join(original, "demo")],
       ["held", "heldout", path.join(heldout, "held")],
+      ["aardvark", "blind2", path.join(blind2, "aardvark")],
     ]);
     expect(json.repos[0].firstRun.missed).toEqual([{ file: "src/app.ts", line: 8, callee: "analytics.track", kind: "literal", name: "Order Placed" }]);
   });
