@@ -1,6 +1,6 @@
 import type { AuditConfig } from "../types.js";
 import { objectKey } from "./analyze.js";
-import { GTAG, isServerPackage, isSinkMethod, objectKeys, sdkForName, sdkForPackage, sinkLayout, type Destination } from "./sdks.js";
+import { GTAG, HTTP_EVENT_KEYS, HTTP_GENERIC_EVENT_KEYS, isServerPackage, isSinkMethod, objectKeys, sdkForName, sdkForPackage, sinkLayout, type Destination } from "./sdks.js";
 import type { Project } from "./symbols.js";
 import { paramKey, unwrapLocal, type CallRecord, type FileSummary, type FnInfo, type Receiver, type Returned, type Target, type Val } from "./values.js";
 
@@ -56,6 +56,8 @@ export interface Wrapper {
   sends?: number[];
   /** Helper: it also sends properties it doesn't name (a spread of a computed object), so its callers' lists are open. */
   propertiesOpen?: boolean;
+  /** The type its event parameter declares by name (`event: Event`), read in its file. */
+  eventType?: string;
 }
 
 /**
@@ -213,6 +215,7 @@ export class Wrappers {
       if (!best || spec.rank > best.rank) best = { rank: spec.rank, spec, event, properties: pflow, fallback, added: this.addedBy(file, fn, rec, spec, props) };
     }
     if (!best) return this.helperOf(file, fn, helper);
+    const eventType = best.event.property === undefined ? fn.paramTypes?.get(best.event.arg) : undefined;
     return {
       name: fn.name,
       owner: fn.owner,
@@ -226,6 +229,7 @@ export class Wrappers {
       via: [fn.display, ...best.spec.via],
       fallback: best.fallback,
       added: best.added,
+      ...(eventType !== undefined && { eventType }),
     };
   }
 
@@ -340,6 +344,7 @@ export class Wrappers {
     const configured = this.configured.find(
       (c) =>
         (rec.callee === c.callee || rec.callee.endsWith(`.${c.callee}`)) &&
+        (c.wrapper.repos === undefined || c.wrapper.repos.includes(file.repo)) &&
         (c.wrapper.returnedBy === undefined || sameFactory(factoryOf(rec.target), c.wrapper.returnedBy)),
     );
     if (configured) {
@@ -385,6 +390,7 @@ export class Wrappers {
   private discovered(file: FileSummary, rec: CallRecord, final: boolean): CallSpec | undefined {
     const t = rec.target;
     if (t.k === "sdk") return this.sdkSpec(file, rec, t.dest, t.sink, t.fn, 3);
+    if (t.k === "http") return this.httpSpec(file, rec, t.form);
     if (t.k === "member") {
       const client = this.importedClient(file, t);
       if (client) return isSinkMethod(client.dest, t.method) ? this.sdkSpec(file, rec, client.dest, t.method, false, 3, client.server) : undefined;
@@ -543,6 +549,45 @@ export class Wrappers {
   }
 
   /**
+   * How a request to an analytics endpoint carries its event: an object body (`init.body` of `fetch`, the data of
+   * `sendBeacon`, the data of `client.post` or its `body`, `json` or `data` key; serialised with `JSON.stringify` or
+   * not) holding the name under an event key (`event`, `eventName`...), or under `type`, `name` or `action` when a
+   * `properties` key sits next to it, as an event's does. Its destination is whatever the endpoint forwards to: unknown.
+   */
+  private httpSpec(file: FileSummary, rec: CallRecord, form: "init" | "data" | "options"): CallSpec | undefined {
+    const payload = rec.args[1];
+    if (!payload || payload.k === "spread") return undefined;
+    const eventKey = (body: Val & { k: "obj" }) => {
+      // Keys written in the body: a spread of the caller's properties may hold any key, which says nothing.
+      const has = (key: string) => body.props.has(key);
+      return HTTP_EVENT_KEYS.find(has) ?? (has("properties") ? HTTP_GENERIC_EVENT_KEYS.find(has) : undefined);
+    };
+    let outer: string | undefined;
+    let body: (Val & { k: "obj" }) | undefined;
+    if (form === "data") body = this.object(file, serialised(payload));
+    else {
+      const options = this.object(file, payload);
+      if (!options) return undefined;
+      // `axios.post(url, { event, properties })`: the data itself; else the body in the request's options.
+      if (form === "options" && eventKey(options) !== undefined) body = options;
+      else
+        for (const key of form === "init" ? ["body"] : ["body", "json", "data"]) {
+          const inner = objectKey(options, key);
+          body = inner && this.object(file, serialised(inner));
+          if (body) {
+            outer = key;
+            break;
+          }
+        }
+    }
+    const key = body && eventKey(body);
+    if (!body || key === undefined) return undefined;
+    const at = (k: string): ArgPath => (outer === undefined ? { arg: 1, property: k } : { arg: 1, property: outer, sub: k });
+    const properties = body.props.has("properties") ? at("properties") : outer === undefined ? { arg: 1 } : undefined;
+    return { event: at(key), properties, destinations: [], via: [], rank: 3 };
+  }
+
+  /**
    * Resolve the callee through bindings: local functions, imports, `this`
    * in the owning class, module-level objects and typed receivers.
    * "none" means the callee is known and is not a wrapper.
@@ -573,7 +618,8 @@ export class Wrappers {
       }
       case "hint":
       case "other": {
-        const classes = [...(recv.k === "hint" ? recv.classes : []), ...(this.factoryReturn(file, recv)?.classes ?? [])];
+        const own = recv.k === "hint" ? recv.classes.map((c) => this.project.className(file, c)) : [];
+        const classes = [...own, ...(this.factoryReturn(file, recv)?.classes ?? [])];
         return classes.length ? this.classMethod(classes, t.method, file) : undefined;
       }
       default:
@@ -608,7 +654,11 @@ export class Wrappers {
     const d = this.project.deref(r.file, r.val);
     if (!d) return undefined;
     if ("ns" in d) return this.methodOf(d, method, from);
-    if (d.val.k === "new") return this.ownerMethod(d.val.cls, method, from);
+    if (d.val.k === "new") {
+      // `export const processors = new Processors([...])`, the class imported there under another name than its own.
+      const w = this.classMethod([this.project.className(d.file, d.val.cls)], method, from);
+      return w === "none" ? undefined : w;
+    }
     if (d.val.k === "obj") {
       const m = objectKey(d.val, method);
       const f = m && this.project.deref(d.file, m);
@@ -665,6 +715,7 @@ export class Wrappers {
     const oneWord = /^[a-z]+$/.test(name);
     const accepted =
       ev !== undefined &&
+      !this.otherEnum(file, ev, wrapper) &&
       (strong ||
         (!VERY_GENERIC.has(name) &&
           (TRACKING_HINT.test(evidence.source) || this.registryConstant(file, ev) || (!oneWord && this.nameLike(file, ev)))));
@@ -734,6 +785,21 @@ export class Wrappers {
     return !!d && "file" in d && d.val.k === "obj";
   }
 
+  /**
+   * A member of one enum (or constant object) passed where the wrapper's event parameter declares another:
+   * `API.publishEvent(EventPublishType.X)` is not a call of `publishEvent(event: Event)`, since string enums don't mix.
+   */
+  private otherEnum(file: FileSummary, ev: Val, w: Wrapper): boolean {
+    const u = unwrapLocal(ev);
+    if (w.eventType === undefined || u.k !== "ref" || !u.path.length) return false;
+    const passed = this.project.lookup(file, u.root, u.path.slice(0, -1));
+    const type = this.project.binding(w.file, w.eventType, 0);
+    const declared = type && "file" in type ? this.project.deref(type.file, type.val) : undefined;
+    if (!passed || !("file" in passed) || !declared || !("file" in declared)) return false;
+    if (passed.val.k !== "obj" || declared.val.k !== "obj") return false;
+    return passed.file !== declared.file || passed.val.s !== declared.val.s;
+  }
+
   /** Something that reads as an event name: a string, template, constant or registry member. */
   private nameLike(file: FileSummary, val: Val): boolean {
     const u = unwrapLocal(val);
@@ -779,6 +845,8 @@ export class Wrappers {
   private propertyOf(file: FileSummary, v: Val, key: string, depth: number): Val | undefined {
     const u = unwrapLocal(v);
     if (u.k === "param") return { ...u, path: [...u.path, key] };
+    // A request body `JSON.stringify({ event, ... })` sends the keys of what it serialises.
+    if (u.k === "dyn" && u.json && depth < 6) return this.propertyOf(file, u.json, key, depth + 1);
     // `send(saved ? { event: SET, ... } : { event: DELETED, ... })`: each branch's key, so the names stay alternatives.
     if (u.k === "alt" && depth < 6) {
       const options = u.options.map((o) => this.propertyOf(file, o, key, depth + 1));
@@ -809,6 +877,12 @@ export class Wrappers {
     const d = this.project.deref(file, u);
     return d && "file" in d && d.val.k === "obj" ? d.val : undefined;
   }
+}
+
+/** The value `JSON.stringify(value)` serialises, or the value itself. */
+function serialised(v: Val): Val {
+  const u = unwrapLocal(v);
+  return u.k === "dyn" && u.json ? u.json : v;
 }
 
 function specOf(w: Wrapper, rank: number): CallSpec {

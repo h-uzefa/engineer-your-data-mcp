@@ -20,12 +20,13 @@ import {
 } from "oxc-parser";
 import type { FindingRule } from "../types.js";
 import { extractScripts } from "./files.js";
-import { analyticsPackage, GTAG, isServerPackage, isSinkFunction, isSinkMethod, sdkForGlobal, sdkForPackage, type Destination } from "./sdks.js";
+import { ANALYTICS_URL, analyticsPackage, GTAG, isServerPackage, isSinkFunction, isSinkMethod, sdkForGlobal, sdkForPackage, type Destination } from "./sdks.js";
 import {
   lineStartsOf,
   paramKey,
   position,
   type CallRecord,
+  type CandidateBinding,
   type ExportEntry,
   type FileSummary,
   type FnInfo,
@@ -158,6 +159,7 @@ function emptySummary(file: FileRef, text: string, generated: boolean): FileSumm
     sdkServer: new Set(),
     analytics: new Map(),
     candidates: [],
+    messengers: new Set(),
     suppressions: new Map(),
     classes: new Map(),
     returns: new Map(),
@@ -241,7 +243,7 @@ interface Binding {
   source?: string;
   imported?: string;
   types?: string[];
-  /** The declared TypeScript type (parameters only), e.g. `ReturnType<typeof useCapture>` or `Deps["capture"]`. */
+  /** The declared TypeScript type, e.g. `ReturnType<typeof useCapture>`, `Deps["capture"]` or `EventProcessor[]`. */
   typeNode?: Node;
   sdk?: Destination | null;
 }
@@ -256,7 +258,7 @@ interface ClassCtx {
   /** Superclass and implemented interfaces: `class TelemetryService implements Telemetry`. */
   types: string[];
   /** `imported`: the field holds an imported binding (`private client = posthog`), resolved across files later. */
-  fields: Map<string, { sdk?: Destination; classes: string[]; imported?: { source: string; imported: string } }>;
+  fields: Map<string, { sdk?: Destination; classes: string[]; imported?: { source: string; imported: string }; typeNode?: Node }>;
   pending: { rec: CallRecord; method: string; field: string; recvText: string }[];
 }
 
@@ -278,6 +280,10 @@ const CANDIDATE_NAME =
   /^(?:track[A-Z]\w*|(?:log|send|record|report)(?:[A-Z]\w*)?Event|(?:log|send|track|record)Analytics\w*|publish\w*Event)$/;
 /** One-word names that are tracking only with more evidence: `logger.track` and `router.capture` are not. */
 const CANDIDATE_WORD = /^(?:track|capture)$/;
+/** Metric recorders (`recordSsoConfigChangeMetric`, `trackMetrics`): measurements, not named events. */
+const METRIC_NAME = /Metrics?(?:[A-Z_]|$)/;
+/** Methods that hand a message to another window or to DOM listeners, not to an analytics service. */
+const MESSAGE_METHODS = new Set(["postMessage", "dispatchEvent"]);
 /** Receivers or import paths that read like analytics code. */
 const ANALYTICS_RECEIVER = /analytic|telemetr|tracking|tracker|metrics?[-_]?events?|posthog|mixpanel|amplitude|rudder/i;
 /** Methods of an analytics receiver that send events; `identify`, `page`, `reset`, `init`... don't. */
@@ -317,6 +323,11 @@ const PASS_THROUGH = /^(Object\.(freeze|seal)|define[A-Z]\w*)$/;
 const UTILITY_TYPES = new Set(["Omit", "Pick", "Partial", "Required", "Readonly", "NonNullable"]);
 /** Calls that return the function they're given: higher-order components and React's `useCallback`. */
 const FUNCTION_WRAPPERS = /^((React\.)?(forwardRef|memo|useCallback)|observer)$/;
+/** Collection methods whose callback's first parameter is an item: `processors.forEach((p) => p.process(e))`. */
+const ITERATORS = new Set(["forEach", "map", "flatMap", "filter", "some", "every", "find"]);
+/** Generic collection types whose item type is the first type argument, and those keyed by the first (`Map<K, T>`). */
+const ONE_ITEM_TYPES = new Set(["Array", "ReadonlyArray", "Set", "ReadonlySet", "Iterable", "IterableIterator"]);
+const KEYED_ITEM_TYPES = new Set(["Map", "ReadonlyMap", "Record"]);
 
 type Fn = FunctionNode | ArrowFunctionExpression;
 
@@ -330,6 +341,10 @@ class Analyzer {
   private readonly typeDecls = new Map<string, Node>();
   /** Parameter defaults by function, recorded while binding parameters (see {@link FnInfo.defaults}). */
   private readonly paramDefaults = new Map<number, Map<string, Val>>();
+  /** Declared type names of parameters, by function (see {@link FnInfo.paramTypes}). */
+  private readonly paramTypeNames = new Map<number, Map<number, string>>();
+  /** Where the parameters of functions named like tracking go (see {@link FileSummary.messengers}), by function. */
+  private readonly outlets = new Map<number, { messaging: boolean; other: boolean }>();
 
   constructor(
     file: FileRef,
@@ -348,6 +363,17 @@ class Analyzer {
     this.collectTop();
     this.collectExports(body);
     this.pruneFlows();
+    this.collectMessengers();
+  }
+
+  /** {@link FileSummary.messengers}: functions named like tracking whose parameters reach only messaging outlets. */
+  private collectMessengers(): void {
+    for (const [id, o] of this.outlets) {
+      if (!o.messaging || o.other) continue;
+      const meta = this.meta.get(id);
+      this.summary.messengers.add(`#${id}`);
+      if (meta?.name) this.summary.messengers.add(meta.display);
+    }
   }
 
   /**
@@ -456,10 +482,12 @@ class Analyzer {
         this.bind(scope, d.id.name, { k: "fn", fnNode: fn });
         return;
       }
+      const typed = d.id.typeAnnotation?.typeAnnotation ?? (d.init ? typedCollection(d.init) : undefined);
       this.bind(scope, d.id.name, {
         k: isConst ? "const" : "let",
         init: d.init ?? undefined,
         types: typeNames(d.id.typeAnnotation),
+        ...(typed && { typeNode: typed }),
       });
       return;
     }
@@ -518,6 +546,12 @@ class Analyzer {
     switch (p.type) {
       case "Identifier":
         this.bind(scope, p.name, { k: "param", param: { fn, index, path, rest: false }, types: type ? this.typeRefNames(type) : [], typeNode: type });
+        // `(event: Event)`: the declared type's name, which pins an enum's members as what callers can pass.
+        if (!path.length && own?.type === "TSTypeReference" && own.typeName.type === "Identifier" && !own.typeArguments) {
+          let types = this.paramTypeNames.get(fn);
+          if (!types) this.paramTypeNames.set(fn, (types = new Map()));
+          types.set(index, own.typeName.name);
+        }
         break;
       case "AssignmentPattern": {
         this.visit(p.right, scope);
@@ -649,6 +683,67 @@ class Analyzer {
   }
 
   /**
+   * The declared type of what a collection holds, so dispatching through a registry binds like a typed receiver:
+   * `this.processors` declared `EventProcessor[]` (or `Set<T>`, `Map<K, T>`, `Record<K, T>`, `{ [k: string]: T }`),
+   * a local or parameter declared so, `Object.values(...)` and `.values()` of one, and `.get(k)` or `[k]` of one.
+   */
+  private elementOf(expr: Expression, scope: Scope, depth: number): Node | undefined {
+    if (depth > MAX_DEPTH) return undefined;
+    const e = unwrapAwait(expr);
+    let declared: Node | undefined;
+    if (e.type === "MemberExpression" && !e.computed && unwrap(e.object).type === "ThisExpression") {
+      const key = memberName(e);
+      declared = key === undefined ? undefined : this.thisStack.at(-1)?.cls?.fields.get(key)?.typeNode;
+    } else if (e.type === "Identifier") declared = this.lookup(scope, e.name)?.typeNode;
+    else if (e.type === "CallExpression") {
+      const fn = unwrap(e.callee);
+      const arg = e.arguments[0];
+      // `Object.values(this.handlers)`, `this.handlers.values()`: the same items.
+      if (exprText(fn) === "Object.values" && arg && arg.type !== "SpreadElement") return this.elementOf(arg, scope, depth + 1);
+      if (fn.type === "MemberExpression" && memberName(fn) === "values" && !e.arguments.length) return this.elementOf(fn.object, scope, depth + 1);
+      return undefined;
+    }
+    return declared && this.itemType(declared, 0);
+  }
+
+  /** The item type of a collection type: `T` of `T[]`, `Array<T>`, `Set<T>`, `Map<K, T>`, `Record<K, T>`, `{ [k: string]: T }`. */
+  private itemType(type: Node, depth: number): Node | undefined {
+    if (depth > MAX_DEPTH) return undefined;
+    switch (type.type) {
+      case "TSArrayType":
+        return type.elementType;
+      case "TSTypeOperator":
+      case "TSParenthesizedType":
+        return this.itemType(type.typeAnnotation, depth + 1);
+      case "TSUnionType":
+        for (const t of type.types) {
+          const found = this.itemType(t, depth + 1);
+          if (found) return found;
+        }
+        return undefined;
+      case "TSTypeLiteral":
+      case "TSInterfaceBody": {
+        const members = type.type === "TSTypeLiteral" ? type.members : type.body;
+        const index = members.find((m) => m.type === "TSIndexSignature");
+        return index?.type === "TSIndexSignature" ? index.typeAnnotation.typeAnnotation : undefined;
+      }
+      case "TSTypeReference":
+      // `new Map<string, Handler>()`, as `typedCollection` keeps it.
+      case "NewExpression": {
+        const named = type.type === "NewExpression" ? type.callee : type.typeName;
+        if (named.type !== "Identifier") return undefined;
+        const params = type.typeArguments?.params ?? [];
+        if (ONE_ITEM_TYPES.has(named.name)) return params[0];
+        if (KEYED_ITEM_TYPES.has(named.name)) return params[1];
+        const alias = type.type === "TSTypeReference" ? this.typeDecls.get(named.name) : undefined;
+        return alias && this.itemType(alias, depth + 1);
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /**
    * How a function-typed parameter is bound, from its declared type:
    * `ReturnType<typeof useCapture>` is what that factory returns, and
    * `Client["capture"]` is that class's method. Followed through local aliases.
@@ -723,6 +818,17 @@ class Analyzer {
       case "CallExpression": {
         this.onCall(node, scope);
         const callee = unwrap(node.callee);
+        // `this.processors.forEach((p) => p.processEvent(...))`: the callback's parameter is an item of the collection.
+        const first = node.arguments[0] && node.arguments[0].type !== "SpreadElement" ? unwrap(node.arguments[0]) : undefined;
+        if (callee.type === "MemberExpression" && first && isFunction(first) && ITERATORS.has(memberName(callee) ?? "")) {
+          const item = this.elementOf(unwrap(callee.object), scope, 0);
+          if (item) {
+            this.visit(node.callee, scope);
+            this.visitFunction(first, scope, first.type === "FunctionExpression" ? first.id?.name : undefined, undefined, undefined, [item]);
+            for (const arg of node.arguments.slice(1)) this.visit(arg, scope);
+            return;
+          }
+        }
         if (callee.type !== "Identifier" || !node.arguments.some((a) => isFunction(a.type === "SpreadElement" ? a : unwrap(a)))) break;
         // `withCapture((capture) => ...)` where `withCapture` declares its callback's parameter types.
         this.visit(node.callee, scope);
@@ -767,8 +873,12 @@ class Analyzer {
       case "ForOfStatement": {
         const inner = this.child(scope);
         const decl = node.type === "ForStatement" ? node.init : node.left;
+        // `for (const processor of this.processors)`: each item is what the collection declares it holds.
+        const item = node.type === "ForOfStatement" ? this.elementOf(node.right, scope, 0) : undefined;
         if (decl && decl.type === "VariableDeclaration")
-          for (const d of decl.declarations) this.bindPattern(d.id, "other", inner, undefined, []);
+          for (const d of decl.declarations)
+            if (item && d.id.type === "Identifier") this.bind(inner, d.id.name, { k: "other", types: this.typeRefNames(item), typeNode: item });
+            else this.bindPattern(d.id, "other", inner, undefined, []);
         this.visitChildren(node, inner);
         return;
       }
@@ -866,6 +976,7 @@ class Analyzer {
         const v = unwrap(right);
         if (v.type === "NewExpression" && v.callee.type === "Identifier") field.classes.push(v.callee.name);
         field.imported ??= this.importOf(v, scope);
+        field.typeNode ??= typedCollection(v);
         cls.fields.set(left.property.name, field);
       }
       this.visit(left.object, scope);
@@ -873,7 +984,9 @@ class Analyzer {
       return;
     }
     this.visit(left, scope);
-    this.visit(right, scope);
+    // `send = (name) => ...`, also Svelte's `$: send = ...`: the function is called by that name.
+    if (left.type === "Identifier") this.visitNamed(right, scope, left.name, undefined);
+    else this.visit(right, scope);
   }
 
   private visitFunction(
@@ -923,6 +1036,7 @@ class Analyzer {
         const f = field(key);
         const types = typeNames(m.typeAnnotation);
         f.classes.push(...types);
+        f.typeNode ??= m.typeAnnotation?.typeAnnotation ?? (m.value ? typedCollection(m.value) : undefined);
         f.sdk ??= this.sdkFromTypes(types, scope) ?? (m.value ? this.sdkOf(m.value, scope) : undefined);
         const v = m.value && unwrap(m.value);
         if (v && v.type === "NewExpression" && v.callee.type === "Identifier") f.classes.push(v.callee.name);
@@ -941,6 +1055,7 @@ class Analyzer {
               const types = typeNames(param.typeAnnotation);
               const f = field(param.name);
               f.classes.push(...types);
+              f.typeNode ??= param.typeAnnotation?.typeAnnotation;
               f.sdk ??= this.sdkFromTypes(types, scope);
             }
       }
@@ -1010,13 +1125,16 @@ class Analyzer {
         }
       }
     }
-    if (this.options.candidates && target.k !== "sdk") this.noteCandidate(node, callee, name, scope);
-    const rec = this.record(name, target, node.arguments.length > 0, () => ({
-      at: node.start,
-      callee: exprText(callee),
+    const http = target.k === "sdk" ? undefined : this.httpSink(node, callee, name, scope);
+    if (http) target = { k: "http", form: http };
+    if (this.options.candidates && target.k !== "sdk" && target.k !== "http") this.noteCandidate(node, callee, name, target, scope);
+    const rec = this.record(
+      name,
       target,
-      args: this.summarizeArgs(node, scope),
-    }));
+      node.arguments.length > 0,
+      () => ({ at: node.start, callee: exprText(callee), target, args: this.summarizeArgs(node, scope) }),
+      this.messaging(node, callee, name, scope),
+    );
     if (rec && pendingField !== undefined && target.k === "member")
       this.thisStack.at(-1)!.cls!.pending.push({ rec, method: target.method, field: pendingField, recvText: target.recvText });
   }
@@ -1056,7 +1174,7 @@ class Analyzer {
    * Keep a call: in "calls" mode when `want` accepts it, in "index" mode
    * when its arguments use a parameter of an enclosing function (a flow).
    */
-  private record(name: string, target: Target, hasArgs: boolean, build: () => CallRecord): CallRecord | undefined {
+  private record(name: string, target: Target, hasArgs: boolean, build: () => CallRecord, messaging = false): CallRecord | undefined {
     if (this.options.mode === "calls") {
       if (!name || !this.options.want?.(target, name)) return undefined;
       const rec = build();
@@ -1067,6 +1185,13 @@ class Analyzer {
     const rec = build();
     const ids = new Set<number>();
     for (const a of rec.args) paramFns(a, ids, 0);
+    for (const id of ids) {
+      if (!looksLikeTracking(this.meta.get(id)?.name)) continue;
+      const o = this.outlets.get(id) ?? { messaging: false, other: false };
+      if (messaging) o.messaging = true;
+      else if (!sendsNothing(rec.callee)) o.other = true;
+      this.outlets.set(id, o);
+    }
     // In a generated file, a function sending a fixed event without parameters is still a per-event helper.
     if (!ids.size && this.summary.generated) ids.add(this.fnStack.at(-1)!);
     if (!ids.size) return undefined;
@@ -1089,10 +1214,51 @@ class Analyzer {
       info = { id, name: meta.name, owner: meta.owner, ownerTypes: meta.ownerTypes, display: meta.display, at: id, flows: [] };
       const defaults = this.paramDefaults.get(id);
       if (defaults) info.defaults = defaults;
+      const types = this.paramTypeNames.get(id);
+      if (types) info.paramTypes = types;
       if (meta.sole !== undefined) info.sole = meta.sole;
       this.summary.fns.set(id, info);
     }
     return info;
+  }
+
+  /**
+   * A request to a first-party analytics endpoint ({@link ANALYTICS_URL}): `fetch(url, init)` (the global, or one
+   * imported), `navigator.sendBeacon(url, data)` or `client.post(url, data)`, with the URL written in the call or in a
+   * constant. Whether its body carries an event is up to the wrappers' reading of it (`Wrappers.httpSpec`).
+   */
+  private httpSink(node: CallExpression, callee: Expression, name: string, scope: Scope): "init" | "data" | "options" | undefined {
+    let form: "init" | "data" | "options";
+    if (callee.type === "Identifier" && name === "fetch") {
+      const b = this.lookup(scope, name);
+      if (b && b.k !== "import") return undefined;
+      form = "init";
+    } else if (callee.type === "MemberExpression" && name === "sendBeacon") form = "data";
+    else if (callee.type === "MemberExpression" && name === "post") form = "options";
+    else return undefined;
+    const url = node.arguments[0];
+    if (!url || url.type === "SpreadElement" || node.arguments.length < 2) return undefined;
+    return this.urlText(url, scope, 0).some((t) => ANALYTICS_URL.test(t)) ? form : undefined;
+  }
+
+  /** The literal parts of a URL: a string, a template's text, the strings of a `+` concatenation, or a constant's. */
+  private urlText(node: Expression, scope: Scope, depth: number): string[] {
+    const e = unwrap(node);
+    if (depth > 2) return [];
+    switch (e.type) {
+      case "Literal":
+        return typeof e.value === "string" ? [e.value] : [];
+      case "TemplateLiteral":
+        return e.quasis.map((q) => q.value.cooked ?? q.value.raw);
+      case "BinaryExpression":
+        return e.operator === "+" ? [...this.urlText(e.left, scope, depth + 1), ...this.urlText(e.right, scope, depth + 1)] : [];
+      case "Identifier": {
+        const b = this.lookup(scope, e.name);
+        return b?.k === "const" && b.init && b.init.type !== "TSEnumDeclaration" && !b.path?.length ? this.urlText(b.init, b.scope, depth + 1) : [];
+      }
+      default:
+        return [];
+    }
   }
 
   /**
@@ -1102,8 +1268,9 @@ class Analyzer {
    * an object argument with a `type`/`event`/`name`/`action` key holding one. Calls whose arguments come from the
    * enclosing function's parameters are a wrapper's plumbing, not candidates.
    */
-  private noteCandidate(node: CallExpression, callee: Expression, name: string, scope: Scope): void {
-    if (!name || node.arguments.length === 0) return;
+  private noteCandidate(node: CallExpression, callee: Expression, name: string, target: Target, scope: Scope): void {
+    // `recordSsoConfigChangeMetric({ action })` records a measurement, not a named event.
+    if (!name || node.arguments.length === 0 || METRIC_NAME.test(name)) return;
     const strongName = CANDIDATE_NAME.test(name);
     const word = CANDIDATE_WORD.test(name);
     let receiverText = "";
@@ -1142,6 +1309,7 @@ class Analyzer {
         }
       }
     if (!found) return;
+    const bound = this.boundTo(callee, name, scope);
     this.summary.candidates.push({
       at: node.start,
       callee: exprText(callee),
@@ -1149,7 +1317,39 @@ class Analyzer {
       ...(found.key !== undefined && { key: found.key }),
       receiver,
       second: found.key === undefined && node.arguments.length > found.arg + 1,
+      ...(target.k === "ident" && target.bind.k === "result" && { factory: target.bind.context }),
+      ...(bound && { bound }),
     });
+  }
+
+  /** What a candidate's callee is bound to, as {@link CandidateBinding} says. */
+  private boundTo(callee: Expression, name: string, scope: Scope): CandidateBinding | undefined {
+    if (callee.type === "Identifier") {
+      const b = this.lookup(scope, name);
+      // Not declared here, or a variable assigned a function later (`$: send = (...) => ...`): the function of that name.
+      if (!b || b.k === "let") return { key: name };
+      if (b.k === "fn") return { key: `#${b.fnNode!.start}` };
+      return b.k === "import" ? { source: b.source!, imported: b.imported! } : undefined;
+    }
+    if (callee.type !== "MemberExpression") return undefined;
+    const obj = unwrap(callee.object);
+    if (obj.type === "ThisExpression") {
+      const owner = this.thisStack.at(-1)?.owner;
+      return owner ? { key: `${owner}.${name}` } : undefined;
+    }
+    const b = obj.type === "Identifier" ? this.lookup(scope, obj.name) : undefined;
+    return b?.k === "import" ? { source: b.source!, imported: b.imported!, method: name } : undefined;
+  }
+
+  /**
+   * Whether a call hands what it is given to another window or to a handler rather than sending it: `postMessage`,
+   * `dispatchEvent`, or an optional call of a handler that may not be registered (`previewEventHandler?.(name)`). A
+   * function the caller passes in (`capture: ReturnType<typeof useCapture>`) may well send, so calling it is not.
+   */
+  private messaging(node: CallExpression, callee: Expression, name: string, scope: Scope): boolean {
+    if (this.options.mode !== "index") return false;
+    if (callee.type === "MemberExpression" && MESSAGE_METHODS.has(name)) return true;
+    return node.optional && !(callee.type === "Identifier" && this.lookup(scope, name)?.k === "param");
   }
 
   /**
@@ -1219,6 +1419,19 @@ class Analyzer {
   private receiverOf(obj: Expression, scope: Scope, recvText: string): Receiver {
     if (obj.type === "ThisExpression") return { k: "this", owner: this.thisStack.at(-1)?.owner };
     if (obj.type === "NewExpression" && obj.callee.type === "Identifier") return { k: "hint", classes: [obj.callee.name], context: recvText };
+    // `this.handlers.get(kind)?.handle(...)` and `this.handlers[kind].handle(...)`: an item of a typed collection.
+    const getter = obj.type === "CallExpression" && obj.arguments.length === 1 ? unwrap(obj.callee) : undefined;
+    const keyed =
+      getter?.type === "MemberExpression" && memberName(getter) === "get"
+        ? getter.object
+        : obj.type === "MemberExpression" && obj.computed
+          ? obj.object
+          : undefined;
+    const item = keyed && this.elementOf(keyed, scope, 0);
+    if (item) {
+      const classes = this.typeRefNames(item);
+      if (classes.length) return { k: "hint", classes, context: recvText };
+    }
     if (obj.type === "CallExpression") {
       // `getServerPosthog().capture(...)`: the factory's module (or, for a local factory, what it returns) says what this is.
       const fn = unwrap(obj.callee);
@@ -1456,6 +1669,8 @@ class Analyzer {
         }
         const component = componentOf(node);
         if (component) return { k: "fn", id: component.start, s, e };
+        // `body: JSON.stringify({ event, properties })`: a string, sending the keys of the value it serialises.
+        if (callee === "JSON.stringify" && arg && arg.type !== "SpreadElement") return { k: "dyn", kind: "string", s, e, json: this.summarize(arg, scope, depth + 1) };
         // `transform(row)` where `transform` is a parameter: the caller's function decides the value.
         const fn = unwrap(node.callee);
         const fb = fn.type === "Identifier" ? this.lookup(scope, fn.name) : undefined;
@@ -1687,6 +1902,19 @@ function soleCall(fn: Fn): number | undefined {
   return e.type === "CallExpression" ? e.start : undefined;
 }
 
+/** A function name a candidate wrapper could be called by (see `noteCandidate`). */
+function looksLikeTracking(name: string | undefined): boolean {
+  return !!name && (CANDIDATE_NAME.test(name) || CANDIDATE_WORD.test(name));
+}
+
+/**
+ * Calls that send nothing anywhere: a log message mentioning a name (`console.error`, `logger.warn`, `this.log.info`),
+ * or serialising it for the call around (`postMessage(JSON.stringify({ name }))`).
+ */
+function sendsNothing(callee: string): boolean {
+  return callee === "JSON.stringify" || /(?:^|\.)(?:console|logger|log)\.\w+$/i.test(callee);
+}
+
 /** A string that could be an event name: short, starting with a letter, words and separators only; not a URL or path. */
 function looksLikeName(s: string): boolean {
   return /^[A-Za-z$][\w $:.#/-]{1,119}$/.test(s) && !/^(?:https?|mailto|data):|\/\/|\s\s|\s$/.test(s);
@@ -1699,6 +1927,14 @@ function isDeclaration(node: Node): boolean {
     node.type === "ClassDeclaration" ||
     node.type === "TSEnumDeclaration"
   );
+}
+
+/** A collection created with its item type spelled out, `new Map<string, Handler>()`: read like a declared type. */
+function typedCollection(init: Expression): Node | undefined {
+  const e = unwrap(init);
+  return e.type === "NewExpression" && e.typeArguments && e.callee.type === "Identifier" && (ONE_ITEM_TYPES.has(e.callee.name) || KEYED_ITEM_TYPES.has(e.callee.name))
+    ? e
+    : undefined;
 }
 
 /** Drop TypeScript-only wrappers and parentheses. */
@@ -1973,6 +2209,9 @@ function paramFns(v: Val, out: Set<number>, nesting: number, depth = 0): void {
     case "local":
     case "spread":
       paramFns(v.val, out, nesting, depth + 1);
+      break;
+    case "dyn":
+      if (v.json) paramFns(v.json, out, nesting, depth + 1);
       break;
     case "alt":
       for (const o of v.options) paramFns(o, out, nesting, depth + 1);

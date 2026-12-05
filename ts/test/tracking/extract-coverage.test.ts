@@ -140,7 +140,7 @@ describe("candidate wrappers", () => {
       callSites: 3,
       example: { repo: "app", file: "src/a.ts", line: 3, column: 3 },
       reason: "3 calls pass an event-like name in property `type` to a receiver named like analytics code",
-      suggestedWrapper: { callee: "platform.analytics.logEvent", event: { arg: 0, property: "type" } },
+      suggestedWrapper: { callee: "platform.analytics.logEvent", event: { arg: 0, property: "type" }, repos: ["app"] },
     });
     // Declaring the suggestion recognises every call, with the object's other keys as properties, and the candidate goes.
     const [repo] = await writeRepos("hopp", { app: {} });

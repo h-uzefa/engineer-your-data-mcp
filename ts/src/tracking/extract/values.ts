@@ -44,9 +44,10 @@ export type Val =
   /**
    * Anything else. `relay` marks a value the code passes on rather than builds: `callback`, the result of
    * calling a function the enclosing function received as a parameter (`transform(row)`), or `queue`, an
-   * item taken out of a class's own queue (`this.queue.shift()`), and members of either.
+   * item taken out of a class's own queue (`this.queue.shift()`), and members of either. `json` is the value
+   * `JSON.stringify(json)` serialises, which a request body sends with its keys.
    */
-  | { k: "dyn"; kind: ValueKind; s: number; e: number; relay?: "callback" | "queue" };
+  | { k: "dyn"; kind: ValueKind; s: number; e: number; relay?: "callback" | "queue"; json?: Val };
 
 /**
  * How a call's callee was bound where it was written. An SDK sink is named as the SDK names it (`logEvent`, `gtag`,
@@ -54,6 +55,12 @@ export type Val =
  */
 export type Target =
   | { k: "sdk"; dest: Destination; sink: string; fn: boolean }
+  /**
+   * A request to a first-party analytics endpoint (see `ANALYTICS_URL`): `fetch(url, init)` with the event in
+   * `init.body`, `navigator.sendBeacon(url, data)`, or `client.post(url, data)` with the event in `data`, or in its
+   * `body`, `json` or `data` key (`options`).
+   */
+  | { k: "http"; form: "init" | "data" | "options" }
   | { k: "ident"; name: string; bind: IdentBind }
   | { k: "member"; method: string; recv: Receiver; recvText: string }
   | { k: "other" };
@@ -110,6 +117,8 @@ export interface FnInfo {
    * `0.eventName` for `({ eventName = "X" })`): what a caller that leaves the argument out sends.
    */
   defaults?: Map<string, Val>;
+  /** The type each parameter declares by name, by parameter index (`0` → `Event` for `(event: Event)`). */
+  paramTypes?: Map<number, string>;
   /** Offset of the call that is the function's whole body (`(p) => track("X", p)`), when it is one call. */
   sole?: number;
 }
@@ -129,7 +138,18 @@ export interface CandidateCall {
   receiver: boolean;
   /** An argument follows the name (positional form), likely the properties. */
   second: boolean;
+  /** The factory a one-word callee is the result of (`useTrack` for `const track = useTrack()`), for `returnedBy`. */
+  factory?: string;
+  /** The function the callee is bound to, to leave out messaging look-alikes (see {@link FileSummary.messengers}). */
+  bound?: CandidateBinding;
 }
+
+/**
+ * A candidate's callee as bound where it is written: a key of {@link FileSummary.messengers} in the same file
+ * (`#<fn id>`, a function's name, or `Class.method` for `this.method`), or an import (and, for `x.method()` on an
+ * imported object or instance, the method).
+ */
+export type CandidateBinding = { key: string } | { source: string; imported: string; method?: string };
 
 /** Rules a `tracking-audit-ignore` comment silences ("*": all), and names in it that are not rules. */
 export interface Suppression {
@@ -180,6 +200,13 @@ export interface FileSummary {
   analytics: Map<string, Destination>;
   /** Tracking-looking calls ("index" pass only); the caller takes them out of the summary. */
   candidates: CandidateCall[];
+  /**
+   * Functions named like tracking (`sendEvent`) whose parameters only reach another window or a registered handler:
+   * a `postMessage` or `dispatchEvent`, or an optional call (`handler?.(name)`). Messaging that looks like tracking,
+   * so their calls are not candidate wrappers. Keyed `#<fn id>` and by name (`sendPreviewEvent`,
+   * `PreviewStore.sendEvent`); "index" pass only.
+   */
+  messengers: Set<string>;
   /** `tracking-audit-ignore` comments by the 1-based line they end on ("calls" pass only). */
   suppressions: Map<number, Suppression>;
   /**

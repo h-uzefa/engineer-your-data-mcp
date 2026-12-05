@@ -3,13 +3,13 @@ import path from "node:path";
 import { z } from "zod";
 import { UserError } from "../../engine/workspace.js";
 import type { AuditConfig, CandidateWrapper, FindingRule, NamingStyle, RepoCoverage, SourceLocation, TrackingCall } from "../types.js";
-import { analyzeFile, calledNames, RULE_NAMES } from "./analyze.js";
+import { analyzeFile, calledNames, objectKey, RULE_NAMES } from "./analyze.js";
 import { buildCall, locationOf } from "./calls.js";
 import { isInside, isTestPath, listPackageFiles, listRepoFiles, looksMinified, type SourceFile } from "./files.js";
 import { ModuleResolver } from "./modules.js";
-import { SINK_NAMES, SINK_TEXT, type Destination } from "./sdks.js";
+import { mentionsAnalyticsRequest, SINK_NAMES, SINK_TEXT, type Destination } from "./sdks.js";
 import { Project, type FileMeta } from "./symbols.js";
-import { position, StringPool, type CallRecord, type FileSummary, type Suppression, type Target } from "./values.js";
+import { position, StringPool, type CallRecord, type CandidateBinding, type CandidateCall, type FileSummary, type Suppression, type Target } from "./values.js";
 import { normalizeCallee, Wrappers, type ArgPath, type EventPath, type Wrapper } from "./wrappers.js";
 
 export interface DiscoveredWrapper {
@@ -81,6 +81,7 @@ const ConfigSchema = z.object({
         properties: z.object({ arg: z.number().int().min(0), property: z.string().min(1).optional() }).optional(),
         destinations: z.array(z.string().min(1)).optional(),
         returnedBy: z.string().min(1).optional(),
+        repos: z.array(z.string().min(1)).min(1).optional(),
       }),
     )
     .default([]),
@@ -136,6 +137,8 @@ export interface Candidate {
   key?: string;
   receiver: boolean;
   second: boolean;
+  /** The factory a one-word callee is the result of: such calls are grouped by it, and it is suggested as `returnedBy`. */
+  factory?: string;
 }
 
 /**
@@ -160,6 +163,13 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
     if (names.has(repo.name)) throw new UserError(`Invalid audit config: repo name "${repo.name}" is used twice`);
     names.add(repo.name);
   }
+  cfg.wrappers.forEach((w, i) => {
+    const unknown = (w.repos ?? []).filter((r) => !names.has(r));
+    if (unknown.length)
+      throw new UserError(
+        `Invalid audit config: wrappers.${i}.repos: ${unknown.map((r) => `"${r}"`).join(", ")} ${unknown.length === 1 ? "is not a configured repo" : "are not configured repos"} (repos: ${[...names].map((r) => `"${r}"`).join(", ")})`,
+      );
+  });
 
   const started = performance.now();
   const diagnostics: ExtractDiagnostics = {
@@ -297,7 +307,12 @@ async function extractGroup(
   // Calls inside functions are kept only when they can reach a sink (an SDK method or function, or a declared
   // wrapper); a file whose other calls turn out to name a wrapper is read again in full below.
   const keepFlow = (rec: CallRecord) =>
-    rec.target.k === "sdk" || calledNames(rec.target).some((n) => SINK_NAMES.has(n) || configuredNames.has(n)) || declared(rec.callee);
+    rec.target.k === "sdk" ||
+    rec.target.k === "http" ||
+    calledNames(rec.target).some((n) => SINK_NAMES.has(n) || configuredNames.has(n)) ||
+    declared(rec.callee);
+  // Candidates are kept once every file is indexed: whether their callee only passes messages on is read where it is defined.
+  const noted: { repo: Repo; file: FileSummary; call: CandidateCall }[] = [];
   for (const repo of group) {
     const metas = repo.all.map((f) => known.get(f.abs)!).filter((m) => cfg.includeTests || !m.isTest);
     await forEachText(metas, diagnostics, (meta, text) => {
@@ -320,15 +335,19 @@ async function extractGroup(
       repo.stats.analyzed++;
       if (!scanned) return;
       for (const [name, dest] of summary.analytics) repo.analytics.set(name, dest);
-      for (const c of candidates)
-        repo.candidates.push({
-          location: { repo: repo.name, file: meta.rel, ...position(summary.lineStarts, c.at) },
-          callee: pool.intern(c.callee),
-          arg: c.arg,
-          ...(c.key !== undefined && { key: pool.intern(c.key) }),
-          receiver: c.receiver,
-          second: c.second,
-        });
+      for (const c of candidates) noted.push({ repo, file: summary, call: pool.detach(c) });
+    });
+  }
+  for (const { repo, file, call: c } of noted) {
+    if (c.bound && messenger(project, file, c.bound)) continue;
+    repo.candidates.push({
+      location: { repo: repo.name, file: file.rel, ...position(file.lineStarts, c.at) },
+      callee: c.callee,
+      arg: c.arg,
+      ...(c.key !== undefined && { key: c.key }),
+      receiver: c.receiver,
+      second: c.second,
+      ...(c.factory !== undefined && { factory: c.factory }),
     });
   }
   const indexDone = performance.now();
@@ -386,7 +405,7 @@ async function extractGroup(
   const callNames = new Set([...wrapperNames, ...SINK_NAMES]);
   // Not `\b`: names like `$track` start with a non-word character.
   const namesRe = wrapperNames.size ? new RegExp(`(?<![\\w$])(?:${[...wrapperNames].map(escapeRe).join("|")})(?![\\w$])`) : undefined;
-  const mentions = (text: string) => SINK_TEXT.test(text) || !!namesRe?.test(text);
+  const mentions = (text: string) => SINK_TEXT.test(text) || !!namesRe?.test(text) || mentionsAnalyticsRequest(text);
   const wrapperFiles = new Set(wrappers.all.map((w) => w.file.abs));
   const importCache = new Map<string, boolean>();
   const importsWrapper = (file: FileSummary, source: string, imported: string): boolean => {
@@ -419,7 +438,10 @@ async function extractGroup(
       const aliased = [...summary.top.values()].some((b) => b.k === "import" && importsWrapper(summary, b.source, b.imported));
       if (!aliased && !mentions(text)) return;
       const want = (t: Target, name: string): boolean =>
-        t.k === "sdk" || callNames.has(name) || (t.k === "ident" && t.bind.k === "import" && importsWrapper(summary, t.bind.source, t.bind.imported));
+        t.k === "sdk" ||
+        t.k === "http" ||
+        callNames.has(name) ||
+        (t.k === "ident" && t.bind.k === "import" && importsWrapper(summary, t.bind.source, t.bind.imported));
       const result = analyzeFile(meta, text, { mode: "calls", want, handlers: mentions });
       if (!result.ok) {
         diagnostics.failures.push({ repo: meta.repo, file: meta.rel, message: result.error });
@@ -485,6 +507,28 @@ function importsFromWrapperFile(project: Project, s: FileSummary, wrapperFiles: 
     }
   }
   return false;
+}
+
+/**
+ * Whether a candidate's callee is a function that only passes messages on (`FileSummary.messengers`): one of this
+ * file's, an imported function, or a method of an imported object or class instance (`previewStore.sendEvent`).
+ */
+function messenger(project: Project, file: FileSummary, bound: CandidateBinding): boolean {
+  if ("key" in bound) return file.messengers.has(bound.key);
+  const r = project.importBinding(file, bound.source, bound.imported);
+  if (!r) return false;
+  const fnKey = (x: ReturnType<Project["deref"]>) => (x && "file" in x && x.val.k === "fn" ? x.file.messengers.has(`#${x.val.id}`) : false);
+  if (bound.method === undefined) return fnKey(r);
+  if ("ns" in r) return fnKey(project.exportValue(r.ns, bound.method, new Set(), 0));
+  const d = project.deref(r.file, r.val);
+  if (!d || !("file" in d)) return false;
+  if (d.val.k === "obj") {
+    const m = objectKey(d.val, bound.method);
+    return !!m && fnKey(project.deref(d.file, m));
+  }
+  if (d.val.k !== "new") return false;
+  const cls = project.binding(d.file, d.val.cls, 0);
+  return !!cls && "file" in cls && cls.val.k === "new" && cls.file.messengers.has(`${cls.val.cls}.${bound.method}`);
 }
 
 function helperKey(w: Wrapper): string {
@@ -592,26 +636,29 @@ function coverageOf(repo: Repo, calls: TrackingCall[], diagnostics: ExtractDiagn
 
 /**
  * Unrecognised tracking-looking calls grouped by callee (its last two segments, so `this.analytics.logEvent` and
- * `analytics.logEvent` are one), the most called first, each with a wrapper entry that would match them all.
+ * `analytics.logEvent` are one; a one-word callee also by the factory it came from), the most called first, each with
+ * a wrapper entry that would match them all, in their repos.
  */
 export function candidateWrappers(list: readonly Candidate[]): CandidateWrapper[] {
   const groups = new Map<string, Candidate[]>();
   for (const c of list) {
     const key = c.callee.split(".").slice(-2).join(".");
-    const g = groups.get(key);
+    const id = !key.includes(".") && c.factory !== undefined ? `${key}\0${c.factory}` : key;
+    const g = groups.get(id);
     if (g) g.push(c);
-    else groups.set(key, [c]);
+    else groups.set(id, [c]);
   }
   const out: (CandidateWrapper & { order: string })[] = [];
-  for (const [key, members] of groups) {
+  for (const [id, members] of groups) {
+    const key = id.split("\0")[0]!;
     // The form most calls use: the name in an argument, or under a key of an object argument.
     const forms = new Map<string, { arg: number; key?: string; n: number; second: number }>();
     for (const c of members) {
-      const id = `${c.arg}\0${c.key ?? ""}`;
-      const f = forms.get(id) ?? { arg: c.arg, key: c.key, n: 0, second: 0 };
+      const formId = `${c.arg}\0${c.key ?? ""}`;
+      const f = forms.get(formId) ?? { arg: c.arg, key: c.key, n: 0, second: 0 };
       f.n++;
       if (c.second) f.second++;
-      forms.set(id, f);
+      forms.set(formId, f);
     }
     const form = [...forms.values()].sort((a, b) => b.n - a.n || a.arg - b.arg)[0]!;
     const callees = new Map<string, number>();
@@ -623,17 +670,22 @@ export function candidateWrappers(list: readonly Candidate[]): CandidateWrapper[
     const n = members.length;
     const where = form.key !== undefined ? `in property \`${form.key}\`` : form.arg === 0 ? "as the first argument" : `as argument ${form.arg + 1}`;
     const receiver = members.some((c) => c.receiver) ? " to a receiver named like analytics code" : "";
+    const suggested = commonSuffix([...callees.keys()], key);
+    // A one-word callee (`track`) is too common to declare alone: pinned to the factory its calls got it from.
+    const factory = suggested.includes(".") ? undefined : members[0]!.factory;
     out.push({
       callee,
       callSites: n,
       example: first.location,
       reason: `${n} call${n === 1 ? " passes" : "s pass"} an event-like name ${where}${receiver}`,
       suggestedWrapper: {
-        callee: commonSuffix([...callees.keys()], key),
+        callee: suggested,
         event: form.key !== undefined ? { arg: form.arg, property: form.key } : { arg: form.arg },
         ...(form.key === undefined && form.second > 0 && { properties: { arg: form.arg + 1 } }),
+        ...(factory !== undefined && { returnedBy: factory }),
+        repos: [...new Set(members.map((c) => c.location.repo))].sort(),
       },
-      order: key,
+      order: id,
     });
   }
   return out
