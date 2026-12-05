@@ -704,7 +704,14 @@ describe("near_duplicate_names", () => {
 });
 
 describe("inconsistent_properties", () => {
-  table("inconsistent_properties", [
+  /** The rule is opt-in: these cases turn it on. */
+  const on = (parts: Partial<AuditInput>): Partial<AuditInput> => ({
+    ...parts,
+    config: { ...(parts.config ?? config()), rules: { inconsistent_properties: "info", ...parts.config?.rules } },
+  });
+  const inconsistent = (parts: Partial<AuditInput>) => findingsOf(on(parts), "inconsistent_properties");
+
+  it.each<Case>([
     {
       name: "reports call sites with different property sets",
       parts: { calls: [call("Search", { props: { q: "a", n: 1 } }), call("Search", { props: { q: "a", n: 2 } }), call("Search", { props: { q: "b" } })] },
@@ -731,20 +738,71 @@ describe("inconsistent_properties", () => {
       parts: { calls: [call("Search", { props: { q: "a", n: 1 } }), call("Search", { props: { page: 1 } })] },
       expected: ["Search"],
     },
-  ]);
+  ])("$name", ({ parts, expected }) => {
+    expect(inconsistent(parts).map(subject)).toEqual(expected);
+  });
 
-  it("compares only the keys written at the call sites, not those a wrapper adds", () => {
+  it("is off unless the config names it, and then counts like any other rule", () => {
+    const calls = [call("Search", { props: { q: "a", n: 1 } }), call("Search", { props: { q: "b" } })];
+    const quiet = runAudit(input({ calls }));
+    expect(quiet.findings.filter((f) => f.rule === "inconsistent_properties")).toEqual([]);
+    // Not run at all: nothing is counted as left out by the config.
+    expect(quiet.suppressed!.byRuleConfig).toBe(0);
+    expect(inconsistent({ calls }).map((f) => f.severity)).toEqual(["info"]);
+    expect(inconsistent({ calls, config: config({ rules: { inconsistent_properties: "warning" } }) }).map((f) => f.severity)).toEqual(["warning"]);
+    const off = runAudit(input({ calls, config: config({ rules: { inconsistent_properties: "off" } }) }));
+    expect(off.findings).toEqual([]);
+    expect(off.suppressed!.byRuleConfig).toBe(1);
+  });
+
+  it("does not name ignore entries for it as unmatched while it is off", () => {
+    const ignore = [{ rule: "inconsistent_properties" as const, event: "Search" }];
+    expect(runAudit(input({ calls: [call("Search")], config: config({ ignore }) })).warnings).toEqual([]);
+    expect(runAudit(input({ calls: [call("Search")], config: config({ ignore, rules: { inconsistent_properties: "info" } }) })).warnings).toEqual([
+      'An `ignore` entry matched no finding: ignore[0] (rule "inconsistent_properties", event "Search"). Remove it if no longer needed.',
+    ]);
+  });
+
+  it("compares only the keys written at the call sites, not those only a wrapper adds", () => {
     const direct = call("Search", { props: { q: "a" } });
     const wrapped = call("Search", { props: { q: "b" } });
     wrapped.properties.push({ name: "source", valueKind: "string", literal: "header", addedBy: "trackSearch" });
-    expect(findingsOf({ calls: [direct, wrapped] }, "inconsistent_properties")).toEqual([]);
+    // Two wrappers adding different keys of their own: a difference between wrappers, not between call sites.
+    const other = call("Search", { props: { q: "c" } });
+    other.properties.push({ name: "session", valueKind: "unknown", addedBy: "serverTrack" });
+    expect(inconsistent({ calls: [direct, wrapped, other] })).toEqual([]);
+  });
+
+  it("counts a key a wrapper adds as sent, so a direct call writing it agrees with calls through the wrapper", () => {
+    const viaWrapper = (line: number) => {
+      const c = call("Paywall Viewed", { line, callee: "trackPaywall", props: { plan: { kind: "unknown" } } });
+      c.properties.push({ name: "route", valueKind: "unknown", addedBy: "trackPaywall" }, { name: "orgId", valueKind: "unknown", addedBy: "trackPaywall" });
+      return c;
+    };
+    const direct = call("Paywall Viewed", { line: 9, props: { plan: { kind: "unknown" }, route: { kind: "unknown" }, orgId: { kind: "unknown" } } });
+    expect(inconsistent({ calls: [viaWrapper(1), viaWrapper(2), direct] })).toEqual([]);
+    // A direct call that leaves out a key the wrapper adds for the others still differs.
+    const partial = call("Paywall Viewed", { line: 10, props: { plan: { kind: "unknown" }, route: { kind: "unknown" } } });
+    const [f] = inconsistent({ calls: [viaWrapper(1), viaWrapper(2), direct, partial] });
+    expect(subject(f!)).toBe("Paywall Viewed.orgId");
+    expect(f!.evidence.calls!.map((c) => c.line)).toEqual([10]);
+  });
+
+  it("names the keys a wrapper adds instead of calling its calls' properties none", () => {
+    const direct = call("Template Selected", { line: 1, props: { templateId: "a", templateName: "b" } });
+    const viaWrapper = call("Template Selected", { line: 2, callee: "TemplatesList" });
+    viaWrapper.properties.push({ name: "id", valueKind: "unknown", addedBy: "TemplatesLayout" }, { name: "title", valueKind: "unknown", addedBy: "TemplatesLayout" });
+    // A key the SDK wrapper adds to every call site is no difference between them, so it is not named.
+    for (const c of [direct, viaWrapper]) c.properties.push({ name: "version", valueKind: "string", addedBy: "Telemetry.track" });
+    const [f] = inconsistent({ calls: [direct, viaWrapper] });
+    expect(f!.message).toBe(
+      "`Template Selected` is sent with 2 different property sets across 2 call sites: " +
+        "no properties written at the call, plus `id` and `title` added by `TemplatesLayout` (1 call site); `templateId` and `templateName` (1 call site).",
+    );
   });
 
   it("lists the variants and points at the minority call sites", () => {
-    const [f] = findingsOf(
-      { calls: [call("Search", { line: 1, props: { q: "a", n: 1 } }), call("Search", { line: 2, props: { q: "a", n: 2 } }), call("Search", { line: 3, props: {} })] },
-      "inconsistent_properties",
-    );
+    const [f] = inconsistent({ calls: [call("Search", { line: 1, props: { q: "a", n: 1 } }), call("Search", { line: 2, props: { q: "a", n: 2 } }), call("Search", { line: 3, props: {} })] });
     expect(f!.message).toBe("`Search` is sent with 2 different property sets across 3 call sites: `n` and `q` (2 call sites); no properties (1 call site).");
     expect(f!.evidence.calls!.map((c) => c.line)).toEqual([3]);
   });

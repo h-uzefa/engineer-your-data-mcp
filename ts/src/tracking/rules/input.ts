@@ -160,6 +160,7 @@ const wrapper: z.ZodType<AuditConfig["wrappers"][number]> = z.object({
   properties: z.object({ arg: argIndex, property: z.string().optional() }).optional(),
   destinations: z.array(z.string()).optional(),
   returnedBy: z.string().optional(),
+  repos: z.array(z.string()).optional(),
 });
 
 const candidateWrapper: z.ZodType<CandidateWrapper> = z.object({
@@ -236,7 +237,16 @@ const auditReport: z.ZodType<AuditReport> = z.object({
   // Reports written before warnings were part of the contract have none.
   warnings: z.array(z.string()).default([]),
   coverage: z.array(repoCoverage).optional(),
-  suppressed: z.object({ byRuleConfig: count, byIgnore: count, byComment: count, byBaseline: count }).optional(),
+  baseline: z.object({ knownFindings: count, newFindings: count }).optional(),
+  suppressed: z
+    .object({
+      byRuleConfig: count,
+      byIgnore: count,
+      byComment: count,
+      byBaseline: count,
+      ignored: z.array(z.object({ entry: ignoreEntry, matched: count })).optional(),
+    })
+    .optional(),
 });
 
 /** Validate a report before rendering it, since it may be read back from JSON. */

@@ -2,7 +2,7 @@ import { NOT_A_CLEAN_PASS, needsAttention, sortCandidates, unsupportedSummary, w
 import { MAX_EVIDENCE_CALLS, RULE_ORDER, RULES, SEVERITY_ORDER } from "../rules/index.js";
 import { parseReport } from "../rules/input.js";
 import { code } from "../rules/names.js";
-import type { AuditReport, Finding, RepoCoverage, SourceLocation } from "../types.js";
+import type { AuditReport, Finding, IgnoreEntry, RepoCoverage, SourceLocation } from "../types.js";
 
 /** GitHub rejects comments over 65,536 characters; stay well clear of it. */
 export const MAX_MARKDOWN_CHARS = 50_000;
@@ -12,6 +12,8 @@ const LOCATIONS_SHOWN = 3;
 /** Repos in the coverage table and suggested wrapper entries, at most. */
 const COVERAGE_ROWS = 20;
 const CANDIDATES_SHOWN = 10;
+/** Ignore entries listed at least, however short the findings lists get. */
+const IGNORES_SHOWN = 5;
 /** Longest finding or warning text shown; names from code can be arbitrarily long. */
 const MAX_ITEM_CHARS = 2_000;
 const NUMBER = new Intl.NumberFormat("en-US");
@@ -20,13 +22,16 @@ const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 
 const HEADINGS: Record<Finding["severity"], string> = { error: "Errors", warning: "Warnings", info: "Info" };
 
 /**
- * Human-readable report for PR comments and terminals: a summary with what was
- * left out (baseline, rule settings, ignore entries, comments), a coverage
- * section when a repo was not fully audited (with ready-to-paste wrapper
- * entries for calls that look like tracking), then findings grouped by
- * severity and rule with file:line references. Long lists are cut per rule
- * (with counts) so the comment stays under GitHub's limit; the JSON and SARIF
- * outputs always carry every finding.
+ * Human-readable report for PR comments and terminals: a summary with what is
+ * new since the baseline (when one was applied) and what was left out
+ * (baseline, rule settings, ignore entries, comments), a coverage section when
+ * a repo was not fully audited (with ready-to-paste wrapper entries for calls
+ * that look like tracking), then findings grouped by severity and rule with
+ * file:line references, each `ignore` entry with its reason and match count
+ * (stale ones flagged), and the input warnings. An empty report says so only
+ * when everything was read; otherwise it points at what was not. Long lists
+ * are cut (with counts) so the comment stays under GitHub's limit; the JSON
+ * and SARIF outputs always carry every finding.
  */
 export function toMarkdown(report: AuditReport): string {
   const valid = parseReport(report);
@@ -44,7 +49,7 @@ function render(report: AuditReport, limit: number): string {
   lines.push(...coverageLines(report, limit));
 
   if (!findings.length) {
-    lines.push(noFindings(report), "", ...warningLines(report, limit), footer(report));
+    lines.push(noFindings(report), "", ...ignoredLines(report, limit), ...warningLines(report, limit), footer(report));
     return lines.join("\n");
   }
 
@@ -66,7 +71,7 @@ function render(report: AuditReport, limit: number): string {
     }
     if (collapsed) lines.push("</details>", "");
   }
-  lines.push(...warningLines(report, limit), footer(report));
+  lines.push(...ignoredLines(report, limit), ...warningLines(report, limit), footer(report));
   return lines.join("\n");
 }
 
@@ -88,8 +93,9 @@ function header(report: AuditReport): string[] {
     ...(summary.observedEvents ? [plural(summary.observedEvents, "observed event")] : []),
   ];
   const counts = `${plural(summary.findings.error, "error")}, ${plural(summary.findings.warning, "warning")}, ${num(summary.findings.info)} info`;
-  const fresh = report.suppressed?.byBaseline ? ` (${num(report.findings.length)} new since baseline)` : "";
-  lines.push(`**${counts}**${fresh} · ${scope.join(" · ")}`, "");
+  // Stated whenever a baseline was applied, so "nothing new" never reads like "no baseline".
+  const known = report.baseline ? ` · ${num(report.baseline.newFindings)} new since baseline (${num(report.baseline.knownFindings)} already known)` : "";
+  lines.push(`**${counts}**${known} · ${scope.join(" · ")}`, "");
   const left = leftOut(report);
   if (left) lines.push(left, "");
   return lines;
@@ -104,9 +110,13 @@ function nothingInCode(report: AuditReport): boolean {
   return report.summary.callSites === 0 && (Boolean(report.coverage?.length) || report.warnings.some((w) => w.endsWith(NOT_A_CLEAN_PASS)));
 }
 
+/** What an empty report means; never a plain "No findings." when part of the input was not audited or read. */
 function noFindings(report: AuditReport): string {
   if (nothingInCode(report)) return "No findings, but nothing in code was checked: see the warning above.";
-  return report.suppressed?.byBaseline ? "No new findings since the baseline." : "No findings.";
+  const none = report.baseline ? "No new findings since the baseline" : "No findings";
+  if ((report.coverage ?? []).some(needsAttention)) return `${none} in the code that was read, but not all of it was audited: see the coverage above.`;
+  if (report.warnings.length) return `${none}, but check the input warnings below: they can hide findings.`;
+  return `${none}.`;
 }
 
 /** "Not shown: 7 findings (4 already in the baseline, 2 of rules turned off in the config, 1 matching `ignore` entries)." */
@@ -204,13 +214,45 @@ function candidateLines(coverage: readonly RepoCoverage[], max: number): string[
   return lines;
 }
 
+/**
+ * Each `ignore` entry with its reason and how many findings it matched (left
+ * out, or took call sites out of), so ignores stay reviewable; collapsed,
+ * after the findings. Stale entries, which left no finding out, come first.
+ */
+function ignoredLines(report: AuditReport, limit: number): string[] {
+  // An opt-in rule with no finding in the report may not have run, so entries for it cannot be judged (as the warning does not).
+  const ran = new Set(report.findings.map((f) => f.rule));
+  const unjudged = ({ entry }: { entry: IgnoreEntry }) => entry.rule !== undefined && RULES[entry.rule].optIn === true && !ran.has(entry.rule);
+  const ignored = (report.suppressed?.ignored ?? []).map((ignore, index) => ({ ...ignore, index }));
+  if (!ignored.length) return [];
+  const stale = new Set(ignored.filter((i) => i.matched === 0 && !unjudged(i)));
+  const ordered = [...stale, ...ignored.filter((i) => !stale.has(i))];
+  const shown = ordered.slice(0, Math.max(limit, IGNORES_SHOWN));
+  const summary = `${plural(ignored.length, "entry", "entries")}${stale.size ? `, ${num(stale.size)} stale` : ""}`;
+  const lines = [`<details><summary><b>Ignored by config (${summary})</b></summary>`, ""];
+  for (const ignore of shown) {
+    const { entry, matched, index } = ignore;
+    const fields = (["rule", "event", "property", "path"] as const).flatMap((k) => (entry[k] !== undefined ? [`${k} ${code(clip(oneLine(entry[k]), 200))}`] : []));
+    const what = matched
+      ? `matched ${plural(matched, "finding")}`
+      : unjudged(ignore)
+        ? `left no finding out, but \`${entry.rule}\` may not have run: it is off unless \`rules\` in the config turns it on`
+        : "**stale**: left no finding out in this audit; remove it if it is no longer needed";
+    const why = entry.reason?.trim() ? `Reason: ${inert(clip(oneLine(entry.reason), 300))}` : "_No reason given._";
+    lines.push(`- \`ignore[${index}]\` (${fields.join(", ")}): ${what}. ${why}`);
+  }
+  if (ignored.length > shown.length) lines.push(`- _…and ${plural(ignored.length - shown.length, "more entry", "more entries")} (see \`suppressed.ignored\` in the JSON output)._`);
+  lines.push("", "</details>", "");
+  return lines;
+}
+
 /** Problems reading the inputs, which may hide findings; collapsed, after the findings. */
 function warningLines(report: AuditReport, limit: number): string[] {
   const { warnings } = report;
   if (!warnings.length) return [];
   const shown = warnings.slice(0, Math.max(limit, 2));
   const lines = [`<details><summary><b>Input warnings (${num(warnings.length)})</b></summary>`, ""];
-  for (const w of shown) lines.push(`- ${clip(oneLine(w))}`);
+  for (const w of shown) lines.push(`- ${inert(clip(oneLine(w)))}`);
   if (warnings.length > shown.length) lines.push(`- _…and ${plural(warnings.length - shown.length, "more warning")} (see the JSON output)._`);
   lines.push("", "</details>", "");
   return lines;
@@ -219,8 +261,20 @@ function warningLines(report: AuditReport, limit: number): string[] {
 /** Last resort when even the shortest listing is too long: counts and the rule table only. */
 function minimal(report: AuditReport): string {
   const lines = header(report);
-  if (report.findings.length) lines.push(...ruleTable(groupFindings(report.findings)), "");
-  lines.push("_The findings are too long to list in a comment; see the JSON or SARIF output._", "", footer(report));
+  if (report.findings.length) {
+    // Coverage and warnings may be what did not fit; they can hide findings, so they are not dropped silently.
+    const gaps = (report.coverage ?? []).some(needsAttention) || report.warnings.length > 0;
+    lines.push(
+      ...ruleTable(groupFindings(report.findings)),
+      "",
+      "_This report is too long to list in a comment; see the JSON or SARIF output for the findings._" +
+        (gaps ? " Not all of the code was audited, or reading the inputs raised warnings, which can hide findings: see `coverage` and `warnings` in the JSON output." : ""),
+    );
+  } else {
+    // What was not audited is what did not fit, so an empty report must not read as a clean pass.
+    lines.push("No findings, but the coverage and input warnings are too long to show in a comment: see the JSON output before taking this as a clean pass.");
+  }
+  lines.push("", footer(report));
   return lines.join("\n");
 }
 
@@ -245,6 +299,31 @@ function where(location: SourceLocation, multiRepo: boolean): string {
 /** Names from code or data can contain line breaks, which would end a list item. */
 function oneLine(text: string): string {
   return text.replace(/\s*[\r\n]+\s*/g, " ");
+}
+
+/**
+ * Free text (an ignore reason, a warning) made inert: outside code spans a `<`
+ * would start HTML, and a stray `<!--` or `</details>` would hide or break the
+ * rest of the report. Code spans are kept as written, since `&lt;` would show
+ * literally inside them.
+ */
+function inert(text: string): string {
+  const html = (part: string) => part.replace(/</g, "&lt;");
+  let out = "";
+  let at = 0;
+  while (at < text.length) {
+    const open = text.indexOf("`", at);
+    if (open < 0) break;
+    out += html(text.slice(at, open));
+    const run = /^`+/.exec(text.slice(open))![0];
+    // A code span ends at the next run of exactly as many backticks; without one, the backticks are text.
+    const close = new RegExp(`(?<!\`)${run}(?!\`)`, "g");
+    close.lastIndex = open + run.length;
+    const end = close.exec(text);
+    at = end ? end.index + run.length : open + run.length;
+    out += text.slice(open, at);
+  }
+  return out + html(text.slice(at));
 }
 
 /** Text cut to `max` characters, so one huge name cannot push the comment over the limit. */

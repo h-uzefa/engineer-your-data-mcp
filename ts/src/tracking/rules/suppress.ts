@@ -1,4 +1,5 @@
 import type { AuditReport, Finding, FindingRule, IgnoreEntry, TrackingCall } from "../types.js";
+import { dormant } from "./catalog.js";
 import { nameGlob, pathGlob, type Glob } from "./glob.js";
 import type { RulesConfig } from "./input.js";
 
@@ -45,16 +46,18 @@ export const CALL_LEVEL_RULES: ReadonlySet<FindingRule> = new Set<FindingRule>([
  * when given). An entry with a `path` only applies to findings with call sites.
  */
 export class Suppression {
-  readonly counts: Omit<NonNullable<AuditReport["suppressed"]>, "byBaseline"> = { byRuleConfig: 0, byIgnore: 0, byComment: 0 };
+  readonly counts: Omit<NonNullable<AuditReport["suppressed"]>, "byBaseline" | "ignored"> = { byRuleConfig: 0, byIgnore: 0, byComment: 0 };
   private readonly entries: Entry[];
   /**
    * Whether each ignore entry matched a call site (or a finding without any),
    * whether or not that left a finding out. A call site a comment already
    * silences is not matched against the entries.
    */
-  private readonly matched: boolean[];
-  /** Entries not matched yet. */
+  private readonly used: boolean[];
+  /** Entries not used yet. */
   private unused: number;
+  /** Per ignore entry, the findings it left out or took call sites out of. */
+  private readonly removed: number[];
 
   constructor(
     private readonly settings: RulesConfig["rules"] = {},
@@ -66,19 +69,30 @@ export class Suppression {
       ...(e.property !== undefined ? { property: nameGlob(e.property) } : {}),
       ...(e.path !== undefined ? { path: pathGlob(e.path) } : {}),
     }));
-    this.matched = ignore.map(() => false);
+    this.used = ignore.map(() => false);
     this.unused = ignore.length;
+    this.removed = ignore.map(() => 0);
   }
 
   /**
    * Ignore entries that matched nothing in this audit (by index), leaving out
-   * those whose rule is turned off: its findings never reach the entries.
-   * Call after `apply`.
+   * those whose rule is turned off, or opt-in and not turned on: its findings
+   * never reach the entries. Call after `apply`.
    */
   unmatched(): { index: number; entry: IgnoreEntry }[] {
     return this.ignore.flatMap((entry, index) =>
-      this.matched[index] || (entry.rule && this.settings?.[entry.rule] === "off") ? [] : [{ index, entry }],
+      this.used[index] || (entry.rule && (this.settings?.[entry.rule] === "off" || dormant(this.settings, entry.rule))) ? [] : [{ index, entry }],
     );
+  }
+
+  /**
+   * Each ignore entry, in config order, with how many findings it left out or
+   * took call sites out of (`AuditReport.suppressed.ignored`). An entry that
+   * only matched call sites of findings other call sites kept in the report
+   * counts 0. Call after `apply`.
+   */
+  ignored(): { entry: IgnoreEntry; matched: number }[] {
+    return this.ignore.map((entry, i) => ({ entry, matched: this.removed[i]! }));
   }
 
   /**
@@ -89,13 +103,13 @@ export class Suppression {
   keep<T extends TrackingCall>(rule: FindingRule, subject: Subject, calls: readonly T[]): T[] {
     if (this.settings?.[rule] === "off") return [...calls];
     const kept: T[] = [];
-    let byIgnore = false;
+    const hits = new Set<number>();
     for (const call of calls) {
-      const why = this.silenced(rule, subject, call);
-      if (!why) kept.push(call);
-      else if (why === "ignore") byIgnore = true;
+      if (!this.silenced(rule, subject, call, hits)) kept.push(call);
     }
-    if (calls.length && !kept.length) this.counts[byIgnore ? "byIgnore" : "byComment"]++;
+    // Every entry that took a call site out changed this finding, whether or not others remain.
+    for (const i of hits) this.removed[i]!++;
+    if (calls.length && !kept.length) this.counts[hits.size ? "byIgnore" : "byComment"]++;
     return kept;
   }
 
@@ -123,42 +137,50 @@ export class Suppression {
     return out;
   }
 
+  /** Why a finding is left out, if it is; the entries that left it out are credited with it. */
   private findingSilenced(f: Finding, calls: readonly TrackingCall[]): Mechanism | undefined {
     const subject: Subject = { ...(f.event !== undefined ? { event: f.event } : {}), ...(f.property !== undefined ? { property: f.property } : {}) };
-    if (!calls.length) return this.matching(f.rule, subject, (e) => !e.path) ? "ignore" : undefined;
-    let byIgnore = false;
-    let all = true;
-    for (const call of calls) {
-      const why = this.silenced(f.rule, subject, call);
-      if (why === "ignore") byIgnore = true;
-      else if (!why) {
+    const hits = new Set<number>();
+    if (!calls.length) {
+      for (const i of this.matching(f.rule, subject, (e) => !e.path)) hits.add(i);
+      if (!hits.size) return undefined;
+    } else {
+      let all = true;
+      for (const call of calls) {
+        if (this.silenced(f.rule, subject, call, hits)) continue;
         all = false;
         // The finding stays; the rest of its call sites only tell which entries matched something.
         if (this.unused === 0) break;
       }
+      if (!all) return undefined;
+      if (!hits.size) return "comment";
     }
-    return !all ? undefined : byIgnore ? "ignore" : "comment";
+    for (const i of hits) this.removed[i]!++;
+    return "ignore";
   }
 
-  private silenced(rule: FindingRule, subject: Subject, call: TrackingCall): Mechanism | undefined {
+  /** Whether a comment or an ignore entry silences `call` for `rule`; the entries that match are added to `hits`. */
+  private silenced(rule: FindingRule, subject: Subject, call: TrackingCall, hits: Set<number>): Mechanism | undefined {
     if (call.suppress?.some((r) => r === "*" || r === rule)) return "comment";
     if (!this.entries.length) return undefined;
     const where = `${call.location.repo}/${call.location.file}`;
-    return this.matching(rule, subject, (e) => !e.path || e.path(where)) ? "ignore" : undefined;
+    const matched = this.matching(rule, subject, (e) => !e.path || e.path(where));
+    for (const i of matched) hits.add(i);
+    return matched.length ? "ignore" : undefined;
   }
 
-  /** Whether any ignore entry matches; every entry that does is marked as used, not just the first. */
-  private matching(rule: FindingRule, subject: Subject, where: (e: Entry) => boolean): boolean {
-    let any = false;
+  /** The indices of the ignore entries that match; every one of them is marked as used, not just the first. */
+  private matching(rule: FindingRule, subject: Subject, where: (e: Entry) => boolean): number[] {
+    const found: number[] = [];
     this.entries.forEach((e, i) => {
       if (!matches(e, rule, subject) || !where(e)) return;
-      any = true;
-      if (!this.matched[i]) {
-        this.matched[i] = true;
+      found.push(i);
+      if (!this.used[i]) {
+        this.used[i] = true;
         this.unused--;
       }
     });
-    return any;
+    return found;
   }
 }
 

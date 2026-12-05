@@ -43,8 +43,11 @@ export interface AuditInput {
  *   list is silenced. Findings without call sites are left out by an ignore entry
  *   without `path` that matches them;
  * - `config.planCoverage: partial` skips planned_not_in_code, with a warning.
- * What each mechanism left out is counted in `suppressed`, and a warning names
- * the ignore entries that matched nothing (unless their rule is turned off).
+ * Opt-in rules (inconsistent_properties) run only when `config.rules` names them.
+ * What each mechanism left out is counted in `suppressed`; with `config.ignore`,
+ * `suppressed.ignored` lists each entry with the findings it left out or took
+ * call sites out of, and a warning names the entries that matched nothing
+ * (unless their rule is turned off or not opted into).
  *
  * When repos are configured (or coverage is given) but no call site is in
  * scope, the first warning says the report is not a clean pass, with or
@@ -83,7 +86,11 @@ export function runAudit(input: AuditInput): AuditReport {
     findings,
     warnings: [...coverage, ...(parsed.warnings ?? []), ...ctx.warnings],
     ...(parsed.coverage ? { coverage: parsed.coverage } : {}),
-    suppressed: { ...ctx.suppression.counts, byBaseline: 0 },
+    suppressed: {
+      ...ctx.suppression.counts,
+      byBaseline: 0,
+      ...(parsed.config.ignore?.length ? { ignored: ctx.suppression.ignored() } : {}),
+    },
   };
 }
 

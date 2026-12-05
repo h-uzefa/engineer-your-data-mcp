@@ -9,14 +9,17 @@ const fingerprints = z.array(z.string().min(1));
  * Leave out the findings a baseline already has, so only new ones are
  * reported (and fail CI). The baseline is a previous JSON report
  * (`audit --format json`) or a list of fingerprints; findings are matched by
- * `fingerprint` alone, so a finding stays known when its code moves within a
- * file, and a finding without a fingerprint is always new.
+ * `fingerprint` alone, so a finding about an event stays known when one of its
+ * call sites is fixed or moves to another file, and a finding without a
+ * fingerprint is always new.
  *
  * Returns a new report: the remaining findings, the summary's finding counts
- * recomputed, and `suppressed.byBaseline` raised by the number left out. When
- * the baseline report was itself written with a baseline, the findings that
- * one left out are reported again, and a warning says so. Pure: neither
- * argument is modified.
+ * recomputed, `suppressed.byBaseline` raised by the number left out, and
+ * `baseline` saying how many findings were already known and how many are new
+ * (so "nothing new" reads differently from "no baseline"; applied again, the
+ * known findings add up). When the baseline report was itself written with a
+ * baseline, the findings that one left out are reported again, and a warning
+ * says so. Pure: neither argument is modified.
  *
  * Throws a `UserError` when either argument is not a report (or a list of
  * fingerprints), or when a baseline report has findings without fingerprints,
@@ -25,11 +28,12 @@ const fingerprints = z.array(z.string().min(1));
 export function applyBaseline(report: AuditReport, baseline: AuditReport | readonly string[]): AuditReport {
   const current = parseReport(report);
   const { fingerprints, filtered } = baselineFingerprints(baseline);
-  const known = new Set(fingerprints);
-  const findings = current.findings.filter((f) => f.fingerprint === undefined || !known.has(f.fingerprint));
+  const inBaseline = new Set(fingerprints);
+  const findings = current.findings.filter((f) => f.fingerprint === undefined || !inBaseline.has(f.fingerprint));
   const bySeverity: Record<Finding["severity"], number> = { error: 0, warning: 0, info: 0 };
   for (const f of findings) bySeverity[f.severity]++;
   const before = current.suppressed ?? { byRuleConfig: 0, byIgnore: 0, byComment: 0, byBaseline: 0 };
+  const known = current.findings.length - findings.length;
   // A baseline report written with a baseline lacks the findings that one knew: they come back as new.
   const warning = filtered
     ? `The baseline report was itself written with a baseline, which left out ${filtered === 1 ? "1 finding" : `${filtered} findings`}, ` +
@@ -40,7 +44,8 @@ export function applyBaseline(report: AuditReport, baseline: AuditReport | reado
     summary: { ...current.summary, findings: bySeverity },
     findings,
     warnings: warning ? [...current.warnings, warning] : current.warnings,
-    suppressed: { ...before, byBaseline: before.byBaseline + current.findings.length - findings.length },
+    baseline: { knownFindings: (current.baseline?.knownFindings ?? 0) + known, newFindings: findings.length },
+    suppressed: { ...before, byBaseline: before.byBaseline + known },
   };
 }
 

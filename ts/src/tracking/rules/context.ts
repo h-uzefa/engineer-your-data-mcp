@@ -176,18 +176,33 @@ type FindingFields = Omit<Finding, "fingerprint" | "rule" | "severity" | "eviden
   observed?: NonNullable<Finding["evidence"]["observed"]>;
   /**
    * What tells this finding apart from others of its rule with the same event,
-   * property, destination and first file (the "type" and "value" mismatches of
-   * one property, say). Only used for the fingerprint.
+   * property, destination and scope (the "type" and "value" mismatches of one
+   * property, say). Only used for the fingerprint.
    */
   identity?: string;
   /**
-   * Every call site of a per-call-site finding, before suppressed ones were
-   * taken out of `calls`: the fingerprint takes its first file from these, so
-   * silencing (or un-silencing) a call site does not make a known finding look
-   * new to a baseline.
+   * The repo (naming_convention) or repo group (near_duplicate_names,
+   * inconsistent_properties) a finding about an event compares within, since
+   * the same name can be reported once per repo or group. Only used for the
+   * fingerprint.
+   */
+  scope?: string;
+  /**
+   * Every call site of a per-call-site finding (`PER_CALL_SITE`), before
+   * suppressed ones were taken out of `calls`: the fingerprint takes its first
+   * file from these, so silencing (or un-silencing) a call site does not make a
+   * known finding look new to a baseline.
    */
   unsuppressed?: readonly TrackingCall[];
 };
+
+/**
+ * Rules whose findings are about the call sites they list rather than an event
+ * as a whole: their fingerprint includes the repo and file of the first call
+ * site. Every other finding's fingerprint leaves call sites out, so fixing one
+ * of several call sites, or moving code to another file, keeps it known.
+ */
+const PER_CALL_SITE: ReadonlySet<FindingRule> = new Set<FindingRule>(["unresolved_event_name"]);
 
 /** Every call site behind each finding built here, including those past the evidence cap. */
 const CALLS_BEHIND = new WeakMap<Finding, readonly TrackingCall[]>();
@@ -199,20 +214,26 @@ export function callsBehind(f: Finding): readonly TrackingCall[] {
 
 /**
  * Stable identity of a finding: SHA-1 (first 16 hex digits) of its rule,
- * event, property, destination, the repo and file of its first call site (in
- * evidence order: repo, file, line, column) and its `identity`, if any. Line
- * numbers are left out, so it survives code moving around a file. For a
- * per-call-site finding the first call site is taken before suppressed ones
- * are left out of its evidence, so a suppression comment or ignore entry
- * added later does not turn it into a new finding.
+ * event, property, destination, `scope` (the repo or repo group it compares
+ * within), the repo and file of its first call site for the rules in
+ * `PER_CALL_SITE` only, and its `identity`, if any.
+ *
+ * A finding about an event as a whole (an unplanned event, a required
+ * property its call sites miss, a name breaking the style...) keeps its
+ * fingerprint when one of its call sites is fixed or moves to another file,
+ * so a baseline still knows the rest. A per-call-site finding includes the
+ * file of its first call site (in evidence order: repo, file, line, column,
+ * taken before suppressed call sites are left out, so a suppression comment
+ * or ignore entry added later does not make it new), never line numbers.
  */
 export function fingerprintOf(
   f: Pick<Finding, "rule" | "event" | "property" | "destination">,
+  scope: string | undefined,
   first: SourceLocation | undefined,
   identity?: string,
 ): string {
-  const where = first ? `${first.repo}/${first.file}` : null;
-  return sha1(JSON.stringify([f.rule, f.event ?? null, f.property ?? null, f.destination ?? null, where, identity ?? null]));
+  const where = first && PER_CALL_SITE.has(f.rule) ? `${first.repo}/${first.file}` : null;
+  return sha1(JSON.stringify([f.rule, f.event ?? null, f.property ?? null, f.destination ?? null, scope ?? null, where, identity ?? null]));
 }
 
 /** First 16 hex digits of the SHA-1 of `text`. */
@@ -222,7 +243,7 @@ export function sha1(text: string): string {
 
 /** Build a finding with the rule's severity, normalised evidence and its fingerprint. */
 export function finding(rule: FindingRule, fields: FindingFields): Finding {
-  const { calls, plan, observed, identity, unsuppressed, ...rest } = fields;
+  const { calls, plan, observed, identity, scope, unsuppressed, ...rest } = fields;
   const evidence: Finding["evidence"] = {};
   if (calls?.length) evidence.calls = locations(calls);
   if (plan) evidence.plan = { name: plan.name, source: plan.source };
@@ -235,7 +256,7 @@ export function finding(rule: FindingRule, fields: FindingFields): Finding {
     };
   }
   const first = unsuppressed?.length ? firstLocation(unsuppressed) : evidence.calls?.[0];
-  const fingerprint = fingerprintOf({ rule, ...rest }, first, identity);
+  const fingerprint = fingerprintOf({ rule, ...rest }, scope, first, identity);
   const built: Finding = { fingerprint, rule, severity: RULES[rule].severity, ...rest, evidence };
   if (calls?.length) CALLS_BEHIND.set(built, calls);
   return built;

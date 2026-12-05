@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { destinationLines, FINGERPRINT_KEY, MAX_MARKDOWN_CHARS, toMarkdown, toSarif } from "../../src/tracking/report/index.js";
 import { applyBaseline, runAudit, type AuditInput } from "../../src/tracking/rules/index.js";
-import type { AuditReport } from "../../src/tracking/types.js";
+import type { AuditReport, IgnoreEntry } from "../../src/tracking/types.js";
 import { call, candidate, config, coverage, input, observed, planned } from "./fixtures/rules/factory.js";
 import { scenario } from "./fixtures/rules/scenario.js";
 import { sarifProblems } from "./fixtures/report/sarif-check.js";
@@ -85,6 +85,24 @@ describe("toMarkdown: coverage", () => {
     expect(md).toContain("No findings.");
   });
 
+  it("never reads as a clean pass when some repos were read but others were not fully audited", () => {
+    const partial = [coverage("web"), coverage("api", { callSites: 0, unsupportedFiles: { ".py": 3 } })];
+    const report = audit({ calls: [call("Signed Up")], plan: [planned("Signed Up")], coverage: partial });
+    expect(report.findings).toEqual([]);
+    const md = toMarkdown(report);
+    expect(md).toContain("No findings in the code that was read, but not all of it was audited: see the coverage above.");
+    expect(md).not.toMatch(/^No findings\.$/m);
+    expect(md.indexOf("### Coverage")).toBeLessThan(md.indexOf("No findings in the code"));
+    const known = toMarkdown(applyBaseline(report, report));
+    expect(known).toContain("No new findings since the baseline in the code that was read, but not all of it was audited: see the coverage above.");
+  });
+
+  it("points at input warnings that can hide findings instead of reporting a clean pass", () => {
+    const md = toMarkdown(audit({ calls: [call("Signed Up")], plan: [planned("Signed Up")], warnings: ["src/broken.ts could not be parsed"] }));
+    expect(md).toContain("No findings, but check the input warnings below: they can hide findings.");
+    expect(md).not.toMatch(/^No findings\.$/m);
+  });
+
   it("stays under the comment limit with many repos, candidates and very long names", () => {
     const long = "x".repeat(100_000);
     const many = Array.from({ length: 300 }, (_, r) =>
@@ -103,6 +121,39 @@ describe("toMarkdown: coverage", () => {
     expect(md).toContain("_…and 280 more repos_");
   });
 
+  it("stays under the comment limit with many long ignore entries, listing stale ones first", () => {
+    const long = "y".repeat(20_000);
+    const ignore: IgnoreEntry[] = Array.from({ length: 400 }, (_, i) => ({ event: `${long}${i}`, path: `web/${long}/**`, reason: `${long}\nsecond line` }));
+    ignore.push({ event: "Signed Up", reason: "kept" });
+    const calls = [call("Signed Up"), ...Array.from({ length: 300 }, (_, i) => call(`Event ${i} ${long.slice(0, 3000)}`))];
+    const report = audit({ calls, plan: [planned("Report Downloaded")], config: config({ ignore }) });
+    const md = toMarkdown(report);
+    expect(md.length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
+    expect(md).toContain("Ignored by config (401 entries, 400 stale)");
+    expect(md).toMatch(/_…and \d+ more entries \(see `suppressed\.ignored` in the JSON output\)\._/);
+    // Every line of an entry stays one list item.
+    expect(md).not.toContain("\nsecond line");
+  });
+
+  it("does not read as a clean pass when the coverage is too long for any listing", () => {
+    const huge = [coverage("web"), coverage("api", { callSites: 0, candidateWrappers: [candidate(`fn_${"x".repeat(60_000)}`, 3)] })];
+    const md = toMarkdown(audit({ calls: [call("Signed Up")], plan: [planned("Signed Up")], coverage: huge }));
+    expect(md.length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
+    expect(md).toContain("No findings, but the coverage and input warnings are too long to show in a comment: see the JSON output before taking this as a clean pass.");
+  });
+
+  it("says what was not audited when the coverage is too long to list beside findings", () => {
+    const huge = [coverage("web"), coverage("api", { callSites: 0, candidateWrappers: [candidate(`fn_${"x".repeat(60_000)}`, 3)] })];
+    const md = toMarkdown(audit({ calls: [call("Signed Up"), call("Logged In")], plan: [planned("Signed Up")], coverage: huge }));
+    expect(md.length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
+    expect(md).toContain("| warning | Event not in the tracking plan (`unplanned_event`) | 1 |");
+    // The findings are short; the coverage is what did not fit, and it can hide findings.
+    expect(md).not.toContain("The findings are too long");
+    expect(md).toContain(
+      "_This report is too long to list in a comment; see the JSON or SARIF output for the findings._ Not all of the code was audited, or reading the inputs raised warnings, which can hide findings: see `coverage` and `warnings` in the JSON output.",
+    );
+  });
+
   it("stays under the cap whatever a report read back from JSON carries in generatedAt", () => {
     const report = { ...audit({ calls: [call("Signed Up")] }), generatedAt: "x".repeat(MAX_MARKDOWN_CHARS + 1_000) };
     expect(toMarkdown(report).length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
@@ -116,7 +167,7 @@ describe("toMarkdown: coverage", () => {
     expect(md.length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
     expect(md).toContain("> [!WARNING]");
     expect(md).toContain("| warning | Planned event never sent (`planned_not_in_code`) | 1 |");
-    expect(md).toContain("_The findings are too long to list in a comment; see the JSON or SARIF output._");
+    expect(md).toContain("_This report is too long to list in a comment; see the JSON or SARIF output for the findings._ Not all of the code was audited");
   });
 });
 
@@ -130,18 +181,127 @@ describe("toMarkdown: what was left out", () => {
       plan: [planned("Report Downloaded")],
       config: config({ rules: { planned_not_in_code: "off" }, ignore: [{ path: "web/src/legacy/**", reason: "being deleted" }] }),
     });
-    expect(report.suppressed).toEqual({ byRuleConfig: 1, byIgnore: 1, byComment: 1, byBaseline: 0 });
+    expect(report.suppressed).toEqual({
+      byRuleConfig: 1,
+      byIgnore: 1,
+      byComment: 1,
+      byBaseline: 0,
+      ignored: [{ entry: { path: "web/src/legacy/**", reason: "being deleted" }, matched: 1 }],
+    });
     expect(toMarkdown(report)).toContain(
       "Not shown: 3 findings (1 of rules turned off in the config, 1 matching `ignore` entries, 1 silenced by `tracking-audit-ignore` comments).",
     );
   });
 
-  it("says how many findings are new since the baseline", () => {
+  it("says how many findings are new since the baseline and how many it already knew", () => {
     const report = runAudit(scenario());
+    const known = report.findings.length - 3;
     const md = toMarkdown(applyBaseline(report, report.findings.slice(3).map((f) => f.fingerprint!)));
-    expect(md).toMatch(/\*\*\d+ errors?, \d+ warnings?, \d+ info\*\* \(3 new since baseline\) · /);
-    expect(md).toContain(`Not shown: ${report.findings.length - 3} findings (${report.findings.length - 3} already in the baseline).`);
-    expect(toMarkdown(applyBaseline(report, report))).toContain("No new findings since the baseline.");
+    expect(md).toMatch(new RegExp(`\\*\\*\\d+ errors?, \\d+ warnings?, \\d+ info\\*\\* · 3 new since baseline \\(${known} already known\\) · `));
+    expect(md).toContain(`Not shown: ${known} findings (${known} already in the baseline).`);
+  });
+
+  it("states the baseline even when nothing is new, or nothing was known", () => {
+    const report = runAudit(scenario());
+    const quiet = toMarkdown(applyBaseline(report, report));
+    expect(quiet).toContain(`**0 errors, 0 warnings, 0 info** · 0 new since baseline (${report.findings.length} already known) · `);
+    expect(quiet).toContain("No new findings since the baseline.");
+    const fresh = toMarkdown(applyBaseline(report, []));
+    expect(fresh).toContain(` · ${report.findings.length} new since baseline (0 already known) · `);
+    // Without a baseline, nothing is said about one.
+    expect(toMarkdown(report)).not.toContain("since baseline");
+  });
+
+  describe("ignore entries", () => {
+    const calls = [...snake, call("Billing Updated", { repo: "api" }), call("Logged In", { file: "src/legacy/a.ts" }), call("Signed Up", { file: "src/legacy/b.ts" })];
+    const ignore: IgnoreEntry[] = [
+      { path: "web/src/legacy/**", reason: "being deleted" },
+      { rule: "naming_convention", event: "Old*", reason: "renamed in 2024" },
+      { rule: "unplanned_event", event: "Logged In" },
+    ];
+    const report = audit({ calls, plan: [planned("Signed Up"), planned("Report Downloaded")], config: config({ ignore }) });
+    const md = toMarkdown(report);
+    const block = md.slice(md.indexOf("<details><summary><b>Ignored by config"), md.indexOf("</details>", md.indexOf("Ignored by config")));
+
+    it("are listed in a collapsed block with their reason and how many findings each matched, stale ones first", () => {
+      expect(report.suppressed!.ignored).toEqual([
+        { entry: ignore[0], matched: 1 },
+        { entry: ignore[1], matched: 0 },
+        { entry: ignore[2], matched: 1 },
+      ]);
+      expect(block.split("\n")).toEqual([
+        "<details><summary><b>Ignored by config (3 entries, 1 stale)</b></summary>",
+        "",
+        '- `ignore[1]` (rule `naming_convention`, event `Old*`): **stale**: left no finding out in this audit; remove it if it is no longer needed. Reason: renamed in 2024',
+        "- `ignore[0]` (path `web/src/legacy/**`): matched 1 finding. Reason: being deleted",
+        "- `ignore[2]` (rule `unplanned_event`, event `Logged In`): matched 1 finding. _No reason given._",
+        "",
+        "",
+      ]);
+      // After the findings, before the input warnings (which name the stale entry too).
+      expect(md.indexOf("Ignored by config")).toBeGreaterThan(md.indexOf("<details><summary><b>Info"));
+      expect(md.indexOf("Ignored by config")).toBeLessThan(md.indexOf("Input warnings"));
+    });
+
+    it("are listed when no finding remains, and carried by the JSON report", () => {
+      const quiet = audit({ calls: [call("Signed Up"), call("Logged In")], plan: [planned("Signed Up")], config: config({ ignore: [{ event: "Logged In", reason: "r" }] }) });
+      expect(quiet.findings).toEqual([]);
+      expect(toMarkdown(quiet)).toContain("No findings.\n\n<details><summary><b>Ignored by config (1 entry)</b></summary>\n\n- `ignore[0]` (event `Logged In`): matched 1 finding. Reason: r\n");
+      const json = JSON.parse(JSON.stringify(report)) as AuditReport;
+      expect(json.suppressed!.ignored).toEqual(report.suppressed!.ignored);
+      expect(toMarkdown(json)).toBe(md);
+    });
+
+    it("leave the SARIF output unchanged", () => {
+      const { ignored: _, ...counts } = report.suppressed!;
+      expect(toSarif(report)).toEqual(toSarif({ ...report, suppressed: counts }));
+    });
+
+    it("are not listed without ignore entries", () => {
+      expect(toMarkdown(runAudit(scenario()))).not.toContain("Ignored by config");
+    });
+
+    it("show a reason as text: HTML in it cannot hide the rest of the report", () => {
+      const reason = "<!-- legacy, see </details> and `<Old>` in code";
+      const quiet = audit({ calls: [call("Signed Up"), call("Logged In")], plan: [planned("Signed Up")], config: config({ ignore: [{ event: "Logged In", reason }] }), warnings: ["src/broken.ts could not be parsed"] });
+      const text = toMarkdown(quiet);
+      expect(text).toContain("Reason: &lt;!-- legacy, see &lt;/details> and `<Old>` in code");
+      expect(text).not.toContain("<!--");
+      // Every collapsed block still closes where it should, so the input warnings stay in view.
+      expect(text.match(/<details>/g)).toHaveLength(2);
+      expect(text.match(/<\/details>/g)).toHaveLength(2);
+      expect(text).toContain("- src/broken.ts could not be parsed");
+    });
+
+    it("keep the text of a warning that reads like HTML, which GitHub would otherwise strip", () => {
+      const stale = audit({ calls: [call("Signed Up")], plan: [planned("Signed Up")], config: config({ ignore: [{ path: "src/legacy/**" }] }) });
+      expect(stale.warnings[0]).toContain('A `path` is matched against "<repo>/<file>" of the call sites');
+      expect(toMarkdown(stale)).toContain('A `path` is matched against "&lt;repo>/&lt;file>" of the call sites');
+    });
+
+    it("call an entry stale for leaving no finding out, without claiming it matched nothing", () => {
+      // The path matches one call site of a naming finding that another call site keeps in the report.
+      const billing = [call("Billing Updated", { repo: "api", file: "src/legacy/a.ts" }), call("Billing Updated", { repo: "api", file: "src/b.ts" })];
+      const partial = audit({ calls: [...snake, ...billing], config: config({ ignore: [{ path: "api/src/legacy/**" }] }) });
+      expect(partial.warnings).toEqual([]);
+      expect(toMarkdown(partial)).toContain("- `ignore[0]` (path `api/src/legacy/**`): **stale**: left no finding out in this audit; remove it if it is no longer needed. _No reason given._");
+    });
+
+    it("do not call an entry for an opt-in rule stale when that rule may not have run", () => {
+      const ignore: IgnoreEntry[] = [{ rule: "inconsistent_properties", event: "Search", reason: "two variants on purpose" }];
+      const calls = [call("Search", { props: { q: "a" } }), call("Search", { props: {} })];
+      const dormant = toMarkdown(audit({ calls, config: config({ ignore }) }));
+      expect(dormant).toContain("Ignored by config (1 entry)</b>");
+      expect(dormant).toContain(
+        "- `ignore[0]` (rule `inconsistent_properties`, event `Search`): left no finding out, but `inconsistent_properties` may not have run: it is off unless `rules` in the config turns it on. Reason: two variants on purpose",
+      );
+      expect(dormant).not.toContain("stale");
+      // Turned on, it ran (it reports `Filter`): an entry that matched none of its findings is stale.
+      const other = [call("Filter", { props: { q: "a" } }), call("Filter", { props: {} })];
+      const ran = toMarkdown(audit({ calls: other, config: config({ ignore, rules: { inconsistent_properties: "info" } }) }));
+      expect(ran).toContain("Ignored by config (1 entry, 1 stale)</b>");
+      expect(ran).toContain("- `ignore[0]` (rule `inconsistent_properties`, event `Search`): **stale**");
+    });
   });
 
   it("lists findings under the severity their rule settings give them", () => {

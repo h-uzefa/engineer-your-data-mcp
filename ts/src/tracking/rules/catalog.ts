@@ -1,11 +1,17 @@
-import type { Finding, FindingRule } from "../types.js";
+import type { AuditConfig, Finding, FindingRule } from "../types.js";
 
 export interface RuleInfo {
+  /** The severity its findings get, unless `rules` in the config sets another. */
   severity: Finding["severity"];
   /** Short title, e.g. for SARIF `shortDescription`. */
   title: string;
   /** What the rule checks and how to resolve it. */
   description: string;
+  /**
+   * The rule runs only when `rules` in the config names it (with a severity), because too many
+   * of its findings are intended behaviour to report them by default.
+   */
+  optIn?: true;
 }
 
 /**
@@ -82,7 +88,8 @@ export const RULES: Record<FindingRule, RuleInfo> = {
     severity: "info",
     title: "Call sites send different properties",
     description:
-      "Call sites of one event send different property sets. Planned events are checked against the plan instead, calls with spread or variable properties are ignored, and call sites are compared within a repo group (`repos[].group`).",
+      "Call sites of one event send different property sets. Off unless `rules` in the config sets a severity for it (`inconsistent_properties: info`): on open-source code about half of its findings were intended, such as error details sent only on failure. Planned events are checked against the plan instead, calls with spread or variable properties are ignored, keys a wrapper adds count as sent by its calls, and call sites are compared within a repo group (`repos[].group`).",
+    optIn: true,
   },
   unresolved_event_name: {
     severity: "info",
@@ -91,6 +98,14 @@ export const RULES: Record<FindingRule, RuleInfo> = {
       "The checker could not determine the event name at these call sites (a variable, a function result or an unresolved constant), so they are excluded from the other checks. Conditionals whose every branch is a known name are not reported: they count as each name.",
   },
 };
+
+/**
+ * Whether `rule` is opt-in and `rules` does not name it, so it does not run:
+ * nothing it would find is reported or counted as left out.
+ */
+export function dormant(rules: AuditConfig["rules"], rule: FindingRule): boolean {
+  return RULES[rule].optIn === true && rules?.[rule] === undefined;
+}
 
 export const RULE_ORDER = Object.keys(RULES) as FindingRule[];
 export const SEVERITY_ORDER: readonly Finding["severity"][] = ["error", "warning", "info"];

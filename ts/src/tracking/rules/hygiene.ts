@@ -1,4 +1,5 @@
 import type { Finding, NamingStyle, TrackingCall } from "../types.js";
+import { dormant } from "./catalog.js";
 import { compareText, count, finding, groupBy, list, num, type Context } from "./context.js";
 import {
   GA4_RECOMMENDED_EVENTS,
@@ -18,7 +19,7 @@ export const MIN_NAMES_TO_INFER_STYLE = 5;
 /** Near-duplicate groups reported, those with the most call sites first; the rest are counted. */
 export const MAX_NEAR_DUPLICATE_GROUPS = 50;
 
-/** Code-only checks: naming_convention, near_duplicate_names, inconsistent_properties, unresolved_event_name. */
+/** Code-only checks: naming_convention, near_duplicate_names, inconsistent_properties (opt-in), unresolved_event_name. */
 export function hygieneRules(ctx: Context): Finding[] {
   return [...namingRules(ctx), ...nearDuplicateRules(ctx), ...inconsistentPropertyRules(ctx), ...unresolvedRules(ctx)];
 }
@@ -74,7 +75,7 @@ function namingRules(ctx: Context): Finding[] {
           finding("naming_convention", {
             message: `Event names in ${code(repo)} mix naming styles${tally.length ? `: ${list(tally.map((t) => `${t.style} (${num(t.n)})`))}` : ""}; none covers more than half of its ${num(own.length)} names.`,
             fix: "Choose one style and set `naming` in the audit config (or `naming` on this repo); every name that does not follow it is then reported.",
-            identity: repo,
+            scope: repo,
           }),
         );
         continue;
@@ -95,6 +96,7 @@ function namingRules(ctx: Context): Finding[] {
           message: `${code(name)} does not follow ${basis}.`,
           fix: `Use ${use} for new events; to rename an existing event, add an alias or a rename in the destination so its history is kept.`,
           calls,
+          scope: repo,
         }),
       );
     }
@@ -166,6 +168,7 @@ function nearDuplicateRules(ctx: Context): Finding[] {
         `Use ${code(keep)} everywhere${reason} and rename ${list(rename.map(code))}, unless they really are different events; ` +
         "add an alias or a rename in the destination so the history of the old names is kept.",
       calls: rename.flatMap((n) => byName.get(n)!),
+      scope: group,
     });
   });
   const hidden = sets.length - findings.length;
@@ -220,46 +223,68 @@ function nearDuplicates(ctx: Context, byName: Map<string, TrackingCall[]>): { va
 }
 
 /**
- * Call sites of one event that send different property sets. Planned events
- * are skipped: the plan, not the majority of call sites, says what is right,
- * and the plan rules already compare every call against it.
+ * Call sites of one event that send different property sets, within each repo
+ * group. Opt-in (see `RULES`): it runs only when `rules` in the config names it.
+ * Planned events are skipped: the plan, not the majority of call sites, says
+ * what is right, and the plan rules already compare every call against it.
+ *
+ * Only keys some call site writes itself are compared, and a key a wrapper
+ * adds counts as sent by the calls through it: a call through a wrapper that
+ * adds `orgId` and a direct call writing `orgId` send the same keys. Keys that
+ * only wrappers add differ by wrapper, not by call site, so they are left out
+ * of the comparison; the message still names them, with the wrapper.
  */
 function inconsistentPropertyRules(ctx: Context): Finding[] {
+  if (dormant(ctx.config.rules, "inconsistent_properties")) return [];
   const findings: Finding[] = [];
-  const pairs = byGroup(ctx).flatMap(([, byName]) => [...byName]);
-  for (const [name, calls] of pairs.sort(([a], [b]) => compareText(a, b))) {
-    if (ctx.plan?.has(name)) continue;
-    const closed = calls.filter((c) => !c.propertiesOpen);
-    if (closed.length < 2) continue;
-    const sets = new Map<string, { props: string[]; calls: TrackingCall[] }>();
-    for (const call of closed) {
-      // Keys a wrapper adds are the same at every call site through it, so only the keys written at the call compare.
-      const props = [...new Set(call.properties.filter((p) => !p.addedBy).map((p) => p.name).filter((p) => !p.startsWith("$")))].sort(compareText);
-      const key = props.join("\u0000");
-      const set = sets.get(key) ?? { props, calls: [] };
-      set.calls.push(call);
-      sets.set(key, set);
+  for (const [group, byName] of byGroup(ctx)) {
+    for (const [name, calls] of byName) {
+      if (ctx.plan?.has(name)) continue;
+      const closed = calls.filter((c) => !c.propertiesOpen);
+      if (closed.length < 2) continue;
+      const found = inconsistentProperties(name, closed, group);
+      if (found) findings.push(found);
     }
-    if (sets.size < 2) continue;
-
-    const variants = [...sets.values()].sort((a, b) => b.calls.length - a.calls.length || compareText(a.props.join(), b.props.join()));
-    const all = [...new Set(variants.flatMap((v) => v.props))].sort(compareText);
-    const differing = all.filter((p) => !variants.every((v) => v.props.includes(p)));
-    const shown = variants
-      .slice(0, 4)
-      .map((v) => `${v.props.length ? list(v.props.map(code), 8) : "no properties"} (${count(v.calls.length, "call site")})`);
-    if (variants.length > 4) shown.push(`${num(variants.length - 4)} more`);
-    findings.push(
-      finding("inconsistent_properties", {
-        event: name,
-        ...(differing.length === 1 ? { property: differing[0]! } : {}),
-        message: `${code(name)} is sent with ${num(variants.length)} different property sets across ${count(closed.length, "call site")}: ${shown.join("; ")}.`,
-        fix: `Send the same properties from every call site (${list(differing.map(code), 8)} ${differing.length === 1 ? "differs" : "differ"}), or use separate events if the calls mean different things.`,
-        calls: variants.slice(1).flatMap((v) => v.calls),
-      }),
-    );
   }
   return findings;
+}
+
+function inconsistentProperties(name: string, closed: readonly TrackingCall[], group: string): Finding | undefined {
+  // `$`-prefixed keys ($set, $groups) are vendor instructions, not event properties.
+  const written = new Set(closed.flatMap((c) => c.properties.filter((p) => !p.addedBy && !p.name.startsWith("$")).map((p) => p.name)));
+  const sets = new Map<string, { props: string[]; calls: TrackingCall[] }>();
+  for (const call of closed) {
+    const props = [...new Set(call.properties.filter((p) => written.has(p.name)).map((p) => p.name))].sort(compareText);
+    const key = props.join("\u0000");
+    const set = sets.get(key) ?? { props, calls: [] };
+    set.calls.push(call);
+    sets.set(key, set);
+  }
+  if (sets.size < 2) return undefined;
+
+  const variants = [...sets.values()].sort((a, b) => b.calls.length - a.calls.length || compareText(a.props.join(), b.props.join()));
+  const differing = [...written].filter((p) => !variants.every((v) => v.props.includes(p))).sort(compareText);
+  // Keys only a wrapper adds are not compared, but leaving them out of the message could say calls send nothing
+  // (a component that sends `id` and `title` for its callers); keys every call site gets are no difference and stay out.
+  const wrapperOnly = (c: TrackingCall) => c.properties.filter((p) => p.addedBy && !written.has(p.name) && !p.name.startsWith("$"));
+  const everywhere = closed.map((c) => new Set(wrapperOnly(c).map((p) => p.name))).reduce((all, keys) => new Set([...all].filter((k) => keys.has(k))));
+  const shown = variants.slice(0, 4).map((v) => {
+    const added = v.calls.flatMap(wrapperOnly).filter((p) => !everywhere.has(p.name));
+    const own = v.props.length ? list(v.props.map(code), 8) : "no properties";
+    const extra = added.length
+      ? ` written at the call, plus ${list([...new Set(added.map((p) => p.name))].sort(compareText).map(code), 8)} added by ${list([...new Set(added.map((p) => p.addedBy!))].sort(compareText).map(code))}`
+      : "";
+    return `${own}${extra} (${count(v.calls.length, "call site")})`;
+  });
+  if (variants.length > 4) shown.push(`${num(variants.length - 4)} more`);
+  return finding("inconsistent_properties", {
+    event: name,
+    ...(differing.length === 1 ? { property: differing[0]! } : {}),
+    message: `${code(name)} is sent with ${num(variants.length)} different property sets across ${count(closed.length, "call site")}: ${shown.join("; ")}.`,
+    fix: `Send the same properties from every call site (${list(differing.map(code), 8)} ${differing.length === 1 ? "differs" : "differ"}), or use separate events if the calls mean different things.`,
+    calls: variants.slice(1).flatMap((v) => v.calls),
+    scope: group,
+  });
 }
 
 /**
