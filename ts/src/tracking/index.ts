@@ -7,8 +7,8 @@ import { DataEngine } from "../engine/engine.js";
 import { UserError, Workspace } from "../engine/workspace.js";
 import { log } from "../log.js";
 import { VERSION } from "../version.js";
-import { DEFAULT_CONFIG_FILE, displayPath, invalidConfig, loadConfig, writeStarterConfig } from "./config.js";
-import { isTestPath } from "./extract/files.js";
+import { DEFAULT_CONFIG_FILE, didYouMean, displayPath, invalidConfig, loadConfig, writeStarterConfig } from "./config.js";
+import { isTestPath, VENDORED } from "./extract/files.js";
 import { extractCallsWithDiagnostics } from "./extract/index.js";
 import { loadObservedWithWarnings } from "./observed/index.js";
 import { loadPlan } from "./plan/index.js";
@@ -78,10 +78,21 @@ export async function extractForAudit(config: AuditConfig, warnings: string[] = 
     );
   }
   // Minified bundles are not first-party code, and skipped tests are only worth a word when tests are audited.
-  const notMinified = skipped.filter((f) => f.reason !== "minified" && (config.includeTests || !isTestPath(f.file)));
-  if (notMinified.length) {
-    const shown = notMinified.slice(0, LISTED).map((f) => `${f.repo}/${f.file} (${f.reason})`);
-    found.push(`${notMinified.length === 1 ? "1 file was" : `${notMinified.length} files were`} skipped: ${shown.join("; ")}${notMinified.length > LISTED ? ` and ${notMinified.length - LISTED} more` : ""}.`);
+  const counted = skipped.filter((f) => f.reason !== "minified" && (config.includeTests || !isTestPath(f.file)));
+  // Vendored libraries are third-party code too, but a folder of one's own code can be named like one: one line, so it can be checked.
+  const vendored = counted.filter((f) => f.reason === VENDORED);
+  const other = counted.filter((f) => f.reason !== VENDORED);
+  const more = (n: number) => (n > LISTED ? ` and ${n - LISTED} more` : "");
+  if (other.length) {
+    const shown = other.slice(0, LISTED).map((f) => `${f.repo}/${f.file} (${f.reason})`);
+    found.push(`${other.length === 1 ? "1 file was" : `${other.length} files were`} skipped: ${shown.join("; ")}${more(other.length)}.`);
+  }
+  if (vendored.length) {
+    const shown = vendored.slice(0, LISTED).map((f) => `${f.repo}/${f.file}`);
+    found.push(
+      `${vendored.length === 1 ? "1 file looks" : `${vendored.length} files look`} like vendored third-party code (by folder or file name) and ${vendored.length === 1 ? "was" : "were"} not read: ` +
+        `${shown.join(", ")}${more(vendored.length)}. If one is your own code, name its folder in the repo's \`include\` globs, or rename a file named like a library release.`,
+    );
   }
   found.push(...diagnostics.warnings);
   for (const w of found) log.info(`tracking calls: ${w}`);
@@ -540,6 +551,10 @@ const INVENTORY_FORMATS: readonly InventoryFormat[] = ["json", "csv"];
 const FAIL_ON: readonly FailOn[] = ["error", "warning", "never"];
 const BLOCKING: Record<FailOn, Finding["severity"][]> = { error: ["error"], warning: ["error", "warning"], never: [] };
 
+/** The options and subcommands of `audit`, for suggesting the one a misspelt argument meant. */
+const AUDIT_OPTIONS = ["config", "format", "out", "fail-on", "baseline", "sarif-root", "help"];
+const AUDIT_SUBCOMMANDS = ["init", "calls"];
+
 /** Parse `audit` arguments (everything after the subcommand). Throws UserError on bad usage. */
 export function parseAuditArgs(argv: string[]): AuditArgs {
   let parsed;
@@ -560,7 +575,9 @@ export function parseAuditArgs(argv: string[]): AuditArgs {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     const option = /'(-[^' ]+)/.exec((err as Error).message)?.[1];
-    throw usage(code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" && option ? `Unknown option ${option}` : (err as Error).message);
+    if (code !== "ERR_PARSE_ARGS_UNKNOWN_OPTION" || !option) throw usage((err as Error).message);
+    const suggestion = didYouMean(option.replace(/^-+/, "").split("=")[0]!, AUDIT_OPTIONS);
+    throw usage(`Unknown option ${option}${suggestion ? ` (did you mean --${suggestion}?)` : ""}`);
   }
   const { values, positionals } = parsed;
   if (values.help) return { command: "help" };
@@ -575,7 +592,8 @@ export function parseAuditArgs(argv: string[]): AuditArgs {
   if (subcommand === "init" || subcommand === "calls") {
     if (positionals.length > 1) throw usage(`Unexpected argument: ${positionals[1]}`);
   } else if (positionals.length) {
-    throw usage(`Unknown subcommand or argument: ${positionals[0]}`);
+    const suggestion = didYouMean(positionals[0]!, AUDIT_SUBCOMMANDS);
+    throw usage(`Unknown subcommand or argument: ${positionals[0]}${suggestion ? ` (did you mean audit ${suggestion}?)` : ""}`);
   }
 
   if (subcommand === "init") {

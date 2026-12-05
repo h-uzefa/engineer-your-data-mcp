@@ -55,13 +55,6 @@
     },
     {
       "rule": "inconsistent_properties",
-      "event": "Agent Vault Session Revoked",
-      "path": "infisical/backend/src/ee/routes/v1/agent-vault-routers/agent-vault-session-router.ts",
-      "label": "false",
-      "note": "emitAgentVaultTelemetry adds orgId, channel and actorType, so both sites send the same keys"
-    },
-    {
-      "rule": "inconsistent_properties",
       "event": "ai_gateway:setup_step_completed",
       "path": "langfuse/web/src/features/ai-gateway/components/GatewaySetupPage/components/ConnectedGatewaySetupGuide.tsx",
       "label": "debatable",
@@ -129,14 +122,6 @@
     },
     {
       "rule": "inconsistent_properties",
-      "event": "PAM Product Member Added",
-      "property": "orgId",
-      "path": "infisical/backend/src/server/routes/v1/invite-org-router.ts",
-      "label": "false",
-      "note": "emitTelemetry adds orgId, so every site sends orgId"
-    },
-    {
-      "rule": "inconsistent_properties",
       "event": "dashboard:block_interaction",
       "property": "count",
       "path": "langfuse/web/src/features/dashboard-blocks/multi-query/MultiQueryEditor.tsx",
@@ -160,13 +145,6 @@
     },
     {
       "rule": "inconsistent_properties",
-      "event": "Paywall Upgrade Clicked",
-      "path": "infisical/frontend/src/components/license/UpgradeGate/UpgradeGate.tsx",
-      "label": "false",
-      "note": "trackPaywall adds the same five keys the direct call writes"
-    },
-    {
-      "rule": "inconsistent_properties",
       "event": "dashboard:clone_dashboard",
       "path": "langfuse/web/src/features/dashboard/DashboardDetailPage.tsx",
       "label": "real",
@@ -187,13 +165,6 @@
       "path": "appsmith/app/client/src/components/editorComponents/CodeEditor/index.tsx",
       "label": "real",
       "note": "from is only set by the code editor's navigation"
-    },
-    {
-      "rule": "inconsistent_properties",
-      "event": "Paywall Viewed",
-      "path": "infisical/frontend/src/components/license/UpgradeGate/UpgradeGate.tsx",
-      "label": "false",
-      "note": "trackPaywall adds the same five keys the direct calls write"
     },
     {
       "rule": "inconsistent_properties",
@@ -729,6 +700,13 @@
       "path": "n8n/packages/cli/src/events/relays/telemetry.event-relay.ts",
       "label": "false",
       "note": "a ternary of two registry constants; both names are known statically"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "customEvent sendEvent",
+      "path": "n8n/scripts/dev-metrics/track.mjs",
+      "label": "real",
+      "note": "name read from an environment variable set by a setup script"
     }
   ]
 }

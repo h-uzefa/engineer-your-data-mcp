@@ -10,7 +10,7 @@ Both run on your machine. The audit parses your code as text and never executes 
 
 Tracking drifts: an event is renamed in code but not in the plan, a property changes type, someone ships a call nobody planned, and a dashboard quietly breaks. The audit reads three inputs and reports where they disagree:
 
-- **Code**: tracking calls in JavaScript, TypeScript, JSX/TSX, Vue and Svelte. Direct calls to PostHog, Segment, RudderStack, Mixpanel, Amplitude, GA4, Heap, Google Tag Manager, Firebase, Snowplow, Braze and Vercel Analytics are found automatically, along with your own wrappers around them and event names kept in constants.
+- **Code**: tracking calls in JavaScript, TypeScript, JSX/TSX, Vue and Svelte. Direct calls to PostHog, Segment, RudderStack, Mixpanel, Amplitude, GA4, Heap, Google Tag Manager, Firebase, Snowplow, Braze and Vercel Analytics are found automatically, along with your own wrappers around them, requests that post events to your own analytics endpoint, and event names kept in constants.
 - **Plan** (optional): a YAML tracking plan in your repo, or an export from Avo, Segment Protocols, Amplitude or Mixpanel Lexicon (beta).
 - **Data** (optional): raw event exports, read locally with DuckDB (the vendor export layouts are beta).
 
@@ -39,7 +39,7 @@ The commands are pinned to `@0.3` because the audit first ships in 0.3.0; drop t
 
 ## GitHub Action
 
-Runs the audit on pull requests and pushes: findings appear as code scanning annotations, the report goes to the job summary, and one pull request comment is kept up to date. On pull requests it reports only the findings the pull request adds.
+Runs the audit on pull requests and pushes: findings appear as code scanning annotations, the report goes to the job summary, and a pull request comment lists the findings the pull request adds (updated on each push, and reduced to a short note once none are left). On pull requests it reports only the findings the pull request adds. A comment that can't be posted, for example with Dependabot's read-only token, never fails the run.
 
 ```yaml
 name: Tracking audit

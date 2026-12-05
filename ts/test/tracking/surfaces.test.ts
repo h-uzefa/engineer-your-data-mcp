@@ -303,6 +303,24 @@ describe("runTrackingAudit", () => {
     expect(deps.runAudit).not.toHaveBeenCalled();
   });
 
+  it("scopes a wrapper declared in YAML to its repos, and names vendored files it did not read", async () => {
+    const dir = await project({
+      "tracking.config.yaml": [
+        "repos: [{ path: web }, { path: api }]",
+        "wrappers: [{ callee: track, event: { arg: 0 }, repos: [web] }]",
+      ].join("\n"),
+      "web/src/a.ts": 'track("Web Event");\n',
+      "web/public/libraries/lodash@4.17.21.js": 'import posthog from "posthog-js";\nposthog.capture("Vendored Event");\n',
+      "api/src/b.ts": 'track("Api Event");\n',
+    });
+    const { calls, report } = await runTrackingAudit({ configFile: path.join(dir, "tracking.config.yaml") });
+    expect(calls.map((c) => [c.location.repo, c.event.kind === "literal" && c.event.name])).toEqual([["web", "Web Event"]]);
+    expect(report.warnings).toContainEqual(
+      "1 file looks like vendored third-party code (by folder or file name) and was not read: web/public/libraries/lodash@4.17.21.js. " +
+        "If one is your own code, name its folder in the repo's `include` globs, or rename a file named like a library release.",
+    );
+  });
+
   it("rejects a generatedAt that isn't a timestamp", async () => {
     const dir = await project({ "tracking.config.yaml": "repos: [{ path: app }]\n" });
     await expect(
@@ -336,12 +354,15 @@ describe("audit command", () => {
   });
 
   it.each([
-    [["--verbose"], /Unknown option --verbose/],
+    [["--verbose"], /Unknown option --verbose$/m],
+    [["--fial-on", "never"], /Unknown option --fial-on \(did you mean --fail-on\?\)/],
+    [["--sarifroot=out"], /Unknown option --sarifroot \(did you mean --sarif-root\?\)/],
     [["--format", "html"], /--format must be one of markdown, json, sarif \(got 'html'\)/],
     [["--fail-on", "info"], /--fail-on must be one of error, warning, never/],
     [["--config"], /argument missing/],
     [["--out", "report.txt"], /Can't tell the report format of report\.txt/],
-    [["check"], /Unknown subcommand or argument: check/],
+    [["check"], /Unknown subcommand or argument: check$/m],
+    [["call"], /Unknown subcommand or argument: call \(did you mean audit calls\?\)/],
     [["init", "--out", "x.md"], /audit init only takes --config/],
   ])("rejects bad usage %j", (argv, message) => {
     expect(() => parseAuditArgs(argv)).toThrow(message);

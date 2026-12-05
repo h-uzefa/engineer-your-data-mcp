@@ -489,9 +489,11 @@ repos:
 # includeTests: false
 
 # Turn rules off or change their severity: off | error | warning | info.
+# inconsistent_properties runs only when given a severity here.
 # rules:
 #   naming_convention: off
 #   unplanned_event: error
+#   inconsistent_properties: info
 
 # Known findings to leave out. Every field given must match; event, property
 # and path take * and ** globs, and path is matched against "<repo>/<file>".

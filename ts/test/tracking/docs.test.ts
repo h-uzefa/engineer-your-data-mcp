@@ -109,8 +109,9 @@ describe("documentation", () => {
         .filter((c) => !("events" in c) && !("jobs" in c));
       expect(configs.length).toBeGreaterThan(3);
       for (const [i, example] of configs.entries()) {
-        // Fragments (rules:, ignore:, wrappers:) are shown on their own; give them the repo every config needs.
-        const config = { repos: [{ path: "." }], ...example };
+        // Fragments (rules:, ignore:, wrappers:) are shown on their own; give them the repo every config needs,
+        // named `web` as the examples' paths and `wrappers[].repos` call it.
+        const config = { repos: [{ name: "web", path: "." }], ...example };
         const dir = path.join(tmp, `config-${i}`, "project");
         await mkdir(dir, { recursive: true });
         for (const repo of config.repos as { path: string }[]) await mkdir(path.resolve(dir, repo.path), { recursive: true });

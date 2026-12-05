@@ -33,18 +33,18 @@ node eval/findings.mjs                           # about 15 seconds
 
 ## Headline: the first run on blind round 2
 
-A new user runs the audit without declaring anything, so the first run (no declared wrappers) is the headline, and blind round 2 is the set to quote: the only one the extractor has not been tuned on, labelled and committed before it was ever run there. Measured with the extractor at commit 1297012:
+A new user runs the audit without declaring anything, so the first run (no declared wrappers) is the headline, and blind round 2 is the set to quote: the only one the extractor has not been tuned on, labelled and committed before it was ever run there. Measured with the extractor at commit dfa6a0f, after round 3 was merged:
 
 | Corpus | Repos | Labelled calls | Recall | Precision | Names | Recall with declared wrappers |
 |---|---|---|---|---|---|---|
 | original | 7 | 516 | 86.6% | 99.8% | 100.0% | 99.0% |
-| held-out round 1, no longer blind (used for tuning in round 3) | 3 | 155 | 60.6% | 100.0% | 100.0% | 96.8% |
+| held-out round 1, no longer blind (used for tuning in round 3) | 3 | 155 | 96.8% | 100.0% | 100.0% | 96.8% |
 | **blind round 2** | 3 | 146 | **63.0%** | **100.0%** | 100.0% | 90.4% |
-| all | 13 | 817 | 77.5% | 99.8% | 100.0% | 97.1% |
+| all | 13 | 817 | 84.3% | 99.9% | 100.0% | 97.1% |
 
-The original and held-out rows read the same at commit be81a79. Rounds that change the extractor are re-measured after they are merged; this table measures the base they started from.
+Declared precision is 99.8%, 99.3% and 96.4% for the three sets (99.1% in all). Round 3 changed one number: budibase's first run, 27.3% to 100.0% (held-out round 1 from 60.6% to 96.8%, all from 77.5% to 84.3%), from following its layered `publishEvent` publishers to the endpoint they post to. Every other repo reads the same in both modes as at commit 1297012, the base round 3 started from, and blind round 2 reads the same as on its first run.
 
-The original repos are the ones the extractor was developed against, so their numbers flatter it. Held-out round 1 was labelled blind (below), but its misses are used for tuning in round 3, so it can flatter it too; its numbers are kept to show how much that tuning moves it. What the first run misses on blind round 2:
+The original repos are the ones the extractor was developed against, so their numbers flatter it. Held-out round 1 was labelled blind (below), but round 3 was tuned on its misses, so it flatters it too; its numbers are kept to show how much that tuning moved it. What the first run misses on blind round 2:
 
 - **lobehub, 0.0% (71.7% declared):** every event goes through the vendor's own `@lobehub/analytics` package (a manager wrapping PostHog, GA4 and X Ads, called as `track({ name, properties })`), which nothing marks as an analytics SDK, so the first run finds no call at all. The report's coverage section lists the three entry points among its candidate wrappers (`trackProductUsageEvent`, `analytics.track`, `analyticsClient.track`). With them declared, 13 calls are still missed: 11 calls of a local `emit(name, properties)` in the onboarding metrics service, missed even with `emit` declared, and two calls inside local callbacks that the extractor reports at their callers instead (see [below](#where-the-labels-and-the-extractor-deliberately-differ)); those five caller reports are the five false positives, so declared precision is 86.8%.
 - **papermark, 92.0% (99.0% declared):** its client events (`useAnalytics().capture`, a hook returning a PostHog wrapper) are all found. Missed: five server events through `trackAnalytics({ event, ... })`, which forwards to Jitsu's `analytics.track`, and two Google Tag Manager events through `sendGTMEvent` from `@next/third-parties`; both are candidate wrappers in the report and found once declared. One event posted to PostHog's `/capture/` endpoint with a plain `fetch` is missed in both modes.
@@ -115,7 +115,7 @@ One correction followed the first run: the papermark labels had missed two Googl
 
 ### Held-out round 1: no longer blind (used for tuning in round 3)
 
-budibase, cal.diy and formbricks were labelled by reading their source only, without running the extractor or the audit on them or looking at any output for them, and the labels were committed before the first run on these repos. Their misses are used for tuning in round 3, so they are no longer blind: from then on their numbers can flatter the extractor like the original set's, and blind round 2 is the honest measure. At commit 6deecb8 budibase scored 27.3% (its backend's in-house `publishEvent` pipeline, found once declared), formbricks 90.4% (a local closure passed to helpers as a callback) and cal.diy 96.2% (a Google Tag Manager push through a helper, recognised since). Their samples:
+budibase, cal.diy and formbricks were labelled by reading their source only, without running the extractor or the audit on them or looking at any output for them, and the labels were committed before the first run on these repos. Round 3 was tuned on their misses, so they are no longer blind: their numbers flatter the extractor like the original set's, and blind round 2 is the honest measure. At commit 6deecb8 budibase scored 27.3% (its backend's in-house `publishEvent` pipeline, found once declared), formbricks 90.4% (a local closure passed to helpers as a callback) and cal.diy 96.2% (a Google Tag Manager push through a helper, recognised since). Round 3 brought budibase to 100.0% on the first run (dfa6a0f); formbricks still misses the closure. Their samples:
 
 - **cal.diy** (`all`): every PostHog call in the web app and packages, plus a Google Tag Manager event sent through a local helper. Look-alikes: a survey-trigger SDK call, an embed event bus, affiliate conversions sent through an installed app's API, a page-view collector config, a commented-out telemetry call and error reporting.
 - **formbricks** (`sample`, 32 of about 60 files with calls): server events through `capturePostHogEvent` (name in the second argument, a local properties object, a ternary, a computed member of a `Record`, constants from a shared module), client events through `posthog.capture` and two client wrappers, workflow events through `trackWorkflowEvent` with `as const` constants, and a closure passed as a callback. Look-alikes: the product's own SDK `track`, identify and group calls, LLM and MCP tracing, and a method named `capture` that collects answers.
@@ -173,16 +173,16 @@ Labels are pinned to a commit, so they never go stale by themselves. To move a r
 
 ## Finding precision
 
-`node eval/findings.mjs` runs the built audit (`runTrackingAudit` from `dist/`) over the seven original repos with the config a new user would start from: code only (no plan, no event data), no declared wrappers, tests excluded, each repo its own `group` so names are never compared across products. The config is written to a temporary folder outside the checkouts. It then matches every finding against `findings/labels.json` and prints, per rule, how many findings fired, how many are labelled, and of those how many are real, false or debatable:
+`node eval/findings.mjs` runs the built audit (`runTrackingAudit` from `dist/`) over the seven original repos with the config a new user would start from: code only (no plan, no event data), no declared wrappers, tests excluded, each repo its own `group` so names are never compared across products. Opt-in rules are switched on (`rules: { inconsistent_properties: info }`), so their precision is still measured; a new user's first run does not report them. The config is written to a temporary folder outside the checkouts. It then matches every finding against `findings/labels.json` and prints, per rule, how many findings fired, how many are labelled, and of those how many are real, false or debatable:
 
 | Rule | Fired | Labelled | Real | False | Debatable | Precision | Debatable counted as real |
 |---|---|---|---|---|---|---|---|
-| inconsistent_properties | 85 | 40 | 19 | 4 | 17 | 47.5% | 90.0% |
-| naming_convention | 48 | 40 | 36 | 1 | 3 | 90.0% | 97.5% |
+| inconsistent_properties (opt-in) | 80 | 36 | 19 | 0 | 17 | 52.8% | 100.0% |
+| naming_convention | 49 | 40 | 36 | 1 | 3 | 90.0% | 97.5% |
 | near_duplicate_names | 2 | 1 | 1 | 0 | 0 | 100.0% | 100.0% |
-| unresolved_event_name | 23 | 23 | 18 | 2 | 3 | 78.3% | 91.3% |
+| unresolved_event_name | 24 | 24 | 19 | 2 | 3 | 79.2% | 91.7% |
 
-Measured with the audit at commit be81a79 and again at 1297012 (unchanged), with no stale labels (at 6deecb8, 46 `naming_convention` and 1 `near_duplicate_names` fired). Precision is real / labelled, and the last column (`lenient` in the output) counts debatable findings as real; the per-rule rows are the estimates (the total that `findings.mjs` also prints mixes rules sampled at different rates).
+Measured with the audit after round 3 was merged, with no stale labels; 54 of the 155 findings are unlabelled (44 `inconsistent_properties`, 9 `naming_convention`, 1 `near_duplicate_names`), past the 40 sampled per rule. Two findings are new in round 3, both in n8n's developer-metrics script, which the extractor now reads because it posts to an analytics endpoint: an `unresolved_event_name` (the name comes from an environment variable), labelled real, and a `naming_convention` on `dev:cli_command`, unlabelled because that rule already has 40 labels. Round 3 also made `inconsistent_properties` count the keys a wrapper adds as sent by its calls, which removed its 4 false findings (their labels were deleted as stale), and turned it off by default: about half of what it reports is intended, which is short of a default-on rule. Before round 3 it fired 85 times, 47.5% strict and 90.0% lenient on 40 labels (at be81a79 and 1297012; at 6deecb8, 46 `naming_convention` and 1 `near_duplicate_names` fired). Precision is real / labelled, and the last column (`lenient` in the output) counts debatable findings as real; the per-rule rows are the estimates (the total that `findings.mjs` also prints mixes rules sampled at different rates).
 
 **What the labels mean.** Each sampled finding was checked against the code at its call sites (and, for property findings, at every call site of the event):
 
@@ -192,7 +192,7 @@ Measured with the audit at commit be81a79 and again at 1297012 (unchanged), with
 
 An unresolved name is judged against what the extractor's contract promises (`EventNameRef` in `src/tracking/types.ts`): a conditional whose branches are all strings or constants must come with its `alternatives`, so `unresolved_event_name` on a ternary between two constants is **false**; a lookup in a constant map (`NOTICE_EVENT[threshold]`, `event_map[type]`) is outside it, like `dynamic` in the golden labels, so it is **real** even when the map is small.
 
-The false findings at the pinned commits: four `inconsistent_properties` where some call sites go through a wrapper that adds the very keys other sites write directly (infisical's `emitAgentVaultTelemetry`, `emitTelemetry` and `trackPaywall`), since the rule only compares keys written at the call; two `unresolved_event_name` on a ternary between two n8n registry constants, whose names are known; one `naming_convention` on `1_CLICK_BINDING_SUCCESS`, upper-case words joined by underscores that the style check rejects for its leading digit.
+The false findings at the pinned commits: two `unresolved_event_name` on a ternary between two n8n registry constants, whose names are known; one `naming_convention` on `1_CLICK_BINDING_SUCCESS`, upper-case words joined by underscores that the style check rejects for its leading digit. (Before round 3, also four `inconsistent_properties` where some call sites go through a wrapper that adds the very keys other sites write directly, infisical's `emitAgentVaultTelemetry`, `emitTelemetry` and `trackPaywall`; the rule now counts those keys.)
 
 **How labels are keyed.** A label names a finding by `rule`, `event`, `property` and `path`, the `<repo>/<file>` of its first call site, never by line, so labels survive unrelated edits. Findings without an event (an unresolved name, a repo mixing styles) also carry `subject`, the code spans of their message (for an unresolved name, the expression and the callee), so two of them in one file stay apart. A label that matches no finding any more is reported as stale: the finding was fixed, or its key changed (a reworded message changes `subject`).
 
@@ -201,7 +201,7 @@ The false findings at the pinned commits: four `inconsistent_properties` where s
 **After a rule change.** Existing labels stay as they are unless the code shows one was wrong. Run `node eval/findings.mjs` and deal with what changed:
 
 - **Stale labels.** Look the finding up in `--json` output from before and after the change. If the rule rightly no longer reports it, delete the label. If only its key moved (a reworded message, another first call site), move the label to the new key when the finding still says the same thing about the same code; otherwise label it afresh.
-- **New findings.** `--sample` only tops each rule back up to 40 live labels, so a rule that still has 40 gets no new sample and the findings the change added go unmeasured. Label them from `--json` (every finding of that rule whose label is `null`, or a round-robin sample when there are many), and say in the commit which change produced them, since the rule's precision then mixes two samples.
+- **New findings.** `--sample` only tops each rule back up to 40 live labels, and a rule keeps at most 40 (`test/tracking/eval-findings.test.ts` checks it), so the findings a change adds to a rule that already has 40 go unmeasured; say so in the commit. Below 40, label them from `--json` (findings of that rule whose label is `null`, or a round-robin sample when there are many), and say in the commit which change produced them, since the rule's precision then mixes two samples.
 - **How to judge.** From the code at the finding's call sites, by the definitions above, never by what the change was meant to do or by how the label moves the score.
 
 Exit codes: `0` measured, `2` nothing could be measured (no build, `EYD_CORPUS` unset, a checkout missing or at another commit, invalid labels).
@@ -213,4 +213,4 @@ Exit codes: `0` measured, `2` nothing could be measured (no build, `EYD_CORPUS` 
 - **Code-only rules.** Without a tracking plan or exported event data only the four hygiene rules fire. The plan and data rules (`unplanned_event`, `property_missing`, `observed_not_in_code`, ...) are only tested on synthetic plans and exports in the unit tests: these repos publish neither, and a plan made up for them would measure the made-up plan. Their real-world precision rests on the extraction numbers above (a wrong name becomes a wrong plan finding).
 - **First-run config, original repos.** Findings are measured on the seven original repos only, without declared wrappers and without tests; hoppscotch, whose events the first run misses, contributes almost none.
 - **One labeller.** Labels were made by one reader; `debatable` exists because "intended or not" is a judgement, which is why both strict and lenient precision are reported.
-- **Original repos flatter the extractor**, and so can held-out round 1 once its misses are used for tuning; the blind round 2 numbers are the ones to quote, and they cover three repos, one of which (mattermost) has nothing to find.
+- **Original repos flatter the extractor**, and so does held-out round 1, since round 3 was tuned on its misses; the blind round 2 numbers are the ones to quote, and they cover three repos, one of which (mattermost) has nothing to find.
