@@ -1,0 +1,2 @@
+{"event_type":"Song Played","event_time":"2024-01-01 11:45:30.000000","event_properties":{"song_id":"43","genre":"rock","shuffle":true},"user_properties":{"tier":"pro"},"user_id":"u2","device_id":"d2","amplitude_id":1002,"$insert_id":"i4"}
+{"event_type":"Song Played","event_time":"2024-01-01 11:50:00.000000","event_properties":{"song_id":44},"user_properties":{},"user_id":"u3","device_id":"d3","amplitude_id":1003,"$insert_id":"i5"}

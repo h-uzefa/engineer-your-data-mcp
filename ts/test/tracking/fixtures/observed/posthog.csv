@@ -1,0 +1,5 @@
+event,timestamp,distinct_id,properties
+project created,2024-02-01 09:00:00.000000,u1,"{""$lib"": ""web"", ""token"": ""phc_test"", ""template"": ""blank"", ""members"": 3}"
+project created,2024-02-01T12:30:00+02:00,u2,"{""$lib"": ""posthog-node"", ""template"": null, ""members"": ""5""}"
+$pageview,2024-02-01T08:00:00Z,u1,"{""$current_url"": ""https://app.example.test/""}"
+$identify,2024-02-01T08:00:01Z,u1,"{""$anon_distinct_id"": ""a1""}"
