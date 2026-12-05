@@ -1,0 +1,75 @@
+{
+  "status": "ok",
+  "results": [
+    {
+      "entityType": "event",
+      "name": "Item Purchased",
+      "schemaJson": {
+        "$schema": "http://json-schema.org/draft-07/schema",
+        "description": "A customer bought an item",
+        "required": ["item_id", "price"],
+        "additionalProperties": true,
+        "properties": {
+          "item_id": {
+            "type": "integer",
+            "description": "Catalog id of the item",
+            "examples": [12345],
+            "metadata": { "com.mixpanel": { "displayName": "Item ID" } }
+          },
+          "price": {
+            "type": "number",
+            "description": "Price paid",
+            "metadata": { "com.mixpanel": { "displayName": "Price" } }
+          },
+          "channel": {
+            "type": "string",
+            "enum": ["web", "ios", "android"],
+            "metadata": { "com.mixpanel": { "displayName": "Channel" } }
+          },
+          "purchased_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the order was placed"
+          },
+          "legacy_sku": {
+            "type": "string",
+            "description": "Replaced by item_id",
+            "metadata": { "com.mixpanel": { "dropped": true } }
+          }
+        },
+        "metadata": {
+          "com.mixpanel": {
+            "displayName": "Item Purchased",
+            "tags": ["Revenue", "KPIs"],
+            "hidden": false,
+            "dropped": false,
+            "contacts": ["owner@example.com"],
+            "teamContacts": ["Commerce Team"]
+          }
+        }
+      }
+    },
+    {
+      "entityType": "event",
+      "name": "Wishlist Shared",
+      "schemaJson": {
+        "$schema": "http://json-schema.org/draft-07/schema",
+        "description": "",
+        "properties": {
+          "item_count": { "type": "integer" }
+        },
+        "metadata": { "com.mixpanel": { "dropped": true } }
+      }
+    },
+    {
+      "entityType": "profile",
+      "name": "$user",
+      "schemaJson": {
+        "$schema": "http://json-schema.org/draft-07/schema",
+        "properties": {
+          "$email": { "type": "string", "description": "Email address" }
+        }
+      }
+    }
+  ]
+}

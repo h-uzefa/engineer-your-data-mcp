@@ -1,0 +1,269 @@
+{
+  "name": "Exported Tracking Plan: main",
+  "events": [
+    {
+      "id": "wQ4bE7xYp1",
+      "name": "workflow_created",
+      "description": "A workflow was saved for the first time",
+      "triggers": [],
+      "tags": ["Editor"],
+      "categories": ["cat_editor"],
+      "actions": ["logEvent"],
+      "sources": [
+        {
+          "id": "src_web",
+          "name": "Web App",
+          "implementWithCodegen": false,
+          "destinations": [{ "id": "dst_segment" }, { "id": "dst_mixpanel" }]
+        },
+        {
+          "id": "src_api",
+          "name": "Backend",
+          "implementWithCodegen": true,
+          "destinations": [{ "id": "dst_segment" }]
+        }
+      ],
+      "rules": {
+        "$schema": "http://json-schema.org/draft-06/schema#",
+        "type": "object",
+        "required": ["properties", "nameMapping"],
+        "nameMapping": [],
+        "properties": {
+          "properties": {
+            "type": "object",
+            "properties": {
+              "workflow_id": {
+                "id": "p_workflow_id",
+                "index": 0,
+                "description": "Identifier of the workflow",
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": "string"
+              },
+              "node_count": {
+                "id": "p_node_count",
+                "index": 1,
+                "description": "Number of nodes on the canvas",
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": "integer"
+              },
+              "node_types": {
+                "id": "p_node_types",
+                "index": 2,
+                "description": "Node types used, in canvas order",
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "template_name": {
+                "id": "p_template_name",
+                "index": 3,
+                "description": "Template the workflow started from",
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": ["string", "null"],
+                "enum": ["blank", "starter"]
+              },
+              "app_version": {
+                "id": "p_app_version",
+                "index": 4,
+                "description": "Version of the application sending the event",
+                "nameMapping": [],
+                "isSystemProperty": true,
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": ["workflow_id", "node_count", "app_version"]
+          },
+          "userProperties": {
+            "type": "object",
+            "properties": {
+              "user_plan": {
+                "id": "p_user_plan",
+                "index": 0,
+                "description": "Plan the user is on",
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": ["user_plan"]
+          }
+        }
+      }
+    },
+    {
+      "id": "kT9mR2vLq8",
+      "name": "checkout_started",
+      "description": "The user opened checkout",
+      "triggers": [],
+      "tags": ["Revenue"],
+      "categories": ["cat_billing"],
+      "actions": ["logEvent"],
+      "sources": [
+        {
+          "id": "src_web",
+          "name": "Web App",
+          "implementWithCodegen": false,
+          "destinations": [{ "id": "dst_segment" }]
+        }
+      ],
+      "rules": {
+        "$schema": "http://json-schema.org/draft-06/schema#",
+        "type": "object",
+        "required": ["properties", "nameMapping"],
+        "nameMapping": [],
+        "properties": {
+          "properties": {
+            "type": "object",
+            "properties": {
+              "checkout_id": {
+                "id": "p_checkout_id",
+                "index": 0,
+                "description": "Identifier of the checkout",
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": "string"
+              },
+              "payment_method": {
+                "id": "p_payment_method",
+                "index": 1,
+                "description": "Payment method preselected",
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": "string",
+                "enum": ["card", "paypal"]
+              },
+              "coupon_code": {
+                "id": "p_coupon_code",
+                "index": 2,
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": ["string", "null"]
+              }
+            },
+            "additionalProperties": false,
+            "required": ["checkout_id", "payment_method"]
+          }
+        }
+      }
+    },
+    {
+      "id": "kT9mR2vLq8",
+      "name": "checkout_started",
+      "variantName": "Trial",
+      "description": "The user opened checkout from a trial",
+      "triggers": [],
+      "tags": ["Revenue"],
+      "categories": ["cat_billing"],
+      "actions": ["logEvent"],
+      "sources": [
+        {
+          "id": "src_web",
+          "name": "Web App",
+          "implementWithCodegen": false,
+          "destinations": [{ "id": "dst_segment" }, { "id": "dst_mixpanel" }]
+        }
+      ],
+      "rules": {
+        "$schema": "http://json-schema.org/draft-06/schema#",
+        "type": "object",
+        "required": ["properties", "nameMapping"],
+        "nameMapping": [],
+        "properties": {
+          "properties": {
+            "type": "object",
+            "properties": {
+              "checkout_id": {
+                "id": "p_checkout_id",
+                "index": 0,
+                "description": "Identifier of the checkout",
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": "string"
+              },
+              "payment_method": {
+                "id": "p_payment_method",
+                "index": 1,
+                "description": "Payment method preselected",
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": "string",
+                "enum": ["card", "apple_pay"]
+              },
+              "trial_days": {
+                "id": "p_trial_days",
+                "index": 2,
+                "description": "Days left in the trial",
+                "nameMapping": [],
+                "isSystemProperty": false,
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false,
+            "required": ["checkout_id", "payment_method", "trial_days"]
+          }
+        }
+      }
+    },
+    {
+      "id": "Zr5nW1cXk3",
+      "name": "screen_viewed",
+      "description": "",
+      "triggers": [],
+      "tags": [],
+      "categories": [],
+      "actions": ["page"],
+      "sources": [],
+      "rules": {
+        "$schema": "http://json-schema.org/draft-06/schema#",
+        "type": "object",
+        "required": ["properties", "nameMapping"],
+        "nameMapping": [],
+        "properties": {}
+      }
+    }
+  ],
+  "metrics": {},
+  "sources": {
+    "src_web": {
+      "id": "src_web",
+      "name": "Web App",
+      "programmingLanguage": "TypeScript",
+      "developmentPlatform": "Web",
+      "destinations": ["dst_segment", "dst_mixpanel"]
+    },
+    "src_api": {
+      "id": "src_api",
+      "name": "Backend",
+      "programmingLanguage": "TypeScript",
+      "developmentPlatform": "Node",
+      "destinations": ["dst_segment"]
+    }
+  },
+  "destinations": {
+    "dst_segment": { "id": "dst_segment", "name": "Segment", "type": "Segment" },
+    "dst_mixpanel": { "id": "dst_mixpanel", "name": "Mixpanel", "type": "Mixpanel" }
+  },
+  "categories": {
+    "cat_editor": {
+      "id": "cat_editor",
+      "name": "Editor",
+      "description": "{\"ops\":[]}",
+      "metrics": [],
+      "events": ["wQ4bE7xYp1"]
+    },
+    "cat_billing": {
+      "id": "cat_billing",
+      "name": "Billing",
+      "description": "{\"ops\":[]}",
+      "metrics": [],
+      "events": ["kT9mR2vLq8"]
+    }
+  },
+  "propertyGroups": {}
+}

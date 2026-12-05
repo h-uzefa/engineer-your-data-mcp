@@ -1,0 +1,20 @@
+Action,Object Type,Object Name,Event Display Name,Object Owner,Object Description,Event Category,Tags,Event Activity,Event Hidden From Dropdowns,Event Source,Event First Seen,Event Last Seen,Property Type,Property Group Names,Event Property Name,Property Description,Property Value Type,Property Required,Property Visibility,Property Is Array,Enum Values,Const Value,Property Regex,Property First Seen,Property Last Seen
+,Event,Signup Completed,,growth@example.com,A user finished the signup form,Onboarding,"growth, kpi",Active,,web,01/04/2025,11/28/2025,,,,,,,,,,,,,
+,,,,,,,,,,,,,Event Property,,plan,Plan chosen at signup,enum,True,VISIBLE,,"free, pro, enterprise",,,,
+,,,,,,,,,,,,,Event Property,,referrer,Where the user came from,string,False,VISIBLE,,,,,,
+,,,,,,,,,,,,,Event Property,,invited,,boolean,True,VISIBLE,,,,,,
+Ignore,,,,,,,,,,,,,Event Property,,utm_campaign,,string,False,VISIBLE,,,,,11/20/2025,11/28/2025
+,Event,Workflow Created,,Editor Team,A workflow was saved for the first time,,,Active,,,01/04/2025,11/28/2025,,Workflow Context,,,,,,,,,,,
+,,,,,,,,,,,,,Event Property,,node_count,,number,True,VISIBLE,,,,,,
+,,,,,,,,,,,,,Event Property,,node_types,"Node types, in canvas order",string,,VISIBLE,True,"trigger, action",,,,
+,,,,,,,,,,,,,Event Property,,workflow_id,Defined on the event itself,string,False,VISIBLE,,,,,,
+,Property Group,Workflow Context,,,Shared workflow properties,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,Event Property,,workflow_id,Workflow identifier,string,True,VISIBLE,,,,,,
+,,,,,,,,,,,,,Event Property,,project_id,,string,False,VISIBLE,,,,,,
+,Event,Workflow Shared,,Editor Team,,,,Inactive,,,01/04/2025,11/28/2025,,,,,,,,,,,,,
+,,,,,,,,,,,,,Event Property,,share_level,,const,True,VISIBLE,,,editor,,,
+,,,,,,,,,,,,,Event Property,,metadata,,any,,VISIBLE,,,,,,
+Remove,Event,Legacy Export Clicked,,,,,,Active,,,01/04/2025,11/28/2025,,,,,,,,,,,,,
+,,,,,,,,,,,,,Event Property,,format,,string,,VISIBLE,,,,,,
+Ignore,Event,debug_button_clicked,,,,,,Active,,web,11/02/2025,11/28/2025,,,,,,,,,,,,,
+Ignore,,,,,,,,,,,,,Event Property,,button_id,,string,False,VISIBLE,,,,,11/02/2025,11/28/2025
