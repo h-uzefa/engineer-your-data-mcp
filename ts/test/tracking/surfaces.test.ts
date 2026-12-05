@@ -193,6 +193,18 @@ describe("loadConfig", () => {
     expect(message).toContain("plan.file: file not found: plan.yaml");
   });
 
+  it("keeps include and exclude globs inside the repo", async () => {
+    const dir = await project({
+      "g.yaml": 'repos:\n  - path: app\n    include: ["../../**/*.ts", "src/**", "src/../../x/**"]\n    exclude: ["/etc/**", "**/..cache/**"]\n',
+    });
+    const message = await configError(path.join(dir, "g.yaml"));
+    expect(message).toContain("repos[0].include[0]: must be a glob relative to the repo's path");
+    expect(message).toContain("repos[0].include[2]: must be a glob relative to the repo's path");
+    expect(message).toContain("repos[0].exclude[0]: must be a glob relative to the repo's path");
+    expect(message).not.toContain("include[1]");
+    expect(message).not.toContain("exclude[1]");
+  });
+
   it("requires unique repo names", async () => {
     const dir = await project({ "d.yaml": "repos:\n  - { path: app }\n  - { path: ., name: app }\n" });
     await expect(loadConfig(path.join(dir, "d.yaml"))).rejects.toThrow("repos[1].name: 'app' is used by another repo");
@@ -276,13 +288,18 @@ describe("audit command", () => {
       format: "json",
       failOn: "never",
     });
-    expect(parseAuditArgs(["--out", "a.sarif", "--out", "b.MD", "--out", "c.sarif.json", "--out", "d.json"]).out).toEqual([
+    const outs = (argv: string[]) => {
+      const args = parseAuditArgs(argv);
+      if (args.command !== "run") throw new Error(`expected a run, got ${args.command}`);
+      return args.out;
+    };
+    expect(outs(["--out", "a.sarif", "--out", "b.MD", "--out", "c.sarif.json", "--out", "d.json"])).toEqual([
       { file: "a.sarif", format: "sarif" },
       { file: "b.MD", format: "markdown" },
       { file: "c.sarif.json", format: "sarif" },
       { file: "d.json", format: "json" },
     ]);
-    expect(parseAuditArgs(["--format", "json", "--out", "report.txt"]).out).toEqual([{ file: "report.txt", format: "json" }]);
+    expect(outs(["--format", "json", "--out", "report.txt"])).toEqual([{ file: "report.txt", format: "json" }]);
     expect(parseAuditArgs(["init", "--config", "x.yaml"])).toEqual({ command: "init", config: "x.yaml" });
     expect(parseAuditArgs(["--help"])).toEqual({ command: "help" });
   });
@@ -365,6 +382,29 @@ describe("audit command", () => {
     expect(deps.extractCalls).toHaveBeenCalledOnce();
   });
 
+  it("rejects observed exports outside the config file's folder before scanning", async () => {
+    const outside = path.join(tmp, "elsewhere", "e.json").replaceAll("\\", "/");
+    const dir = await project({
+      "ci/tracking.config.yaml": [
+        "repos: [{ path: ../app }]",
+        "observed:",
+        "  - { destination: m, format: mixpanel, source: exports/*.json }",
+        "  - { destination: p, format: posthog, source: ../exports/*.json }",
+        `  - { destination: a, format: amplitude, source: "${outside}" }`,
+        "  - { destination: s, format: segment, source: events_table }",
+      ].join("\n"),
+    });
+    const { deps } = fakeDeps();
+    const result = await run(["--config", "ci/tracking.config.yaml"], deps, dir);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("observed[1].source: ../exports/*.json is outside the config file's folder");
+    expect(result.stderr).toContain(`observed[2].source: ${outside} is outside the config file's folder`);
+    expect(result.stderr).not.toContain("observed[0]");
+    expect(result.stderr).not.toContain("observed[3]");
+    expect(deps.extractCalls).not.toHaveBeenCalled();
+    expect(deps.openEngine).not.toHaveBeenCalled();
+  });
+
   it("prints help", async () => {
     const result = await run(["--help"], {}, tmp);
     expect(result.code).toBe(0);
@@ -439,8 +479,10 @@ describe("MCP tracking tools", () => {
     await writeConfig("outside-plan.yaml", "repos: [{ path: app }]\nplan: { file: ../secret.csv }\n");
     await writeConfig("outside-observed.yaml", "repos: [{ path: app }]\nobserved: [{ destination: x, format: posthog, source: ../exports/*.json }]\n");
     await writeConfig("absolute-observed.yaml", `repos: [{ path: app }]\nobserved: [{ destination: x, format: posthog, source: "${path.join(path.dirname(h.dir), "e.json").replaceAll("\\", "/")}" }]\n`);
+    await writeConfig("outside-include.yaml", 'repos: [{ path: app, include: ["../../**/*.ts"] }]\n');
 
     for (const tool of ["audit_tracking", "find_tracking_calls"]) {
+      expect(await h.callError(tool, { config: "outside-include.yaml" })).toMatch(/repos\[0\]\.include\[0\]: must be a glob relative to the repo's path/);
       expect(await h.callError(tool, { config: "../secret.csv" })).toMatch(/outside the workspace/);
       expect(await h.callError(tool, { config: "outside-repo.yaml" })).toMatch(/repos\[0\]\.path: Path is outside the workspace/);
       expect(await h.callError(tool, { config: "outside-plan.yaml" })).toMatch(/plan\.file: Path is outside the workspace/);

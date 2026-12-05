@@ -124,7 +124,7 @@ naming: Title Case             # inferred from your events when omitted
 includeTests: false            # the default; tests often send fake events
 ```
 
-Paths are relative to the config file. Observed exports must be inside the config file's folder, the only place the audit's DuckDB engine may read. Unknown or misspelt options are errors, each reported with the field it's in.
+Paths are relative to the config file; `include` and `exclude` globs are relative to their repo's `path` and can't use `..`. Observed exports must be inside the config file's folder, the only place the audit's DuckDB engine may read. Unknown or misspelt options are errors, each reported with the field it's in.
 
 ### Run it
 
@@ -170,10 +170,11 @@ jobs:
           config: tracking.config.yaml   # default
           fail-on: error                 # error | warning | never
           comment: true                  # pull request comment
+          upload-sarif: true             # code scanning annotations; false on private repos without GitHub Code Security
           version: latest                # engineer-your-data version from npm; pin it for reproducible runs
 ```
 
-Code scanning is available on public repositories and on private ones with GitHub Advanced Security. Pull requests from forks get a read-only token, so they get the job summary but no comment. The action's outputs are `exit-code`, `markdown-file` and `sarif-file`.
+Code scanning is available on public repositories and on private ones with GitHub Code Security (part of Advanced Security); elsewhere set `upload-sarif: false` and drop the `security-events` permission. Pull requests from forks get a read-only token, so they get the job summary but no comment. Each config gets its own comment and code scanning category, so the action can run once per config in a monorepo. The action's outputs are `exit-code`, `markdown-file` and `sarif-file`.
 
 ### From your assistant (MCP)
 

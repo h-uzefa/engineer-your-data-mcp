@@ -3,7 +3,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { DataEngine } from "../engine/engine.js";
 import { UserError, Workspace, pathExists } from "../engine/workspace.js";
-import { DEFAULT_CONFIG_FILE, loadConfig, writeStarterConfig } from "./config.js";
+import { DEFAULT_CONFIG_FILE, invalidConfig, loadConfig, writeStarterConfig } from "./config.js";
 import { extractCalls } from "./extract/index.js";
 import { loadObserved } from "./observed/index.js";
 import { loadPlan } from "./plan/index.js";
@@ -45,6 +45,7 @@ export async function runTrackingAudit(options: TrackingAuditOptions): Promise<A
   const deps = { ...DEFAULT_DEPS, ...options.deps };
   const config = await loadConfig(options.configFile);
   const dir = path.dirname(path.resolve(options.configFile));
+  checkObservedInside(options.configFile, dir, config.observed ?? []);
   return pipeline(config, options.generatedAt, deps, async (sources) => {
     const engine = await deps.openEngine(dir);
     try {
@@ -53,6 +54,23 @@ export async function runTrackingAudit(options: TrackingAuditOptions): Promise<A
       await engine.close();
     }
   });
+}
+
+/**
+ * The engine reading observed sources may only read inside the config file's
+ * folder. Reject sources outside it now, by field, instead of failing with a
+ * DuckDB permission error after the code has been scanned.
+ */
+function checkObservedInside(configFile: string, dir: string, sources: ObservedSource[]): void {
+  const problems = sources.flatMap((source, i) => {
+    // Normalised, so a `..` anywhere (even after a wildcard) shows up as a leading `..`.
+    const fromDir = path.relative(dir, path.resolve(dir, source.source));
+    const outside = fromDir === ".." || fromDir.startsWith(`..${path.sep}`) || path.isAbsolute(fromDir);
+    return outside
+      ? [`observed[${i}].source: ${source.source} is outside the config file's folder (${dir}), the only place the audit reads event exports from`]
+      : [];
+  });
+  if (problems.length) throw invalidConfig(configFile, problems);
 }
 
 /**

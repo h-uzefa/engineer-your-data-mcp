@@ -14,6 +14,9 @@ inputs:
   comment:
     description: On pull requests, create or update one comment with the report (true or false).
     default: "true"
+  upload-sarif:
+    description: Upload findings to GitHub code scanning so they show as annotations (true or false). Private repositories need GitHub Code Security for this; set false if yours doesn't have it.
+    default: "true"
   version:
     description: engineer-your-data version to run from npm, e.g. 0.3.0. Pin it for reproducible results.
     default: latest
@@ -45,33 +48,43 @@ runs:
         FAIL_ON: ${{ inputs.fail-on }}
         VERSION: ${{ inputs.version }}
       run: |
-        out="$RUNNER_TEMP/tracking-audit"
-        mkdir -p "$out"
+        # A fresh folder per run, so a second run in the same job (another config) never sees stale reports.
+        out=$(mktemp -d "$RUNNER_TEMP/tracking-audit.XXXXXX")
         echo "markdown-file=$out/report.md" >> "$GITHUB_OUTPUT"
         echo "sarif-file=$out/report.sarif" >> "$GITHUB_OUTPUT"
         set +e
         npx --yes "engineer-your-data@$VERSION" audit --config "$CONFIG" --fail-on "$FAIL_ON" \
-          --out "$out/report.sarif" --out "$out/report.md"
+          --out "$out/report.sarif" --out "$out/report.md" < /dev/null
         code=$?
         set -e
+        if [ "$code" -lt 2 ] && { [ ! -s "$out/report.md" ] || [ ! -s "$out/report.sarif" ]; }; then
+          # npx exits 1 when it can't install the package, and a version without
+          # the audit command starts the MCP server instead and exits 0 on EOF.
+          echo "::error title=Tracking audit::engineer-your-data@$VERSION exited with code $code without writing a report. Check that this version is published on npm and has the audit command."
+          code=2
+        elif [ "$code" -ge 2 ]; then
+          echo "::error title=Tracking audit::The audit could not run (exit code $code). See the error above."
+        fi
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         if [ "$code" -ge 2 ]; then
-          echo "::error title=Tracking audit::The audit could not run (exit code $code). See the error above."
           exit "$code"
         fi
         cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Upload SARIF to code scanning
+      if: inputs.upload-sarif == 'true'
       uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: ${{ steps.audit.outputs.sarif-file }}
-        category: tracking-audit
+        # Per config: a later upload in the same category replaces the earlier one.
+        category: tracking-audit/${{ inputs.config }}
 
     - name: Comment on the pull request
       if: inputs.comment == 'true' && github.event_name == 'pull_request'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        CONFIG: ${{ inputs.config }}
         REPORT: ${{ steps.audit.outputs.markdown-file }}
         REPO: ${{ github.repository }}
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -82,8 +95,10 @@ runs:
           echo "::notice title=Tracking audit::Pull requests from forks get a read-only token, so the report is in the job summary instead of a comment."
           exit 0
         fi
-        marker='<!-- engineer-your-data:tracking-audit -->'
-        body="$RUNNER_TEMP/tracking-audit/comment.md"
+        # One marker per config, so runs with different configs keep separate comments.
+        # Only characters that are safe inside the jq string and the HTML comment.
+        marker="<!-- engineer-your-data:tracking-audit config=$(printf '%s' "$CONFIG" | tr -c 'A-Za-z0-9._/-' '_') -->"
+        body="$(dirname "$REPORT")/comment.md"
         size=$(wc -c < "$REPORT" | tr -d ' ')
         {
           echo "$marker"
@@ -95,7 +110,7 @@ runs:
             cat "$REPORT"
           fi
         } > "$body"
-        # One comment per pull request, found by its hidden marker and updated on each run.
+        # One comment per pull request and config, found by its hidden marker and updated on each run.
         ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq ".[] | select(.body | startswith(\"$marker\")) | .id")
         id="${ids%%$'\n'*}"
         if [ -n "$id" ]; then

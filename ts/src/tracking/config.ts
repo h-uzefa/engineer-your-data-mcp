@@ -25,6 +25,13 @@ const TRANSFORM_TYPES = ["drop_properties", "drop_properties_equal_to", "rename_
 const name = z.string().min(1);
 const argIndex = z.number().int().min(0);
 
+// Globs are matched below the repo's path. An absolute pattern or a `..`
+// segment would reach outside it, and in MCP mode outside the workspace.
+const repoGlob = name.refine(
+  (glob) => !path.posix.isAbsolute(glob) && !path.win32.isAbsolute(glob) && !/(^|[\\/])\.\.([\\/]|$)/.test(glob),
+  "must be a glob relative to the repo's path, without '..'; to scan another folder, add it as a repo",
+);
+
 const transform = z.discriminatedUnion(
   "type",
   [
@@ -43,8 +50,8 @@ const configSchema = z.strictObject({
       z.strictObject({
         name: name.optional(),
         path: name,
-        include: z.array(name).optional(),
-        exclude: z.array(name).optional(),
+        include: z.array(repoGlob).optional(),
+        exclude: z.array(repoGlob).optional(),
       }),
     )
     .min(1, "list at least one repo to scan"),
@@ -103,7 +110,7 @@ export async function loadConfig(file: string): Promise<AuditConfig> {
   if (raw === null || raw === undefined) throw new UserError(`${file} is empty. It needs at least a \`repos\` list.`);
 
   const parsed = configSchema.safeParse(raw);
-  if (!parsed.success) throw invalid(file, parsed.error.issues.flatMap(describeIssue));
+  if (!parsed.success) throw invalidConfig(file, parsed.error.issues.flatMap(describeIssue));
   const input = parsed.data;
   const dir = path.dirname(configPath);
   const problems: string[] = [];
@@ -132,7 +139,7 @@ export async function loadConfig(file: string): Promise<AuditConfig> {
     if (problem) problems.push(`plan.file: ${problem}: ${input.plan.file} (resolved to ${absolute})`);
     plan = { file: absolute, ...(input.plan.format && { format: input.plan.format }) };
   }
-  if (problems.length) throw invalid(file, problems);
+  if (problems.length) throw invalidConfig(file, problems);
 
   return {
     repos,
@@ -170,7 +177,8 @@ async function checkPath(absolute: string, kind: "file" | "directory"): Promise<
   }
 }
 
-function invalid(file: string, problems: string[]): UserError {
+/** One error listing every problem in a config, each naming its field. */
+export function invalidConfig(file: string, problems: string[]): UserError {
   return new UserError(`Invalid config ${file}:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
 }
 
