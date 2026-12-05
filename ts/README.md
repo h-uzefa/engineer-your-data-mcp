@@ -117,7 +117,7 @@ A conditional name whose branches are all known (`isNew ? "Item Created" : "Item
 
 ### Supported code
 
-The audit reads **JavaScript and TypeScript only**: `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, and the script and markup of Vue and Svelte components (`@click="track('Opened')"`, `{{ }}` and Svelte `{...}` expressions). Files in other languages (Python, Ruby, Swift, Kotlin, ...) are not read; the [coverage](#coverage) section counts them by extension so you know what was left out. `node_modules`, `dist`, `build`, `vendor`, `coverage`, hidden folders, git-ignored files, minified bundles, `.d.ts` declarations and files over 1 MB are skipped, and so are tests unless `includeTests: true`.
+The audit reads **JavaScript and TypeScript only**: `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, and the script and markup of Vue and Svelte components (`@click="track('Opened')"`, `{{ }}` and Svelte `{...}` expressions). Files in other languages (Python, Ruby, Swift, Kotlin, ...) are not read; the [coverage](#coverage) section counts them by extension so you know what was left out. In a git checkout the files are those `git ls-files` lists (tracked, plus untracked ones `.gitignore` doesn't exclude); elsewhere the folder is walked, honouring the `.gitignore` files in it. Either way `node_modules`, `dist`, `build`, `out`, `vendor`, `coverage`, `generated`, `storybook-static` and hidden folders, minified bundles, `.d.ts` declarations and files over 1 MB are skipped, and so are tests unless `includeTests: true`. An `include` glob that names one of those folders (`src/generated/**`) scans it after all.
 
 Calls to these SDKs are recognised without configuration, by import or by the global their browser snippet installs:
 
@@ -130,13 +130,13 @@ Calls to these SDKs are recognised without configuration, by import or by the gl
 | `amplitude` | `@amplitude/analytics-*`, `@amplitude/unified`, `amplitude-js`; global `amplitude` | `track(name, properties)`, `logEvent(name, properties)`, `track({ event_type, event_properties })` |
 | `ga4` | global `gtag`; `react-ga4` | `gtag("event", name, params)`; `ReactGA.event(name, params)` |
 | `heap` | `@heap/*`, `heap-api`, `reactjs-heap`; global `heap` | `track(name, properties)` |
-| `gtm` | global `dataLayer` | `dataLayer.push({ event: name, ... })` |
+| `gtm` | global `dataLayer` | `dataLayer.push({ event: name, ... })`: only objects with an `event` key, and not GTM's own `gtm.*` events |
 | `firebase` | `firebase/analytics`, `@react-native-firebase/analytics` | `logEvent(analytics, name, params)`; React Native: `analytics().logEvent(name, params)` |
-| `snowplow` | `@snowplow/*` | `trackStructEvent(...)`, `trackSelfDescribingEvent(...)` |
+| `snowplow` | `@snowplow/*` | `trackStructEvent({ category, action, ... })`, named by its `action`; `trackSelfDescribingEvent({ event: { schema, data } })`, named by the schema's name part (`link_click` in `iglu:com.acme/link_click/jsonschema/1-0-0`), with `data` as its properties |
 | `braze` | `@braze/*` | `logCustomEvent(name, properties)` |
 | `vercel` | `@vercel/analytics`, `@vercel/analytics/server` | `track(name, properties)` |
 
-**Wrappers.** Most codebases call their own function (`telemetry.track`, `AnalyticsUtil.logEvent`, a `useTrack()` hook) rather than the SDK. The audit finds these by following which functions pass their arguments on to an SDK call, across files, through classes, hooks and factories, so their callers are reported as the call sites. Event names are resolved through imported constants, enums, `as const` objects and path aliases. A wrapper the audit can't discover, for example one in a package outside the scanned repos or one that sends events over HTTP, is declared under [`wrappers`](#config-reference).
+**Wrappers.** Most codebases call their own function (`telemetry.track`, `AnalyticsUtil.logEvent`, a `useTrack()` hook) rather than the SDK. The audit finds these by following which functions pass their arguments on to an SDK call, across files, through classes, hooks and factories, so their callers are reported as the call sites. A helper per event (`captureInviteCreated(user, props)`, whose whole body is one call sending a fixed event and passing its parameter on as the properties) is reported at its callers too, where the properties are written; it is reported at its own body only when nothing calls it. Event names are resolved through imported constants, enums, `as const` objects and path aliases. A wrapper the audit can't discover, for example one in a package outside the scanned repos or one that sends events over HTTP, is declared under [`wrappers`](#config-reference).
 
 **Candidate wrappers.** When calls look like tracking (an event-like name as the first argument or in a property such as `type`, a tracking-like function name) but reach no SDK the audit recognises, the [coverage](#coverage) section lists them as candidate wrappers, each with the number of call sites, an example location, the reason, and the `wrappers` entry that would include them:
 
@@ -212,7 +212,7 @@ Paths are relative to the config file; `include` and `exclude` globs are relativ
 | `wrappers[].properties` | the object's other keys | `{ arg }` or `{ arg, property }`: where the properties object is. |
 | `wrappers[].destinations` | what discovery found, else any | Destinations its events reach. |
 | `wrappers[].returnedBy` | | For a one-word `callee` that unrelated code also uses: only the function this factory or hook returns (`const capture = useCapture()`). |
-| `resolvePackages` | `[]` | Installed packages, under each repo's `node_modules`, whose files may be read (never executed) to resolve event-name constants imported from them. Install dependencies before the audit runs. |
+| `resolvePackages` | `[]` | Installed packages, under each repo's `node_modules`, whose files may be read (never executed) to resolve event-name constants imported from them: their TypeScript source when they ship it, else the built `.js`/`.mjs`, else the `.d.ts` declarations. A package whose real path leads outside the repo (a symlink elsewhere) is not read, with a warning. Install dependencies before the audit runs. |
 | `plan.file` | required | The tracking plan, relative to the config file. |
 | `plan.format` | detected | `yaml`, `avo`, `segment-protocols`, `amplitude` or `mixpanel-lexicon`. |
 | `planCoverage` | `full` | `partial` when the scanned repos are only part of what sends the planned events (for example one repo per CI run): planned events no scanned repo sends are then not reported as `planned_not_in_code`. |
@@ -283,11 +283,13 @@ npx engineer-your-data@0.3 audit init --config ci/tracking.yaml     # starter co
 | `--out <file>` | stdout | Write the report to a file; repeat for several formats |
 | `--fail-on <level>` | `error` | `error`, `warning` or `never` |
 | `--baseline <report.json>` | | A JSON report from an earlier run; findings already in it are left out (see [Baselines](#baselines)) |
-| `--sarif-root <dir>` | the git checkout around the working directory | The folder SARIF paths are relative to: the checkout GitHub code scanning resolves them against. Repos and files outside it get absolute `file:` URIs |
+| `--sarif-root <dir>` | the git checkout around the working directory | The folder SARIF paths are relative to: the checkout GitHub code scanning resolves them against. Files of a repo outside it are written relative to a base named after the repo, and a plan or config outside it by its file name; no absolute path is written |
 
 Exit codes: `0` passed, `1` findings at or above `--fail-on` remain after rule settings, ignores, inline comments and the baseline, `2` the audit could not run (bad usage, an invalid config, unreadable input).
 
-The JSON report (`--format json`) is the full `AuditReport`: `summary`, `findings` (each with a stable `fingerprint`), `warnings`, `coverage` and `suppressed`. SARIF is for GitHub code scanning; Markdown is for people and pull request comments.
+The JSON report (`--format json`) is the full `AuditReport`: `summary`, `findings` (each with a stable `fingerprint`), `warnings`, `coverage` and `suppressed`. SARIF is for GitHub code scanning (each result carries the fingerprint as `partialFingerprints["trackingAuditFingerprint/v1"]`, and the tool its version); Markdown is for people and pull request comments.
+
+When no tracking call is found at all, the exit code is still `0` (there are no findings), but the report opens with a warning that nothing in code was checked, the summary line on stderr says it is not a clean pass, and the GitHub Action adds a warning annotation.
 
 ### Coverage
 
@@ -322,7 +324,7 @@ ignore:
   - { rule: property_unplanned, event: Checkout Completed, property: experiment_*, reason: "A/B test properties" }
 ```
 
-**Inline comments** silence a single call site. Put `tracking-audit-ignore` in a comment on the line where the call starts or on the line above it; on its own it silences every rule, followed by rule ids (comma-separated) only those rules. Block comments work too. A finding about individual call sites (an unplanned event, a missing property) drops the silenced ones; a finding about an event as a whole (its naming, a near duplicate, inconsistent properties) is left out only when every call site behind it is silenced.
+**Inline comments** silence a single call site. Put `tracking-audit-ignore` in a comment on the line where the call starts or on the line above it; on its own it silences every rule, followed by rule ids (comma-separated) only those rules. Block comments work too. A comment on a line of its own applies to the next line; a comment after code applies only to its own line. Unknown rule ids are reported as input warnings, and a comment naming no known rule silences nothing. A finding about individual call sites (an unplanned event, a missing property) drops the silenced ones; a finding about an event as a whole (its naming, a near duplicate, inconsistent properties) is left out only when every call site behind it is silenced.
 
 ```ts
 // tracking-audit-ignore naming_convention, unplanned_event
@@ -343,7 +345,7 @@ npx engineer-your-data@0.3 audit --format json --out tracking-baseline.json   # 
 npx engineer-your-data@0.3 audit --baseline tracking-baseline.json            # in CI
 ```
 
-Any JSON report works as a baseline. Findings are matched by `fingerprint`, a hash of the rule, event, property, destination and the repo and file of the first call site. Line numbers are not part of it, so edits elsewhere in a file don't turn an old finding into a new one; moving the call to another file does. Findings found in the baseline are counted in `suppressed.byBaseline` and don't affect the exit code. Regenerate the baseline as you fix findings, so fixed ones can't come back unnoticed.
+A baseline is a JSON report from this version (or a JSON list of fingerprints). Findings are matched by `fingerprint`, a hash of the rule, event, property, destination and the repo and file of the first call site. Line numbers are not part of it, so edits elsewhere in a file don't turn an old finding into a new one; moving the call to another file does. Findings found in the baseline are counted in `suppressed.byBaseline` and don't affect the exit code. A report written before findings carried fingerprints is rejected with exit code 2 and a request to write a new baseline, rather than silently matching nothing. Write the baseline from a run without `--baseline`: findings a baseline left out of a report are missing from it, so they would come back as new (the report warns when that happens). Regenerate the baseline as you fix findings, so fixed ones can't come back unnoticed.
 
 ### Call inventory
 
@@ -360,7 +362,9 @@ npx engineer-your-data@0.3 audit calls --format csv --out calls.csv
 | `--format <format>` | `json` | `json` or `csv` |
 | `--out <file>` | stdout | Write the inventory to a file |
 
-Each call site comes with its location, callee, wrapper chain (`via`), destinations, event (a resolved name, or the expression when it can't be resolved) and properties, as in [`TrackingCall`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts).
+The JSON groups call sites by event: `summary` (call sites, events, call sites without an exact name), `repos` (call sites and events per repo, with its [coverage](#coverage)), `events` (each with its name, `kind` (`exact`, `template` or `unresolved`), destinations, property names and call sites) and `warnings`. Each call site comes with its location, callee, wrapper chain (`via`), the expression when the name isn't a string literal, properties (keys a wrapper adds marked `addedBy`), destinations and whether it is in a test, as in [`TrackingCall`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts). A conditional name (`a ? "X" : "Y"`) is listed under each name it can send.
+
+The CSV has one row per call site, with the columns `event`, `event_kind`, `expression`, `repo`, `file`, `line`, `column`, `callee`, `via` (`>`-separated), `destinations` and `properties` (`;`-separated, wrapper-added keys marked `(added by <wrapper>)`), `properties_open` and `is_test`. `event` is empty when the name is unknown, and lists every name of a conditional separated by ` | `. Cells starting with `=`, `+`, `-` or `@` get a leading `'` so spreadsheets don't run them as formulas.
 
 ### GitHub Action
 
@@ -402,7 +406,9 @@ jobs:
 | `upload-sarif` | `auto` | `auto`: upload to code scanning when the repository has it, otherwise skip with a notice. `true`: always upload (the job fails where code scanning is unavailable). `false`: never upload |
 | `version` | empty | An npm release to run, e.g. `0.3.0`. Empty builds the audit from the action's own source at the ref in `uses:` (about a minute for `npm ci` and the build), so it never depends on what is published to npm |
 
-The action's outputs are `exit-code`, `markdown-file` and `sarif-file`.
+The action's outputs are `exit-code`, `markdown-file`, `sarif-file` and `json-file` (the JSON report, usable as a later run's `baseline`). With a baseline, the Markdown and JSON reports and the comment hold only new findings, while the SARIF upload has every finding, because code scanning compares a pull request with its base branch itself.
+
+`baseline: auto` needs no extra checkout setup: the action fetches the pull request's base commit itself (one commit, even after a shallow `actions/checkout`), audits it in a separate worktree, and uses that report as the baseline. If the base branch has no config yet, or its audit fails, every finding is reported, with a notice or warning saying why.
 
 `@v0` resolves once a `v0` tag is published on the action's repository; until then pin a commit SHA (`h-uzefa/engineer-your-data-mcp@<commit-sha>`). Pin a tag or commit in any case for reproducible runs.
 
@@ -415,18 +421,18 @@ The server exposes the same audit as two read-only tools:
 | Tool | What it does |
 |---|---|
 | `find_tracking_calls` | Where events are sent: file and line, wrapper chain, destinations and properties. Filter by `event` (e.g. `Signed Up`, `EVENTS.SIGNED_UP`, `checkout*`) or `file` |
-| `audit_tracking` | The full audit: summary plus findings, most severe first, each with evidence and a suggested fix |
+| `audit_tracking` | The full audit: summary plus findings, most severe first, each with evidence and a suggested fix; `suppressed` (what rules, ignores and comments left out), per-repo `coverage`, the top 20 `candidate_wrappers` with the `wrappers` entry for each, and `warnings` |
 
-Both take `config`, a workspace-relative path to the audit config (default `tracking.config.yaml`). Every path the config names (repos, plan, observed exports) must resolve inside the workspace, so start the server with a workspace that contains your repos. Observed sources may also be session tables created with `save_as`. Ask things like:
+Both take `config`, a workspace-relative path to the audit config (default `tracking.config.yaml`). Every path the config names (repos, plan, observed exports, packages in `resolvePackages`) must resolve inside the workspace, so start the server with a workspace that contains your repos. Observed sources may also be session tables created with `save_as`. The code scan is kept for the session and redone when a file in the repos or the config changes, so asking again is fast. Ask things like:
 
 - "Where do we track `Checkout Completed`, and with which properties?"
 - "Audit our tracking against the plan and fix the errors in the code."
 
 ### Network and memory
 
-The audit makes no network calls. It reads the repos, plan and exports the config names, and writes only the reports you ask for (and, for `audit init`, the config). `npx` downloads the package itself; the GitHub Action installs its build dependencies from npm (unless `version` is set, when `npx` fetches that release) and talks to GitHub to upload SARIF and post its comment.
+The audit makes no network calls. It reads the repos, plan and exports the config names, and writes only the reports you ask for (and, for `audit init`, the config). Its DuckDB engine runs without extensions, so reading exports never downloads one. `npx` downloads the package itself; the GitHub Action installs its build dependencies from npm (unless `version` is set, when `npx` fetches that release) and talks to GitHub to upload SARIF and post its comment.
 
-Very large monorepos can exceed Node's default heap. Raise the limit with `NODE_OPTIONS`:
+For scale: n8n (16,500 source files, 1,093 call sites) takes about 5 seconds and peaks at about 0.8 GB of memory; the seven development repos in one config take about 15 seconds and 1 GB. Very large monorepos can exceed Node's default heap. Raise the limit with `NODE_OPTIONS`:
 
 ```bash
 NODE_OPTIONS=--max-old-space-size=8192 npx engineer-your-data@0.3 audit
@@ -438,15 +444,30 @@ In the GitHub Action, set it as `env: { NODE_OPTIONS: --max-old-space-size=8192 
 
 How well the audit finds and names tracking calls is measured, not assumed: the [evaluation harness](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/eval/README.md) runs it over pinned commits of open-source codebases and compares the result with call sites labelled by hand.
 
-<<EVAL_TABLE>>
+| Repos | Labelled calls | First-run recall | Recall with wrappers declared | Precision | Name accuracy |
+|---|--:|--:|--:|--:|--:|
+| **Held-out**: budibase, cal.diy, formbricks | 155 | **60.6%** | 96.8% | 100.0% | 100.0% |
+| Development: n8n, Appsmith, Hoppscotch, Langfuse, Chatwoot, Documenso, Infisical | 516 | 86.6% | 99.0% | 99.8% | 100.0% |
+| All 10 | 671 | 80.6% | 98.5% | 99.8% | 100.0% |
 
-**First-run recall** is the headline: the share of labelled call sites the audit finds with no declared wrappers, as on a first run after `audit init` (the evaluation also scans tests, because the labels include calls in them). Recall with wrappers declared shows what a config adds. Precision is the share of reported call sites that are real ones; name accuracy is the share of found calls whose event name is resolved to the right string. Held-out repos were labelled after the extractor was built and never used to tune it; the development repos were, so their numbers are optimistic.
+Precision and name accuracy are for the first run (with wrappers declared: 99.7% and 100.0%). First-run recall is low where a codebase sends events through its own function that reaches no SDK the audit knows, and for those the report names the function as a candidate wrapper, with the entry to add:
+
+- **budibase, 27.3%** (100% declared): backend events go through its own `publishEvent`, which posts to its analytics endpoint over HTTP. The coverage section suggests it, with 147 call sites.
+- **hoppscotch, 1.5%** (100% declared): events go through `platform.analytics.logEvent({ type, ... })` on an injected platform object; suggested with 64 call sites.
+- **formbricks, 90.4%** (90.4% declared): a closure passed to helpers as a callback typed by a function type alias is missed either way.
+- **langfuse, 95.6%**: three labelled calls are reported on purpose at their callers instead, where their names and properties are written (two that take the name from a component prop or hook option, and one helper per event), which the labels count as misses.
+
+Measured on pinned commits with the extractor at commit be81a79; `node eval/run.mjs` reproduces it.
+
+**First-run recall** is the headline: the share of labelled call sites the audit finds with no declared wrappers, as on a first run after `audit init` (the evaluation also scans tests, because the labels include calls in them). Recall with wrappers declared shows what a config adds. Precision is the share of reported call sites that are real ones; name accuracy is the share of found calls whose event name is resolved to the right string. Held-out repos were labelled blind, after the extractor was built, and never used to tune it; the development repos were, so their numbers are optimistic. (cal.diy's one earlier miss, a Google Tag Manager call, is found since GTM became a supported destination.)
+
+The findings built on these calls are measured too, on a hand-labelled sample of the first-run findings in the development repos: `naming_convention` 90.0% precise (97.5% counting debatable cases as real), `unresolved_event_name` 78.3% (91.3%), `near_duplicate_names` 1 of 1, and `inconsistent_properties` 47.5% (90.0%): most of its findings are true, but about half of those look intended, such as error details sent only on failure. See [finding precision](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/eval/README.md#finding-precision).
 
 What the numbers do not cover:
 
 - **Other languages.** Only JavaScript, TypeScript, Vue and Svelte are read; calls in mobile or backend code in other languages are not found, and are not in the labels.
 - **Unlabelled files.** In most repos a sample of files is labelled; calls the audit finds or misses in other files are not scored.
-- **The rules.** The scores measure call extraction (call sites, names, properties), not whether the findings built on them are right. Plan and data checks are covered by tests on synthetic fixtures only.
+- **The plan and data rules.** Finding precision covers the four code-only rules; plan and data checks are covered by tests on synthetic fixtures only, because these repos publish no tracking plan or event exports. Findings the audit should have raised but didn't are not measured.
 - **Your codebase.** A handful of open-source repos can't represent every way of wrapping an SDK. Check the [coverage](#coverage) section of your own report: candidate wrappers and silent analytics imports point at calls the audit missed.
 
 ## Migrating from the Python package (0.1.x)
@@ -479,11 +500,11 @@ const server = createServer(engine); // an McpServer from @modelcontextprotocol/
 The tracking audit is exported too, as the whole pipeline or stage by stage:
 
 ```ts
-import { runTrackingAudit, toMarkdown, type AuditReport } from "engineer-your-data";
+import { runTrackingAudit, toMarkdown } from "engineer-your-data";
 
-const report: AuditReport = await runTrackingAudit({ configFile: "tracking.config.yaml" });
-console.log(toMarkdown(report));
-// Stages: extractCalls, loadPlan, loadObserved (needs a DataEngine), runAudit, toSarif.
+const { report, calls } = await runTrackingAudit({ configFile: "tracking.config.yaml" });
+console.log(toMarkdown(report)); // calls: every call site found
+// Stages: extractCalls, loadPlan, loadObserved (needs a DataEngine), runAudit, applyBaseline, toSarif.
 ```
 
 The design of the audit is in [docs/tracking-audit.md](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/docs/tracking-audit.md), and the data contract in [`src/tracking/types.ts`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts). Both docs ship in the package under `docs/`.

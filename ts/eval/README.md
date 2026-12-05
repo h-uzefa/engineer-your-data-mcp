@@ -5,7 +5,7 @@ Measures two things on real codebases, so accuracy is measured rather than assum
 1. **Call extraction** (`run.mjs`): how well the extractor (`src/tracking/extract`) finds and resolves tracking calls, scored against hand-made golden labels for pinned checkouts of open-source repos.
 2. **Finding precision** (`findings.mjs`): how many of the audit's findings on those repos are real, scored against hand labels of a sample of findings.
 
-Nothing here ships in the npm package (`files` is `dist` only).
+Nothing here ships in the npm package (`files` is `dist` and `docs`).
 
 | File | |
 |---|---|
@@ -32,19 +32,21 @@ node eval/findings.mjs                           # about 15 seconds
 
 ## Headline: the first run
 
-A new user runs the audit without declaring anything, so the first run (no declared wrappers) is the headline. Measured with the extractor at commit 6deecb8:
+A new user runs the audit without declaring anything, so the first run (no declared wrappers) is the headline. Measured with the extractor at commit be81a79:
 
 | Corpus | Repos | Labelled calls | Recall | Precision | Names | Recall with declared wrappers |
 |---|---|---|---|---|---|---|
-| original | 7 | 516 | 86.8% | 99.8% | 100.0% | 99.2% |
-| **held-out** | 3 | 155 | **60.0%** | 100.0% | 100.0% | 96.8% |
-| all | 10 | 671 | 80.6% | 99.8% | 100.0% | 98.7% |
+| original | 7 | 516 | 86.6% | 99.8% | 100.0% | 99.0% |
+| **held-out** | 3 | 155 | **60.6%** | 100.0% | 100.0% | 96.8% |
+| all | 10 | 671 | 80.6% | 99.8% | 100.0% | 98.5% |
+
+At commit 6deecb8 the same table read 86.8% / 60.0% / 80.6% first run and 99.2% / 96.8% / 98.7% declared. Since then GTM became a supported destination (cal.diy 96.2% to 100%), and one-call helpers are reported at their callers (langfuse 97.1% to 95.6%, see [below](#where-the-labels-and-the-extractor-deliberately-differ)).
 
 The original repos are the ones the extractor was developed against, so their numbers flatter it; the held-out repos were labelled blind (below) and are the honest measure. What the first run misses there:
 
-- **budibase, 27.3%:** its backend sends every event through its own `publishEvent`, which posts to the vendor's own analytics endpoint over HTTP rather than through an analytics SDK, so nothing marks it as a wrapper. Declaring `publishEvent` finds all of them, and also matches the builder's `API.publishEvent(...)`, a request whose type the server maps to an event, the one false positive among the held-out labels.
+- **budibase, 27.3%:** its backend sends every event through its own `publishEvent`, which posts to the vendor's own analytics endpoint over HTTP rather than through an analytics SDK, so nothing marks it as a wrapper. The report's coverage section suggests it as a candidate wrapper (147 call sites). Declaring `publishEvent` finds all of them, and also matches the builder's `API.publishEvent(...)`, a request whose type the server maps to an event, the one false positive among the held-out labels.
 - **formbricks, 90.4%:** a local closure `capture` that forwards to the wrapper, passed to helpers as a callback parameter typed with a function type alias; missed in both modes.
-- **cal.diy, 96.2%:** one Google Tag Manager `dataLayer.push({ event })` through a helper; GTM was not a recognised destination at that commit.
+- **cal.diy, 100%:** its one miss at commit 6deecb8 was a Google Tag Manager `dataLayer.push({ event })` through a helper; GTM is a recognised destination since. GTM support was added for the product, not for this repo, but the held-out score benefits from it.
 
 `node eval/run.mjs` prints the current numbers: one row per repo and mode (`first-run`, then `declared`), the totals of each corpus set and of all of them, and the headline line. Columns are defined under [Metrics](#metrics).
 
@@ -143,7 +145,8 @@ No source code is copied into the labels; `note` fields describe a pattern in wo
 
 ### Where the labels and the extractor deliberately differ
 
-- **Component props and hook options.** The labels keep a call whose name comes from a component prop or a hook option set by its callers as a `dynamic` call site where it is sent (`capture(trackingEventName)` inside `ActionButton`). The extractor treats such a component or hook as a wrapper and reports its callers instead (`<ActionButton trackingEventName="prompts:new_form_open">`), with their resolved names, because that is what a tracking plan can be checked against. Neither is wrong; the scores count it against the extractor. At the pinned commits this accounts for every miss and every false positive in the original repos with declared wrappers: appsmith `TemplatesLayoutWithFilters.tsx:67` and `useOnUpgrade.ts:36` (missed) and `AuthPage.tsx:108` (the `useOnUpgrade({ logEventName })` caller, a false positive because that file is sampled), and langfuse `ActionButton.tsx:99` and `JumpToPlaygroundDropdownMenuController.tsx:156` (missed). The cost of the extractor's choice: a caller it can't link, such as an `ActionButton` rendered from a configuration array (`toolbarActions: [{ trackingEventName: ... }]`), is not reported anywhere.
+- **Component props and hook options.** The labels keep a call whose name comes from a component prop or a hook option set by its callers as a `dynamic` call site where it is sent (`capture(trackingEventName)` inside `ActionButton`). The extractor treats such a component or hook as a wrapper and reports its callers instead (`<ActionButton trackingEventName="prompts:new_form_open">`), with their resolved names, because that is what a tracking plan can be checked against. Neither is wrong; the scores count it against the extractor. At the pinned commits this accounts for every miss and every false positive in the original repos with declared wrappers except the one-call helper below: appsmith `TemplatesLayoutWithFilters.tsx:67` and `useOnUpgrade.ts:36` (missed) and `AuthPage.tsx:108` (the `useOnUpgrade({ logEventName })` caller, a false positive because that file is sampled), and langfuse `ActionButton.tsx:99` and `JumpToPlaygroundDropdownMenuController.tsx:156` (missed). The cost of the extractor's choice: a caller it can't link, such as an `ActionButton` rendered from a configuration array (`toolbarActions: [{ trackingEventName: ... }]`), is not reported anywhere.
+- **One-call helpers.** The labels put a helper per event (one helper per fixed event name) at the sink call inside it. The extractor reports such a helper at its callers when its whole body is that one call passing a parameter on as the properties, because the properties are written at the caller (in generated files any fixed-event function counts); it reports the body only when nothing calls it. At the pinned commits this is one label: langfuse `memberInviteEvents.ts:71` (in `captureInviteCreated`) is missed in both modes and reported at `inviteOrganizationMember.ts:197`, an unsampled file. Helpers that build their own object (`memberInviteEvents.ts:83`, `:98`) stay at their body, as labelled.
 - **A local properties object.** For `const properties = { a, b }; publishEvent(X, properties)` the labels list `[]` (an identifier), while the extractor follows the local object and reports `a` and `b`, which are sent. This lowers props P wherever the pattern is common: n8n (87.3%), formbricks (`operations.ts:207`, `:209`) and above all budibase, whose every publisher builds its properties that way (26.8% with declared wrappers).
 
 ### Updating labels
@@ -157,11 +160,11 @@ Labels are pinned to a commit, so they never go stale by themselves. To move a r
 | Rule | Fired | Labelled | Real | False | Debatable | Precision | Debatable counted as real |
 |---|---|---|---|---|---|---|---|
 | inconsistent_properties | 85 | 40 | 19 | 4 | 17 | 47.5% | 90.0% |
-| naming_convention | 46 | 40 | 36 | 1 | 3 | 90.0% | 97.5% |
-| near_duplicate_names | 1 | 1 | 1 | 0 | 0 | 100.0% | 100.0% |
+| naming_convention | 48 | 40 | 36 | 1 | 3 | 90.0% | 97.5% |
+| near_duplicate_names | 2 | 1 | 1 | 0 | 0 | 100.0% | 100.0% |
 | unresolved_event_name | 23 | 23 | 18 | 2 | 3 | 78.3% | 91.3% |
 
-Measured with the audit at commit 6deecb8. Precision is real / labelled, and the last column (`lenient` in the output) counts debatable findings as real; the per-rule rows are the estimates (the total that `findings.mjs` also prints mixes rules sampled at different rates).
+Measured with the audit at commit be81a79, with no stale labels (at 6deecb8, 46 `naming_convention` and 1 `near_duplicate_names` fired). Precision is real / labelled, and the last column (`lenient` in the output) counts debatable findings as real; the per-rule rows are the estimates (the total that `findings.mjs` also prints mixes rules sampled at different rates).
 
 **What the labels mean.** Each sampled finding was checked against the code at its call sites (and, for property findings, at every call site of the event):
 
