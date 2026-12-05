@@ -439,7 +439,10 @@ describe("golden labels", () => {
       ["hoppscotch", "original"],
       ["infisical", "original"],
       ["langfuse", "original"],
+      ["lobehub", "blind2"],
+      ["mattermost", "blind2"],
       ["n8n", "original"],
+      ["papermark", "blind2"],
     ]);
     for (const g of goldens) {
       expect(g.files.filter((f) => f.calls.length === 0).length, `${g.repo} has look-alike files`).toBeGreaterThanOrEqual(5);
