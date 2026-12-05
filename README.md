@@ -1,244 +1,112 @@
 # Engineer Your Data
 
-[![MCP Registry](https://img.shields.io/badge/MCP%20Registry-Published-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=engineer-your-data)
-[![PyPI](https://img.shields.io/pypi/v/engineer-your-data)](https://pypi.org/project/engineer-your-data/)
+[![npm](https://img.shields.io/npm/v/engineer-your-data)](https://www.npmjs.com/package/engineer-your-data)
 
-A Model Context Protocol (MCP) server designed specifically for **data engineers** and **business intelligence professionals**. Transform your data pipelines and BI workflows with AI-assisted data engineering capabilities that run locally without internet dependency.
+`engineer-your-data` is an npm package with two parts: a **tracking audit** that checks product analytics calls in your code against your tracking plan and the events your analytics tools actually received, and an **MCP server** that gives AI assistants (Claude, Cursor, VS Code and others) a sandboxed local DuckDB engine for profiling, quality checks, SQL and charts over your data files.
 
-## Why Engineer Your Data?
+Both run on your machine. The audit parses your code as text and never executes or installs anything from it; the MCP server can only read and write inside the folder you give it. Requires Node.js 22 or later.
 
-Built from the ground up for data engineering teams and BI analysts who need:
-- **Pipeline Development** - Build and test ETL/ELT transformations
-- **Data Quality Assurance** - Profile and validate data sources
-- **Business Intelligence** - Create analytics models and dashboard visualizations
-- **Local Control** - Keep sensitive data on-premises with no cloud dependencies
+## Tracking audit
 
-## 🚀 Quick Start
+Tracking drifts: an event is renamed in code but not in the plan, a property changes type, someone ships a call nobody planned, and a dashboard quietly breaks. The audit reads three inputs and reports where they disagree:
 
-**New to Engineer Your Data?** Start with these 5 essential operations:
+- **Code**: tracking calls in JavaScript, TypeScript, JSX/TSX, Vue and Svelte. Direct calls to PostHog, Segment, RudderStack, Mixpanel, Amplitude, GA4, Heap, Google Tag Manager, Firebase, Snowplow, Braze and Vercel Analytics are found automatically, along with your own wrappers around them and event names kept in constants.
+- **Plan** (optional): a YAML tracking plan in your repo, or an export from Avo, Segment Protocols, Amplitude or Mixpanel Lexicon (beta).
+- **Data** (optional): raw event exports, read locally with DuckDB (the vendor export layouts are beta).
 
-1. **Check Data Quality**: `"Generate a data quality report for my sales.csv file"`
-2. **Find Issues**: `"Check for null values in the customer_data.csv"`
-3. **Transform Data**: `"Filter the orders.csv for rows where status is 'completed'"`
-4. **Visualize**: `"Create a bar chart showing sales by region from revenue.csv"`
-5. **Summarize**: `"Give me a statistical summary of the dataset"`
+Code alone already finds naming outliers, near-duplicate event names, call sites of one event sending different properties, and names that can't be resolved. A plan adds unplanned events, planned events no code sends, and missing or mistyped properties. Exported data adds planned events that never arrived, events that arrive but no code sends, and properties arriving with mixed types.
 
-These cover 80% of daily data engineering tasks. Explore the full capabilities below!
-
-## Core Capabilities
-
-🚀 **File Operations**:
-- `read_file` - Read data files from local filesystem
-- `write_file` - Write processed data to files
-- `list_files` - Browse and discover data files
-- `file_info` - Get metadata about data files
-
-📊 **Data Validation & Quality**:
-- `validate_schema` - Validate data against expected schemas
-- `check_nulls` - Analyze null values and missing data patterns
-- `data_quality_report` - Comprehensive data quality assessment
-- `detect_duplicates` - Find duplicate records with configurable matching
-
-🔄 **Data Transformation**:
-- `filter_data` - Filter datasets based on conditions
-- `aggregate_data` - Group and aggregate data with statistical functions
-- `join_data` - Join multiple datasets with flexible join types
-- `pivot_data` - Reshape data from long to wide format
-- `clean_data` - Clean and standardize data values
-
-📈 **Visualization & Analysis**:
-- `create_chart` - Generate bar, pie, line, scatter, histogram, box, and heatmap charts
-- `data_summary` - Create comprehensive dataset summaries with statistics
-- `export_visualization` - Export charts and data to JSON, CSV, HTML, Markdown
-
-🌐 **API Integration**:
-- `fetch_api_data` - Retrieve data from REST APIs
-- `monitor_api` - Monitor API endpoints for health and performance
-- `batch_api_calls` - Execute multiple API calls efficiently
-- `api_auth` - Manage API authentication
-
-🔧 **Utilities**:
-- `chain_tools` - Execute multiple tools in sequence
-- `analyze_schema` - Analyze and understand data schemas
-
-## Quick Start for Data Teams
-
-### Installation
+### Quick start
 
 ```bash
-# Option 1: Install from PyPI (recommended)
-pip install engineer-your-data
-
-# Option 2: Install from source
-git clone https://github.com/eghuzefa/engineer-your-data-mcp.git
-cd engineer-your-data-mcp
-pip install -e .
+cd your-repo
+npx engineer-your-data@0.3 audit init   # writes a commented tracking.config.yaml
+npx engineer-your-data@0.3 audit        # Markdown report on stdout
 ```
 
-### Configure for Your Data Environment
+The report also says what the audit could read in each repo (files scanned, files in languages it doesn't read, analytics imports with no recognised call, functions that look like unrecognised wrappers), so a thin result is never silent. Findings can be turned off or re-ranked per rule, ignored in the config or with a `// tracking-audit-ignore` comment, and compared against a baseline so CI fails only on new ones.
 
-**For PyPI Installation:**
-Add to your Claude Desktop configuration (`claude_desktop_config.json`):
+```bash
+npx engineer-your-data@0.3 audit --format sarif --out audit.sarif          # markdown (default), json or sarif
+npx engineer-your-data@0.3 audit --format json --out baseline.json         # the JSON report is also the baseline format
+npx engineer-your-data@0.3 audit --baseline baseline.json --fail-on warning  # only findings not in the baseline count
+npx engineer-your-data@0.3 audit calls --format csv --out calls.csv        # every call site found, for review
+```
+
+Exit codes: `0` passed, `1` findings at or above `--fail-on`, `2` usage or config error.
+
+The commands are pinned to `@0.3` because the audit first ships in 0.3.0; drop the pin once 0.3 is the `latest` release on npm.
+
+## GitHub Action
+
+Runs the audit on pull requests and pushes: findings appear as code scanning annotations, the report goes to the job summary, and one pull request comment is kept up to date. On pull requests it reports only the findings the pull request adds.
+
+```yaml
+name: Tracking audit
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write   # code scanning annotations
+  pull-requests: write     # the pull request comment
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: h-uzefa/engineer-your-data-mcp@v0
+        with:
+          config: tracking.config.yaml   # default
+          fail-on: error                 # error | warning | never
+          baseline: auto                 # auto | none | path to a JSON report
+          comment: true
+          upload-sarif: auto             # auto | true | false
+          # version: 0.3.0               # run this npm release instead of the action's own source
+```
+
+`baseline: auto` audits the pull request's base commit too and reports and fails only on findings that are new; on pushes every finding is reported. `upload-sarif: auto` uploads to code scanning when the repository has it and otherwise skips the upload with a notice instead of failing.
+
+`@v0` resolves only once a `v0` tag is published on this repository. Until then, pin a commit SHA: `uses: h-uzefa/engineer-your-data-mcp@<commit-sha>`.
+
+## MCP server
+
+**Claude Code**
+
+```bash
+claude mcp add engineer-your-data -- npx -y engineer-your-data@0.3 --workspace /path/to/data
+```
+
+**Claude Desktop** (`claude_desktop_config.json`; the same block works for Cursor and other MCP clients)
 
 ```json
 {
   "mcpServers": {
     "engineer-your-data": {
-      "command": "python",
-      "args": ["-m", "src.server"],
-      "env": {
-        "WORKSPACE_PATH": "/path/to/your/data/workspace"
-      }
+      "command": "npx",
+      "args": ["-y", "engineer-your-data@0.3", "--workspace", "/path/to/data"]
     }
   }
 }
 ```
 
-**For Source Installation:**
-Add to your Claude Desktop configuration (`claude_desktop_config.json`):
+The workspace is the only folder the server can touch. Besides the data tools (`describe_data`, `query`, `profile_data`, `data_quality_report`, `validate_schema`, `create_chart` and more), it exposes the audit as `audit_tracking` and `find_tracking_calls`, so you can ask "where do we track `Checkout Completed`?" or "audit our tracking against the plan". For those, point the workspace at a folder that contains your repos and the audit config.
 
-```json
-{
-  "mcpServers": {
-    "engineer-your-data": {
-      "command": "python",
-      "args": ["/path/to/engineer-your-data-mcp/src/server.py"],
-      "env": {
-        "WORKSPACE_PATH": "/path/to/your/data/workspace"
-      }
-    }
-  }
-}
-```
+## Documentation
 
-### Data Engineering Examples
+- [Package README](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/README.md): every tool, CLI option and config key, the Action's inputs, and measured accuracy.
+- [Tracking audit design](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/docs/tracking-audit.md): how calls are found and compared.
+- [Tracking plans](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/docs/tracking-plan.md): the YAML plan format and the vendor exports it reads.
 
-**Data Quality Analysis:**
-```
-"Check the customer data for null values and duplicates"
-"Generate a comprehensive data quality report for the sales dataset"
-"Validate this CSV file against our customer schema"
-```
+## Python 0.1.x (legacy)
 
-**Data Transformation:**
-```
-"Filter the orders data for customers in the US region"
-"Aggregate sales data by month and calculate total revenue"
-"Join customer data with order data on customer_id"
-"Pivot the sales data to show products as columns"
-```
-
-**Visualization & Reporting:**
-```
-"Create a bar chart showing revenue by department"
-"Generate a summary of the dataset with key statistics"
-"Export the sales analysis as an HTML report"
-```
-
-**API Data Integration:**
-```
-"Fetch customer data from the CRM API"
-"Monitor the data pipeline API for health status"
-"Authenticate with the analytics API using OAuth"
-```
-
-## Architecture for Data Teams
-
-```
-Claude Desktop → MCP Protocol → Engineer Your Data → Local Python Environment
-                                        ↓
-                    pandas + numpy + requests + matplotlib
-                                        ↓
-                         Local Files + APIs + Data Sources
-```
-
-## Testing & Quality
-
-- **161 comprehensive tests** with 100% pass rate
-- **Async/await support** for high-performance operations
-- **Error handling** with detailed logging and debugging
-- **Type safety** with proper schema validation
-
-```bash
-# Run all tests
-python -m pytest
-
-# Run with coverage
-python -m pytest --cov=src
-
-# Run specific tool tests
-python -m pytest tests/tools/test_visualization.py
-```
-
-## Available Tools (17 Total)
-
-### File Operations (4 tools)
-| Tool | Description |
-|------|-------------|
-| `read_file` | Read and parse data files (CSV, JSON, etc.) |
-| `write_file` | Write data to files with format options |
-| `list_files` | Directory browsing and file discovery |
-| `file_info` | File metadata and basic statistics |
-
-### Data Validation (4 tools)
-| Tool | Description |
-|------|-------------|
-| `validate_schema` | Schema validation with custom rules |
-| `check_nulls` | Null value analysis and patterns |
-| `data_quality_report` | Comprehensive quality assessment |
-| `detect_duplicates` | Duplicate detection with flexible matching |
-
-### Data Transformation (5 tools)
-| Tool | Description |
-|------|-------------|
-| `filter_data` | Advanced filtering with conditions |
-| `aggregate_data` | Grouping and statistical aggregation |
-| `join_data` | Multi-dataset joins (inner, outer, left, right) |
-| `pivot_data` | Data reshaping and pivoting |
-| `clean_data` | Data cleaning and standardization |
-
-### Visualization (3 tools)
-| Tool | Description |
-|------|-------------|
-| `create_chart` | 7 chart types with customization |
-| `data_summary` | Statistical summaries and insights |
-| `export_visualization` | Multi-format export capabilities |
-
-### API Integration (4 tools)
-| Tool | Description |
-|------|-------------|
-| `fetch_api_data` | REST API data retrieval |
-| `monitor_api` | API health monitoring |
-| `batch_api_calls` | Efficient bulk API operations |
-| `api_auth` | Authentication management |
-
-## Data Engineering Best Practices
-
-- **Sandboxed Execution** - Safe environment for testing transformations
-- **Local Data Control** - Keep sensitive data on your infrastructure
-- **Comprehensive Testing** - All tools thoroughly tested and validated
-- **Enterprise Security** - No external API calls for core functionality
-- **Performance Optimized** - Async operations and efficient data processing
-
-## Integration with Your Stack
-
-Works seamlessly alongside:
-- **dbt** - Use for complex transformation logic development
-- **Airflow/Prefect** - Incorporate into existing workflow orchestration
-- **Jupyter/Notebooks** - Prototype and iterate on data transformations
-- **BI Tools** - Generate data and visualizations for Tableau, Power BI, etc.
-- **APIs** - Integrate with REST APIs and microservices
-
-## Contributing
-
-Data engineers and BI professionals welcome! Please read our contributing guidelines and submit PRs for new data connectors, transformations, or BI features.
-
-## MCP Registry
+The original Python server is on [PyPI as `engineer-your-data` 0.1.x](https://pypi.org/project/engineer-your-data/) and is no longer developed; its source is in `src/` and `tests/` at the repository root. The npm package replaces it: tools pass file references instead of whole datasets, so large files no longer fill the conversation. The [migration table](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/README.md#migrating-from-the-python-package-01x) maps the old tools to the new ones.
 
 <!-- MCP name format: mcp-name: io.github.eghuzefa/engineer-your-data -->
 
-This server is available in the official [Model Context Protocol Registry](https://registry.modelcontextprotocol.io/v0/servers).
-
 ## License
 
-MIT License - see LICENSE file for details.
+MIT. See [LICENSE](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/LICENSE).
