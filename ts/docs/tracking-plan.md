@@ -1,18 +1,20 @@
 # Tracking plans
 
-The tracking audit compares what the code sends with what the team planned. The plan is read by `loadPlan(file, format?)` in [`src/tracking/plan`](../src/tracking/plan/index.ts) and normalised into `PlannedEvent[]` (see [`src/tracking/types.ts`](../src/tracking/types.ts)).
+The tracking audit compares what the code sends with what the team planned. The plan is named in the audit config (`plan: { file, format? }`, relative to the config file), read by `loadPlan(file, format?)` in [`src/tracking/plan`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/src/tracking/plan/index.ts) and normalised into `PlannedEvent[]` (see [`src/tracking/types.ts`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts)). How the audit uses it is described in the [README](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/README.md#tracking-audit).
 
 Five formats are supported:
 
 | Format id | What it is | Typical file |
 |---|---|---|
 | `yaml` | The canonical plan-as-code format described below | `tracking-plan.yaml` |
-| `avo` | Avo tracking plan export, JSON Schema payload | `avo-export.json` |
-| `segment-protocols` | Segment Protocols tracking plan rules (Public API) | `segment-rules.json` |
-| `amplitude` | Amplitude Data tracking plan CSV export | `amplitude-events.csv` |
-| `mixpanel-lexicon` | Mixpanel Lexicon CSV export, or the Lexicon Schemas API response | `lexicon.csv`, `lexicon-schemas.json` |
+| `avo` (beta) | Avo tracking plan export, JSON Schema payload | `avo-export.json` |
+| `segment-protocols` (beta) | Segment Protocols tracking plan rules (Public API) | `segment-rules.json` |
+| `amplitude` (beta) | Amplitude Data tracking plan CSV export | `amplitude-events.csv` |
+| `mixpanel-lexicon` (beta) | Mixpanel Lexicon CSV export, or the Lexicon Schemas API response | `lexicon.csv`, `lexicon-schemas.json` |
 
 When the format is omitted it is detected from the file (see [Detection](#detection)). Each `PlannedEvent.source` is set to the format id.
+
+The vendor importers are **beta**: each follows the vendor's documented export format and is tested against sample exports, not yet against many real workspaces. If an export is read wrongly, the YAML format is the dependable fallback.
 
 ## Plan-as-code (YAML)
 
@@ -76,8 +78,10 @@ events:
 | `description` | no | | What the event means and when it fires. |
 | `owner` | no | | Team or person to ask about it. |
 | `status` | no | `active` | `active` or `deprecated`. Keep retired events in the plan as `deprecated` instead of deleting them, so they stay distinguishable from events nobody planned. |
-| `destinations` | no | `[]` | Destinations the event must reach, matching the keys of `destinations` in the audit config. Empty means every configured destination. |
+| `destinations` | no | `[]` | Destinations the event must reach, matching the keys of `destinations` in the audit config and the `destination` of observed sources (case-insensitive). Empty means every configured destination. |
 | `properties` | no | `[]` | The event's properties, below. |
+
+An active event is expected in code (`planned_not_in_code` when no scanned repo sends it, unless the config sets `planCoverage: partial` because the plan also covers apps outside the scanned repos) and in exported data (`planned_not_observed`). A deprecated event is reported when code still sends it or it still arrives (`deprecated_event_sent`).
 
 ### Properties
 
