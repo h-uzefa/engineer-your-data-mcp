@@ -55,7 +55,9 @@ export const call = (file: string, line: number, event: EventNameRef, extra: Par
   ...extra,
 });
 
+/** A finding as runAudit returns it; its fingerprint, like the real one, ignores lines. */
 export const finding = (severity: Finding["severity"], event: string, extra: Partial<Finding> = {}): Finding => ({
+  fingerprint: `fp-${event}`,
   rule: "unplanned_event",
   severity,
   event,

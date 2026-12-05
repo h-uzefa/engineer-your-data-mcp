@@ -70,7 +70,7 @@ async function loadLabels() {
   }
 }
 
-/** @returns {Promise<(options: { configFile: string, generatedAt?: string }) => Promise<AuditReport>>} */
+/** @returns {Promise<(options: { configFile: string, generatedAt?: string }) => Promise<{ report: AuditReport }>>} */
 async function loadAudit() {
   try {
     await access(PACKAGE);
@@ -85,7 +85,7 @@ async function loadAudit() {
 /**
  * Run the audit with a config written to a temporary folder outside every
  * repo, so nothing is left in the checkouts.
- * @param {(options: { configFile: string, generatedAt?: string }) => Promise<AuditReport>} runTrackingAudit
+ * @param {(options: { configFile: string, generatedAt?: string }) => Promise<{ report: AuditReport }>} runTrackingAudit
  * @param {{ repo: string, dir: string }[]} repos
  */
 async function audit(runTrackingAudit, repos) {
@@ -98,7 +98,8 @@ async function audit(runTrackingAudit, repos) {
       includeTests: false,
     };
     await writeFile(configFile, `${JSON.stringify(config, null, 2)}\n`);
-    return await runTrackingAudit({ configFile });
+    const { report } = await runTrackingAudit({ configFile });
+    return report;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

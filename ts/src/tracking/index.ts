@@ -3,17 +3,18 @@ import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { z } from "zod";
 import { DataEngine } from "../engine/engine.js";
 import { UserError, Workspace } from "../engine/workspace.js";
 import { log } from "../log.js";
+import { VERSION } from "../version.js";
 import { DEFAULT_CONFIG_FILE, displayPath, invalidConfig, loadConfig, writeStarterConfig } from "./config.js";
 import { isTestPath } from "./extract/files.js";
-import { extractCallsWithDiagnostics, type ExtractResult } from "./extract/index.js";
+import { extractCallsWithDiagnostics } from "./extract/index.js";
 import { loadObservedWithWarnings } from "./observed/index.js";
 import { loadPlan } from "./plan/index.js";
-import { toMarkdown, toSarif, type SarifOptions } from "./report/index.js";
-import { runAudit } from "./rules/index.js";
+import { destinationLines, toMarkdown, toSarif, type SarifOptions } from "./report/index.js";
+import { NOT_A_CLEAN_PASS } from "./rules/coverage.js";
+import { applyBaseline, parseBaseline, runAudit } from "./rules/index.js";
 import type {
   AuditConfig,
   AuditReport,
@@ -33,10 +34,11 @@ export interface Extraction {
   coverage?: RepoCoverage[];
 }
 
-/** The findings of an earlier report to leave out of a new one, identified by fingerprint (`--baseline`). */
-export interface Baseline {
-  findings: { fingerprint: string }[];
-}
+/**
+ * The findings to leave out of a new report (`--baseline`): an earlier JSON report, whose findings
+ * are matched by `fingerprint`, or a list of fingerprints. See {@link applyBaseline}.
+ */
+export type Baseline = AuditReport | readonly string[];
 
 /**
  * The pipeline stages, injectable so every surface can be tested without the
@@ -49,7 +51,7 @@ export interface AuditDeps {
   loadObserved: (engine: DataEngine, sources: ObservedSource[], warnings?: string[]) => Promise<ObservedEvent[]>;
   runAudit: typeof runAudit;
   /** Leave out the findings the baseline already has and recount the summary. */
-  applyBaseline: (report: AuditReport, baseline: Baseline) => AuditReport;
+  applyBaseline: typeof applyBaseline;
   /** Open an engine sandboxed to `dir` for reading event exports; the pipeline closes it. */
   openEngine: (dir: string) => Promise<DataEngine>;
 }
@@ -84,14 +86,7 @@ export async function extractForAudit(config: AuditConfig, warnings: string[] = 
   found.push(...diagnostics.warnings);
   for (const w of found) log.info(`tracking calls: ${w}`);
   warnings.push(...found);
-  const coverage = coverageOf(result);
-  return { calls: result.calls, ...(coverage && { coverage }) };
-}
-
-/** Per-repo coverage as the extractor reports it, on its result or its diagnostics. */
-function coverageOf(result: ExtractResult): RepoCoverage[] | undefined {
-  const reported = result as ExtractResult & { coverage?: RepoCoverage[]; diagnostics: { coverage?: RepoCoverage[] } };
-  return reported.coverage ?? reported.diagnostics.coverage;
+  return { calls: result.calls, coverage: result.coverage };
 }
 
 async function loadObservedAndReport(engine: DataEngine, sources: ObservedSource[], warnings: string[] = []): Promise<ObservedEvent[]> {
@@ -108,7 +103,7 @@ const DEFAULT_DEPS: AuditDeps = {
   loadPlan,
   loadObserved: loadObservedAndReport,
   runAudit,
-  applyBaseline: subtractBaseline,
+  applyBaseline,
   // Without the excel extension: event exports are never spreadsheets, and loading it may download it.
   openEngine: async (dir) => DataEngine.create(await Workspace.open(dir), { excel: false }),
 };
@@ -218,7 +213,7 @@ async function pipeline(
     observed = untrustedNames(events, warnings);
   }
   // The rules put the coverage into the report.
-  const input ={ calls, plan, observed, config, generatedAt: generatedAt ?? new Date().toISOString(), warnings, ...(coverage && { coverage }) };
+  const input = { calls, plan, observed, config, generatedAt: generatedAt ?? new Date().toISOString(), warnings, ...(coverage && { coverage }) };
   const audited = deps.runAudit(input);
   const report = options.baseline ? deps.applyBaseline(audited, options.baseline) : audited;
   return { report, calls };
@@ -311,20 +306,10 @@ function untrustedNames(events: ObservedEvent[], warnings: string[]): ObservedEv
 
 // ── Baselines ─────────────────────────────────────────────────────────────
 
-const baselineSchema = z.object({
-  findings: z.array(
-    z.object({
-      fingerprint: z.string().min(1).optional(),
-      rule: z.string().min(1),
-      event: z.string().optional(),
-      property: z.string().optional(),
-      destination: z.string().optional(),
-      evidence: z.object({ calls: z.array(z.object({ repo: z.string(), file: z.string() })).optional() }),
-    }),
-  ),
-});
-
-/** Read a baseline: a JSON report written by `engineer-your-data audit --format json`. */
+/**
+ * Read a baseline: a JSON report written by `engineer-your-data audit --format json` (or a JSON list
+ * of fingerprints). Checked now, so a bad baseline fails before the code is scanned.
+ */
 export async function loadBaseline(file: string): Promise<Baseline> {
   const label = displayPath(path.resolve(file));
   let text: string;
@@ -334,56 +319,18 @@ export async function loadBaseline(file: string): Promise<Baseline> {
     const code = (err as NodeJS.ErrnoException).code;
     throw new UserError(code === "ENOENT" ? `Baseline file not found: ${label}` : `Cannot read baseline ${label}: ${(err as Error).message}`);
   }
-  const expected = "a baseline is a report written by `engineer-your-data audit --format json`";
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch (err) {
-    throw new UserError(`Baseline ${label} is not JSON (${(err as Error).message}); ${expected}.`);
+    throw new UserError(`Baseline ${label} is not JSON (${(err as Error).message}); a baseline is a report written by \`engineer-your-data audit --format json\`.`);
   }
-  const parsed = baselineSchema.safeParse(raw);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0]!;
-    throw new UserError(`Baseline ${label} is not an audit report (${issue.path.join(".") || "top level"}: ${issue.message}); ${expected}.`);
+  try {
+    return parseBaseline(raw);
+  } catch (err) {
+    if (err instanceof UserError) throw new UserError(err.message.replace(/^Invalid baseline/, `Invalid baseline ${label}`));
+    throw err;
   }
-  return { findings: parsed.data.findings.map((f) => ({ fingerprint: f.fingerprint ?? fingerprintOf(f) })) };
-}
-
-type Fingerprinted = Pick<Finding, "fingerprint" | "event" | "property" | "destination"> & {
-  rule: string;
-  evidence: { calls?: Pick<SourceLocation, "repo" | "file">[] };
-};
-
-/**
- * A finding's identity as the contract defines it (rule, event, property, destination and the
- * repo/file of its first call site, not lines), for findings that don't carry a fingerprint.
- */
-function fingerprintOf(finding: Fingerprinted): string {
-  if (finding.fingerprint) return finding.fingerprint;
-  const first = finding.evidence.calls?.[0];
-  const key = [finding.rule, finding.event ?? "", finding.property ?? "", finding.destination ?? "", first ? `${first.repo}/${first.file}` : ""];
-  return createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 16);
-}
-
-/**
- * Leave out the findings the baseline has. Fingerprints count as a multiset: two
- * findings sharing one where the baseline had it once leave one of them in.
- */
-function subtractBaseline(report: AuditReport, baseline: Baseline): AuditReport {
-  const known = new Map<string, number>();
-  for (const { fingerprint } of baseline.findings) known.set(fingerprint, (known.get(fingerprint) ?? 0) + 1);
-  const findings = report.findings.filter((finding) => {
-    const fingerprint = fingerprintOf(finding);
-    const left = known.get(fingerprint) ?? 0;
-    if (!left) return true;
-    known.set(fingerprint, left - 1);
-    return false;
-  });
-  const bySeverity: Record<Finding["severity"], number> = { error: 0, warning: 0, info: 0 };
-  for (const f of findings) bySeverity[f.severity]++;
-  const suppressed = { byRuleConfig: 0, byIgnore: 0, byComment: 0, byBaseline: 0, ...report.suppressed };
-  suppressed.byBaseline += report.findings.length - findings.length;
-  return { ...report, summary: { ...report.summary, findings: bySeverity }, findings, suppressed };
 }
 
 // ── Call inventory (`audit calls`) ────────────────────────────────────────
@@ -728,17 +675,20 @@ export async function runAuditCommand(argv: string[], io: CommandIO, deps: Parti
     }
     const text = (format: ReportFormat): string => {
       if (format === "markdown") return ensureNewline(render.toMarkdown(report));
-      return `${JSON.stringify(format === "json" ? report : render.toSarif(report, placement), null, 2)}\n`;
+      return `${JSON.stringify(format === "json" ? report : render.toSarif(report, { ...placement, version: VERSION }), null, 2)}\n`;
     };
     if (!args.out.length) io.stdout(text(args.format));
     for (const { file, format } of args.out) await writeOut(io.cwd, file, text(format));
 
     const { findings } = report.summary;
     const failed = report.findings.some((f) => BLOCKING[args.failOn].includes(f.severity));
+    // The exit code only counts findings, so say it here too when an empty result is not a pass.
+    const unchecked = report.summary.callSites === 0 && report.warnings.some((w) => w.endsWith(NOT_A_CLEAN_PASS));
     io.stderr(
       `Tracking audit: ${count(findings.error, "error")}, ${count(findings.warning, "warning")}, ${findings.info} info, ` +
         `${count(report.summary.callSites, "call site")} scanned${leftOut(report.suppressed)}` +
         `${args.out.length ? `. Report written to ${args.out.map((o) => o.file).join(", ")}` : ""}.` +
+        `${unchecked ? " Warning: no tracking calls were found, so nothing in code was checked; this is not a clean pass (see the report's warnings)." : ""}` +
         `${failed ? ` Failing: findings at or above '${args.failOn}'.` : ""}\n`,
     );
     return failed ? 1 : 0;
@@ -788,11 +738,12 @@ function leftOut(suppressed: AuditReport["suppressed"]): string {
 /**
  * Where SARIF results go, relative to `root`, the checkout GitHub code
  * scanning resolves `%SRCROOT%` against (in the Action, the working
- * directory). Repos below it are annotated in place; repos outside it get
- * absolute `file:` URIs. Results without call sites point at the planned
- * event's line in the plan, or else at the config file (the line naming the
- * destination, for data findings), because code scanning rejects an upload
- * with any result that has no location.
+ * directory). Repos below it are annotated in place; files of repos outside
+ * it are written relative to a base named after the repo, and a plan or
+ * config outside it by its file name, never as absolute paths. Results
+ * without call sites point at the planned event's line in the plan, or else
+ * at the config file (the line naming the destination, for data findings),
+ * because code scanning rejects an upload with any result that has no location.
  */
 export async function sarifPlacement(
   root: string,
@@ -824,11 +775,10 @@ export async function sarifPlacement(
   const options: SarifOptions = { anchorFile: "path" in anchor ? anchor.path : anchor, repoRoots };
   if (Object.keys(repoUris).length) options.repoUris = repoUris;
 
-  const destinations = [...new Set((config.observed ?? []).map((o) => o.destination))];
-  const anchorLines = linesOf(await readFile(configFile, "utf8").catch(() => ""), destinations, (name) => [
-    new RegExp(`^\\s*-?\\s*destination:\\s*["']?${escapeRegExp(name)}["']?\\s*(#.*)?$`),
-  ]);
-  if (Object.keys(anchorLines).length) options.anchorLines = anchorLines;
+  if (config.observed?.length) {
+    const anchorLines = destinationLines(await readFile(configFile, "utf8").catch(() => ""));
+    if (Object.keys(anchorLines).length) options.anchorLines = anchorLines;
+  }
 
   if (config.plan) {
     options.planFile = await fileOf(config.plan.file);

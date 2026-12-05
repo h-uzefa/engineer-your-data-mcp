@@ -7,7 +7,7 @@ import { parseInput } from "./input.js";
 import { planRules } from "./plan.js";
 import { unmatchedIgnoreWarning } from "./suppress.js";
 
-export { applyBaseline } from "./baseline.js";
+export { applyBaseline, parseBaseline } from "./baseline.js";
 export { RULES, RULE_ORDER, SEVERITY_ORDER, type RuleInfo } from "./catalog.js";
 export { MAX_EVIDENCE_CALLS } from "./context.js";
 

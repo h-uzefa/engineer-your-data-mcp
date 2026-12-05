@@ -10,6 +10,7 @@ import {
   runTrackingAudit,
   type CallInventory,
 } from "../../src/tracking/index.js";
+import { NOT_A_CLEAN_PASS } from "../../src/tracking/rules/coverage.js";
 import type { AuditInput } from "../../src/tracking/rules/index.js";
 import type { AuditReport, ObservedEvent, TrackingCall } from "../../src/tracking/types.js";
 import { call, coverage, fakeDeps, finding, projects, reportOf, run } from "./fixtures/surfaces/harness.js";
@@ -80,15 +81,12 @@ describe("audit with a baseline", () => {
     expect(report.summary.findings).toEqual({ error: 1, warning: 0, info: 0 });
   });
 
-  it("matches by fingerprint, counting repeats", async () => {
-    const dir = await p.create({
-      ...CONFIG,
-      "base.json": JSON.stringify({ findings: [{ fingerprint: "fp-1", rule: "unplanned_event", evidence: {} }] }),
-    });
-    const twice = [finding("error", "A", { fingerprint: "fp-1" }), finding("error", "A", { fingerprint: "fp-1" }), finding("info", "B", { fingerprint: "fp-2" })];
-    const result = await run(["--baseline", "base.json", "--format", "json"], fakeDeps(twice).deps, dir);
+  it("matches by fingerprint alone, and takes a list of fingerprints", async () => {
+    const dir = await p.create({ ...CONFIG, "base.json": JSON.stringify(["fp-1"]) });
+    const current = [finding("error", "A", { fingerprint: "fp-1", message: "reworded" }), finding("warning", "B", { fingerprint: "fp-2" })];
+    const result = await run(["--baseline", "base.json", "--format", "json", "--fail-on", "warning"], fakeDeps(current).deps, dir);
     expect(result.code).toBe(1);
-    expect((JSON.parse(result.stdout) as AuditReport).findings.map((f) => f.fingerprint)).toEqual(["fp-1", "fp-2"]);
+    expect((JSON.parse(result.stdout) as AuditReport).findings.map((f) => f.fingerprint)).toEqual(["fp-2"]);
   });
 
   it("adds to what the rules already left out", async () => {
@@ -107,7 +105,7 @@ describe("audit with a baseline", () => {
     const cases: [string, RegExp][] = [
       ["missing.json", /^error: Baseline file not found: .*missing\.json\n$/],
       ["not-json.json", /^error: Baseline .*not-json\.json is not JSON .*a baseline is a report written by `engineer-your-data audit --format json`/],
-      ["not-report.json", /^error: Baseline .*not-report\.json is not an audit report \(findings\.0\.rule: .*\)/],
+      ["not-report.json", /^error: Invalid baseline .*not-report\.json: .*findings\[0\]\.rule: .*\(expected a JSON report or a list of fingerprints\)/],
     ];
     for (const [file, message] of cases) {
       const { deps } = fakeDeps();
@@ -118,11 +116,28 @@ describe("audit with a baseline", () => {
     }
   });
 
-  it("reads baselines written before findings carried fingerprints", async () => {
-    const dir = await p.create({ "old.json": JSON.stringify(reportOf([finding("error", "A")])) });
-    const baseline = await loadBaseline(path.join(dir, "old.json"));
-    expect(baseline.findings).toHaveLength(1);
-    expect(baseline.findings[0]!.fingerprint).toMatch(/^[0-9a-f]{16}$/);
+  it("rejects baselines written before findings carried fingerprints, which would match nothing", async () => {
+    const dir = await p.create({ "old.json": JSON.stringify(reportOf([finding("error", "A", { fingerprint: undefined })])) });
+    await expect(loadBaseline(path.join(dir, "old.json"))).rejects.toThrow(/^Invalid baseline .*old\.json: findings\[0\] has no fingerprint.*Write a new baseline/);
+    const fresh = await p.create({ "new.json": JSON.stringify(reportOf([finding("error", "A")])) });
+    expect(await loadBaseline(path.join(fresh, "new.json"))).toMatchObject({ findings: [{ fingerprint: "fp-A" }] });
+  });
+});
+
+describe("audit summary line", () => {
+  it("says when nothing in code was checked, though no finding fails the run", async () => {
+    const dir = await p.create(CONFIG);
+    const { deps } = fakeDeps();
+    deps.runAudit.mockImplementation(() => ({
+      ...reportOf([]),
+      summary: { ...reportOf([]).summary, callSites: 0 },
+      warnings: [`No source files were scanned in the audited repos, ${NOT_A_CLEAN_PASS}`],
+    }));
+    const empty = await run(["--out", "r.md"], deps, dir);
+    expect(empty.code).toBe(0);
+    expect(empty.stderr).toContain("0 call sites scanned. Report written to r.md. Warning: no tracking calls were found, so nothing in code was checked; this is not a clean pass");
+    const found = await run(["--out", "r.md"], fakeDeps().deps, dir);
+    expect(found.stderr).not.toContain("not a clean pass");
   });
 });
 

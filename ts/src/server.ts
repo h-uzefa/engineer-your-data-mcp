@@ -1,5 +1,4 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { createRequire } from "node:module";
 import type { DataEngine } from "./engine/engine.js";
 import { registerApiTools } from "./tools/api.js";
 import { registerChartTools } from "./tools/chart.js";
@@ -7,8 +6,9 @@ import { registerFileTools } from "./tools/files.js";
 import { registerQualityTools } from "./tools/quality.js";
 import { registerQueryTools } from "./tools/query.js";
 import { registerTrackingTools } from "./tools/tracking.js";
+import { VERSION } from "./version.js";
 
-export const VERSION: string = (createRequire(import.meta.url)("../package.json") as { version: string }).version;
+export { VERSION };
 
 /**
  * Build an MCP server exposing the data tools over the given engine.

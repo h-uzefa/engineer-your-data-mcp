@@ -220,6 +220,10 @@ runs:
           exit "$code"
         fi
         cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
+        # An audit that found no call at all passes on findings, but checked nothing in code: say so where it shows.
+        if node -e 'process.exit(require(process.argv[1]).summary.callSites === 0 ? 0 : 1)' "$out/report.json" 2> /dev/null; then
+          echo "::warning title=Tracking audit::No tracking calls were found in the audited code, so nothing in code was checked. This is not a clean pass: see the coverage in the job summary."
+        fi
         if [ "${#baseline[@]}" -gt 0 ] && [ "$UPLOAD_SARIF" != "false" ]; then
           # Code scanning gets every finding: it compares a pull request with its base branch itself, and
           # would take findings left out by the baseline for fixed ones (closing their alerts on a branch).

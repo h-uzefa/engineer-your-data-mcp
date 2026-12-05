@@ -176,7 +176,8 @@ export async function runTrackingAudit({ configFile }) {
       { rule: "unresolved_event_name", severity: "info", message: "The event name \`x\` passed to \`track\` could not be resolved.", evidence: at(9) },
     ];
   });
-  return { generatedAt: "2026-01-01T00:00:00.000Z", summary: {}, findings, warnings: [] };
+  const report = { generatedAt: "2026-01-01T00:00:00.000Z", summary: {}, findings, warnings: [] };
+  return { config, report, calls: [] };
 }
 `;
 

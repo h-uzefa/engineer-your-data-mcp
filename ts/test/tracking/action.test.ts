@@ -151,6 +151,17 @@ describe.runIf(runnable)("GitHub Action steps", () => {
     expect((await r.outputs())["exit-code"]).toBe("2");
   });
 
+  it("warns with an annotation when no tracking call was found, which is not a clean pass", async () => {
+    const r = await runner({ "tracking.config.yaml": "repos: [{ path: app }]\n", "app/README.md": "# no code\n" });
+    const result = r.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", VERSION: "" });
+    expect(result, result.stderr).toMatchObject({ code: 0 });
+    expect((await r.outputs())["exit-code"]).toBe("0");
+    expect(result.stdout).toContain("::warning title=Tracking audit::No tracking calls were found in the audited code, so nothing in code was checked.");
+    expect(result.stderr).toContain("this is not a clean pass");
+    const quiet = await runner(APP);
+    expect(quiet.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", VERSION: "" }).stdout).not.toContain("::warning");
+  });
+
   it("exits 2 with the CLI's message when the config is invalid", async () => {
     const r = await runner({ "tracking.config.yaml": "repos: []\n" });
     const result = r.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", VERSION: "" });

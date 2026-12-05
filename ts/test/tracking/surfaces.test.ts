@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DataEngine } from "../../src/engine/engine.js";
 import { MAX_RESULT_CHARS } from "../../src/tools/common.js";
 import { registerTrackingTools } from "../../src/tools/tracking.js";
+import { VERSION } from "../../src/version.js";
 import { STARTER_CONFIG, displayPath, loadConfig } from "../../src/tracking/config.js";
 import {
   parseAuditArgs,
@@ -391,7 +392,7 @@ describe("audit command", () => {
     const dir = await project({ "ci/tracking.config.yaml": "repos: [{ path: ../app }]\n" });
     const { deps } = fakeDeps([finding("warning", "signup")]);
     expect((await run(["--config", "ci/tracking.config.yaml", "--out", "audit.sarif"], deps, dir)).code).toBe(0);
-    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), { anchorFile: "ci/tracking.config.yaml", repoRoots: { app: "app" } });
+    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), { version: VERSION, anchorFile: "ci/tracking.config.yaml", repoRoots: { app: "app" } });
   });
 
   it("resolves SARIF paths against the git checkout around the working directory, not the directory itself", async () => {
@@ -399,14 +400,15 @@ describe("audit command", () => {
     const { deps } = fakeDeps([finding("warning", "signup")]);
     // Run from a subfolder, as when calling the CLI from a package inside a monorepo.
     expect((await run(["--config", "tracking.config.yaml", "--out", "../audit.sarif"], deps, path.join(dir, "ci"))).code).toBe(0);
-    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), { anchorFile: "ci/tracking.config.yaml", repoRoots: { app: "app" } });
+    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), { version: VERSION, anchorFile: "ci/tracking.config.yaml", repoRoots: { app: "app" } });
   });
 
-  it("takes --sarif-root, and gives repos and a config outside it absolute file URIs", async () => {
+  it("takes --sarif-root, and marks repos and a config outside it", async () => {
     const dir = await project({ "ci/tracking.config.yaml": "repos: [{ path: ../app }, { name: lib, path: ../ci/lib }]\n", "ci/lib/x.ts": "" });
     const { deps } = fakeDeps([finding("warning", "signup")]);
     expect((await run(["--config", "ci/tracking.config.yaml", "--format", "sarif", "--sarif-root", "app"], deps, dir)).code).toBe(0);
     expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), {
+      version: VERSION,
       anchorFile: { uri: pathToFileURL(path.join(dir, "ci/tracking.config.yaml")).href },
       repoRoots: { app: "" },
       repoUris: { lib: pathToFileURL(path.join(dir, "ci/lib")).href },
@@ -421,7 +423,7 @@ describe("audit command", () => {
     await symlink(dir, link);
     const { deps } = fakeDeps([finding("warning", "signup")]);
     expect((await run(["--format", "sarif", "--sarif-root", link], deps, dir)).code).toBe(0);
-    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), { anchorFile: "tracking.config.yaml", repoRoots: { app: "app" } });
+    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), { version: VERSION, anchorFile: "tracking.config.yaml", repoRoots: { app: "app" } });
   });
 
   it("anchors SARIF results without call sites at their plan entry and their destination in the config", async () => {
@@ -446,6 +448,7 @@ describe("audit command", () => {
     const { deps } = fakeDeps([notSent, finding("warning", "signup")]);
     expect((await run(["--format", "sarif"], deps, dir)).code).toBe(0);
     expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), {
+      version: VERSION,
       anchorFile: "tracking.config.yaml",
       anchorLines: { posthog: 4 },
       planFile: { path: "plan.yaml" },

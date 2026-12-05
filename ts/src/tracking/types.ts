@@ -267,7 +267,8 @@ export interface AuditConfig {
   }[];
   /**
    * Destination names are compared case-insensitively across code, plan, config and observed data.
-   * SDKs recognised in code report posthog, segment, rudderstack, mixpanel, amplitude, ga4 and heap.
+   * SDKs recognised in code report posthog, segment, rudderstack, mixpanel, amplitude, ga4, heap, gtm,
+   * firebase, snowplow, braze and vercel.
    * `ignoreEvents` lists events the destination's SDK sends by itself (beyond the built-in list for
    * each vendor, see `autoEvents`), which the data rules then never report as not sent by code.
    */

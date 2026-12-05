@@ -24,9 +24,7 @@ const fingerprints = z.array(z.string().min(1));
  */
 export function applyBaseline(report: AuditReport, baseline: AuditReport | readonly string[]): AuditReport {
   const current = parseReport(report);
-  const { fingerprints, filtered } = Array.isArray(baseline)
-    ? { fingerprints: parseFingerprints(baseline), filtered: 0 }
-    : baselineFingerprints(baseline);
+  const { fingerprints, filtered } = baselineFingerprints(baseline);
   const known = new Set(fingerprints);
   const findings = current.findings.filter((f) => f.fingerprint === undefined || !known.has(f.fingerprint));
   const bySeverity: Record<Finding["severity"], number> = { error: 0, warning: 0, info: 0 };
@@ -53,8 +51,25 @@ function parseFingerprints(list: unknown): string[] {
   throw new UserError(`Invalid baseline: [${issue.path.join("][")}]: ${issue.message}; expected a JSON report or a list of fingerprints`);
 }
 
-/** The fingerprints of a baseline report, and how many findings its own baseline left out of it. */
+/**
+ * Check that `value` (parsed JSON) can be passed to {@link applyBaseline}: a report whose findings all
+ * carry fingerprints, or a list of fingerprints. Throws the `UserError` applyBaseline would, so a bad
+ * baseline can be rejected before the audit runs.
+ */
+export function parseBaseline(value: unknown): AuditReport | string[] {
+  if (Array.isArray(value)) return parseFingerprints(value);
+  return baselineReport(value);
+}
+
+/** The fingerprints of a baseline, and how many findings a baseline report's own baseline left out of it. */
 function baselineFingerprints(value: unknown): { fingerprints: string[]; filtered: number } {
+  if (Array.isArray(value)) return { fingerprints: parseFingerprints(value), filtered: 0 };
+  const previous = baselineReport(value);
+  return { fingerprints: previous.findings.map((f) => f.fingerprint!), filtered: previous.suppressed?.byBaseline ?? 0 };
+}
+
+/** A baseline report, checked to be one and to carry a fingerprint on every finding. */
+function baselineReport(value: unknown): AuditReport {
   let previous: AuditReport;
   try {
     previous = parseReport(value);
@@ -69,5 +84,5 @@ function baselineFingerprints(value: unknown): { fingerprints: string[]; filtere
         "Write a new baseline with `engineer-your-data audit --format json`.",
     );
   }
-  return { fingerprints: previous.findings.map((f) => f.fingerprint!), filtered: previous.suppressed?.byBaseline ?? 0 };
+  return previous;
 }
