@@ -80,6 +80,115 @@ Real exports are rarely clean. CSV files are read with options adapted to each f
 
 Excel support uses DuckDB's `excel` extension, downloaded once in the background on first start; startup never waits on the network for more than a few seconds. Every other format works offline.
 
+## Tracking audit
+
+Product analytics drifts. Events get renamed in code but not in the tracking plan, properties change type, calls ship that nobody planned, and dashboards break without anyone noticing. `engineer-your-data audit` compares three things and reports where they disagree:
+
+- **Code:** tracking calls in your repos. Direct SDK calls (PostHog, Segment, RudderStack, Mixpanel, Amplitude, GA4 `gtag`) are found automatically, along with your own wrappers around them and event names kept in constants such as `EVENTS.SIGNED_UP`. Files are parsed as text; nothing in your repos is executed or installed.
+- **Plan** (optional): your tracking plan as YAML, or an Avo, Segment Protocols, Amplitude or Mixpanel Lexicon export.
+- **Data** (optional): raw events exported from your analytics tools, read with the sandboxed DuckDB engine.
+
+| Compares | Finds |
+|---|---|
+| Code alone | Names that break the naming style (configured, or inferred from most of your events); near-duplicate names such as `Signup Completed` and `Sign Up Completed`; call sites of one event sending different properties; event names that can't be resolved statically |
+| Code and plan | Events sent but not planned; planned events no code sends; properties not in the plan, required properties missing, literal values of the wrong type |
+| Plan, code and data | Planned events that never arrived; events that arrive but no code sends; properties arriving with mixed or unexpected types |
+
+### Configure
+
+`npx engineer-your-data audit init` writes a `tracking.config.yaml` whose comments explain every option. The smallest config scans the current folder:
+
+```yaml
+repos:
+  - path: .
+```
+
+A fuller one:
+
+```yaml
+repos:
+  - { name: web, path: apps/web, exclude: ["**/legacy/**"] }
+  - { name: api, path: ../api }
+wrappers:                      # only for functions the audit can't discover on its own
+  - callee: analytics.logEvent
+    event: { arg: 0 }          # argument with the event name; { arg: 0, property: type } for logEvent({ type: ... })
+    properties: { arg: 1 }
+plan:
+  file: tracking-plan.yaml     # format is detected; set format: avo | segment-protocols | amplitude | mixpanel-lexicon | yaml
+observed:
+  - { destination: posthog, format: posthog, source: exports/posthog/*.json }
+destinations:
+  posthog:
+    transforms: [{ type: drop_properties_equal_to, field: user_id }]
+naming: Title Case             # inferred from your events when omitted
+includeTests: false            # the default; tests often send fake events
+```
+
+Paths are relative to the config file. Observed exports must be inside the config file's folder, the only place the audit's DuckDB engine may read. Unknown or misspelt options are errors, each reported with the field it's in.
+
+### Run it
+
+```bash
+npx engineer-your-data audit                                    # Markdown report on stdout
+npx engineer-your-data audit --format json --out audit.json
+npx engineer-your-data audit --out audit.sarif --out audit.md   # several formats in one run
+npx engineer-your-data audit --config ci/tracking.yaml --fail-on warning
+```
+
+| Option | Default | |
+|---|---|---|
+| `--config <file>` | `./tracking.config.yaml` | The audit config |
+| `--format <format>` | `markdown`, or from the `--out` extension | `markdown`, `json` or `sarif` |
+| `--out <file>` | stdout | Write the report to a file; repeat for several formats |
+| `--fail-on <level>` | `error` | `error`, `warning` or `never` |
+
+Exit codes: `0` passed, `1` findings at or above `--fail-on`, `2` the audit could not run (bad usage, an invalid config, unreadable input).
+
+### GitHub Action
+
+Runs the audit on every pull request: findings appear as code scanning annotations on the changed lines, the report goes to the job summary, and one pull request comment is created and then updated on each push.
+
+```yaml
+name: Tracking audit
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write   # upload findings to code scanning
+  pull-requests: write     # comment on pull requests
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: h-uzefa/engineer-your-data-mcp@main   # pin a release tag or commit SHA
+        with:
+          config: tracking.config.yaml   # default
+          fail-on: error                 # error | warning | never
+          comment: true                  # pull request comment
+          version: latest                # engineer-your-data version from npm; pin it for reproducible runs
+```
+
+Code scanning is available on public repositories and on private ones with GitHub Advanced Security. Pull requests from forks get a read-only token, so they get the job summary but no comment. The action's outputs are `exit-code`, `markdown-file` and `sarif-file`.
+
+### From your assistant (MCP)
+
+The server exposes the same audit as two read-only tools:
+
+| Tool | What it does |
+|---|---|
+| `find_tracking_calls` | Where events are sent: file and line, wrapper chain, destinations and properties. Filter by `event` (e.g. `Signed Up`, `EVENTS.SIGNED_UP`, `checkout*`) or `file` |
+| `audit_tracking` | The full audit: summary plus findings, most severe first, each with evidence and a suggested fix |
+
+Both take `config`, a workspace-relative path to the audit config (default `tracking.config.yaml`). Every path the config names (repos, plan, observed exports) must resolve inside the workspace, and observed sources may also be session tables created with `save_as`. Ask things like:
+
+- "Where do we track `Checkout Completed`, and with which properties?"
+- "Audit our tracking against the plan and fix the errors in the code."
+
 ## Migrating from the Python package (0.1.x)
 
 The Python server passed whole datasets through tool arguments. This version passes references, so it handles large files without filling the context window. Tool mapping:

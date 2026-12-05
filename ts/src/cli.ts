@@ -6,20 +6,35 @@ import { DataEngine } from "./engine/engine.js";
 import { UserError, Workspace } from "./engine/workspace.js";
 import { log } from "./log.js";
 import { VERSION, createServer } from "./server.js";
+import { runAuditCommand } from "./tracking/index.js";
 
 const HELP = `engineer-your-data ${VERSION}
 MCP server (stdio) giving AI assistants a sandboxed DuckDB engine over a data workspace.
 
 Usage: engineer-your-data [--workspace <dir>] [--query-timeout <seconds>] [--memory-limit <size>]
+       engineer-your-data audit [--config <file>] [--format markdown|json|sarif] [--out <file>] [--fail-on error|warning|never]
+       engineer-your-data audit init
 
   --workspace <dir>          Directory the server may read and write (default: $WORKSPACE_PATH, else the current directory)
   --query-timeout <seconds>  Cancel any single query that runs longer than this (default: 120)
   --memory-limit <size>      Memory DuckDB may use before spilling to disk, e.g. 4GB (default: half of system memory)
   --version                  Print the version
   --help                     Show this help
+
+  audit                      Check product analytics tracking in code against the tracking plan and exported
+                             events, for local use or CI. See: engineer-your-data audit --help
 `;
 
 async function main(argv: string[]): Promise<void> {
+  if (argv[0] === "audit") {
+    // exitCode rather than exit() so piped stdout is flushed first.
+    process.exitCode = await runAuditCommand(argv.slice(1), {
+      cwd: process.cwd(),
+      stdout: (text) => process.stdout.write(text),
+      stderr: (text) => process.stderr.write(text),
+    });
+    return;
+  }
   if (argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write(HELP);
     return;

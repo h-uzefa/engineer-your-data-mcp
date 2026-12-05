@@ -1,0 +1,115 @@
+name: Tracking audit (engineer-your-data)
+description: Check product analytics tracking in code against the tracking plan and exported events. Annotates findings and comments on pull requests.
+branding:
+  icon: activity
+  color: blue
+
+inputs:
+  config:
+    description: Path to the audit config, relative to the repository root. Create one with `npx engineer-your-data audit init`.
+    default: tracking.config.yaml
+  fail-on:
+    description: "Fail when a finding is at least this severe: error, warning or never."
+    default: error
+  comment:
+    description: On pull requests, create or update one comment with the report (true or false).
+    default: "true"
+  version:
+    description: engineer-your-data version to run from npm, e.g. 0.3.0. Pin it for reproducible results.
+    default: latest
+
+outputs:
+  exit-code:
+    description: The audit's exit code. 0 passed, 1 findings at or above fail-on, 2 the audit could not run.
+    value: ${{ steps.audit.outputs.exit-code }}
+  markdown-file:
+    description: Path to the Markdown report.
+    value: ${{ steps.audit.outputs.markdown-file }}
+  sarif-file:
+    description: Path to the SARIF report.
+    value: ${{ steps.audit.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 22
+
+    - name: Run the tracking audit
+      id: audit
+      shell: bash
+      # Inputs reach scripts only through env, never interpolated into the script.
+      env:
+        CONFIG: ${{ inputs.config }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        out="$RUNNER_TEMP/tracking-audit"
+        mkdir -p "$out"
+        echo "markdown-file=$out/report.md" >> "$GITHUB_OUTPUT"
+        echo "sarif-file=$out/report.sarif" >> "$GITHUB_OUTPUT"
+        set +e
+        npx --yes "engineer-your-data@$VERSION" audit --config "$CONFIG" --fail-on "$FAIL_ON" \
+          --out "$out/report.sarif" --out "$out/report.md"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ "$code" -ge 2 ]; then
+          echo "::error title=Tracking audit::The audit could not run (exit code $code). See the error above."
+          exit "$code"
+        fi
+        cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload SARIF to code scanning
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ steps.audit.outputs.sarif-file }}
+        category: tracking-audit
+
+    - name: Comment on the pull request
+      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPORT: ${{ steps.audit.outputs.markdown-file }}
+        REPO: ${{ github.repository }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        PR: ${{ github.event.pull_request.number }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        if [ "$HEAD_REPO" != "$REPO" ]; then
+          echo "::notice title=Tracking audit::Pull requests from forks get a read-only token, so the report is in the job summary instead of a comment."
+          exit 0
+        fi
+        marker='<!-- engineer-your-data:tracking-audit -->'
+        body="$RUNNER_TEMP/tracking-audit/comment.md"
+        size=$(wc -c < "$REPORT" | tr -d ' ')
+        {
+          echo "$marker"
+          # GitHub rejects comments longer than 65,536 characters.
+          if [ "$size" -gt 60000 ]; then
+            LC_ALL=C awk -v max=60000 '{ n += length($0) + 1; if (n > max) exit; print }' "$REPORT"
+            printf '\n\n_Report truncated. The full report is in the [job summary](%s)._\n' "$RUN_URL"
+          else
+            cat "$REPORT"
+          fi
+        } > "$body"
+        # One comment per pull request, found by its hidden marker and updated on each run.
+        ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq ".[] | select(.body | startswith(\"$marker\")) | .id")
+        id="${ids%%$'\n'*}"
+        if [ -n "$id" ]; then
+          gh api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$body" > /dev/null
+        else
+          gh api --method POST "repos/$REPO/issues/$PR/comments" -F "body=@$body" > /dev/null
+        fi
+
+    - name: Fail on findings
+      if: steps.audit.outputs.exit-code != '0'
+      shell: bash
+      env:
+        CODE: ${{ steps.audit.outputs.exit-code }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        echo "::error title=Tracking audit::Found tracking issues at or above '$FAIL_ON'. See the report in the job summary."
+        exit "$CODE"
