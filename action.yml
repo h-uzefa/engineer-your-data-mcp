@@ -14,9 +14,20 @@ inputs:
   comment:
     description: On pull requests, create or update one comment with the report (true or false).
     default: "true"
+  baseline:
+    description: >-
+      Which findings to report. auto (the default): on pull requests the base branch is audited too, and only
+      findings the pull request adds are reported, commented and can fail the run; on other events every finding
+      counts. none: every finding counts. Or the path of a JSON report (`audit --format json`, see the json-file
+      output) whose findings are left out.
+    default: auto
   upload-sarif:
-    description: Upload findings to GitHub code scanning so they show as annotations (true or false). Private repositories need GitHub Code Security for this; set false if yours doesn't have it.
-    default: "true"
+    description: >-
+      Upload findings to GitHub code scanning, which shows them as annotations: auto, true or false. auto (the
+      default) uploads, and when code scanning is unavailable (a private repository without GitHub Code Security,
+      a pull request from a fork, a job without `security-events: write`) skips with a notice; true fails the run
+      instead; false never uploads.
+    default: auto
   version:
     description: >-
       engineer-your-data version to run from npm, e.g. 0.3.0. Leave empty (the default) to build and run the
@@ -34,10 +45,39 @@ outputs:
   sarif-file:
     description: Path to the SARIF report.
     value: ${{ steps.audit.outputs.sarif-file }}
+  json-file:
+    description: Path to the JSON report, whose findings carry the fingerprints a later run's `baseline` matches.
+    value: ${{ steps.audit.outputs.json-file }}
 
 runs:
   using: composite
   steps:
+    - name: Check the inputs
+      shell: bash
+      env:
+        FAIL_ON: ${{ inputs.fail-on }}
+        COMMENT: ${{ inputs.comment }}
+        UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        BASELINE: ${{ inputs.baseline }}
+      run: |
+        bad=0
+        check() {
+          case " $3 " in
+            *" $2 "*) ;;
+            *) echo "::error title=Tracking audit::Input $1 must be one of: $3 (got '$2')."; bad=1 ;;
+          esac
+        }
+        check fail-on "$FAIL_ON" "error warning never"
+        check comment "$COMMENT" "true false"
+        check upload-sarif "$UPLOAD_SARIF" "auto true false"
+        if [ -z "$BASELINE" ]; then
+          echo "::error title=Tracking audit::Input baseline must be auto, none or the path of a JSON report."
+          bad=1
+        fi
+        if [ "$bad" -ne 0 ]; then
+          exit 2
+        fi
+
     - uses: actions/setup-node@v7
       with:
         node-version: 22
@@ -53,6 +93,54 @@ runs:
           npm run build --silent
         fi
 
+    - name: Audit the base branch
+      id: base
+      if: inputs.baseline == 'auto' && github.event_name == 'pull_request'
+      shell: bash
+      # Inputs reach scripts only through env, never interpolated into the script.
+      env:
+        CONFIG: ${{ inputs.config }}
+        VERSION: ${{ inputs.version }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+      run: |
+        # Findings the base branch already has become the baseline of the head audit,
+        # so the pull request is judged only on the findings it adds.
+        skip() {
+          echo "::notice title=Tracking audit::$1 Every finding is reported."
+          exit 0
+        }
+        if ! top=$(git rev-parse --show-toplevel 2>/dev/null); then
+          skip "The working directory is not a git checkout, so the base branch can't be audited."
+        fi
+        prefix=$(git rev-parse --show-prefix)
+        # actions/checkout fetches one commit by default; fetch the base commit next to it.
+        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null && ! git fetch --no-tags --quiet --depth=1 origin "$BASE_SHA"; then
+          skip "Could not fetch the base commit of $BASE_REF ($BASE_SHA)."
+        fi
+        out=$(mktemp -d "$RUNNER_TEMP/tracking-audit-base.XXXXXX")
+        tree="$out/checkout"
+        # A separate worktree, so the head checkout is never touched.
+        git worktree add --detach --quiet "$tree" "$BASE_SHA"
+        trap 'git -C "$top" worktree remove --force "$tree" > /dev/null 2>&1 || true' EXIT
+        if [ ! -f "$tree/$prefix$CONFIG" ]; then
+          skip "$BASE_REF has no $CONFIG yet, so every finding is new."
+        fi
+        if [ -n "$VERSION" ]; then
+          cli=(npx --yes "engineer-your-data@$VERSION")
+        else
+          cli=(node "$GITHUB_ACTION_PATH/ts/dist/cli.js")
+        fi
+        set +e
+        (cd "$tree/$prefix" && "${cli[@]}" audit --config "$CONFIG" --format json --out "$out/base.json" --fail-on never < /dev/null)
+        code=$?
+        set -e
+        if [ "$code" -ne 0 ] || [ ! -s "$out/base.json" ]; then
+          echo "::warning title=Tracking audit::Auditing $BASE_REF failed (exit code $code; see the output above), so every finding is reported."
+          exit 0
+        fi
+        echo "file=$out/base.json" >> "$GITHUB_OUTPUT"
+
     - name: Run the tracking audit
       id: audit
       shell: bash
@@ -61,11 +149,14 @@ runs:
         CONFIG: ${{ inputs.config }}
         FAIL_ON: ${{ inputs.fail-on }}
         VERSION: ${{ inputs.version }}
+        BASELINE: ${{ inputs.baseline }}
+        BASE_FILE: ${{ steps.base.outputs.file }}
       run: |
         # A fresh folder per run, so a second run in the same job (another config) never sees stale reports.
         out=$(mktemp -d "$RUNNER_TEMP/tracking-audit.XXXXXX")
         echo "markdown-file=$out/report.md" >> "$GITHUB_OUTPUT"
         echo "sarif-file=$out/report.sarif" >> "$GITHUB_OUTPUT"
+        echo "json-file=$out/report.json" >> "$GITHUB_OUTPUT"
         if [ -n "$VERSION" ]; then
           cli=(npx --yes "engineer-your-data@$VERSION")
           source="engineer-your-data@$VERSION from npm"
@@ -73,10 +164,24 @@ runs:
           cli=(node "$GITHUB_ACTION_PATH/ts/dist/cli.js")
           source="the action's source"
         fi
+        baseline=()
+        case "$BASELINE" in
+          auto)
+            if [ -n "$BASE_FILE" ]; then
+              baseline=(--baseline "$BASE_FILE")
+              echo "baseline=base" >> "$GITHUB_OUTPUT"
+            fi
+            ;;
+          none) ;;
+          *)
+            baseline=(--baseline "$BASELINE")
+            echo "baseline=file" >> "$GITHUB_OUTPUT"
+            ;;
+        esac
         set +e
         # SARIF paths are relative to the checkout, which code scanning resolves them against.
-        "${cli[@]}" audit --config "$CONFIG" --fail-on "$FAIL_ON" --sarif-root "${GITHUB_WORKSPACE:-$PWD}" \
-          --out "$out/report.sarif" --out "$out/report.md" < /dev/null
+        "${cli[@]}" audit --config "$CONFIG" --fail-on "$FAIL_ON" --sarif-root "${GITHUB_WORKSPACE:-$PWD}" "${baseline[@]}" \
+          --out "$out/report.sarif" --out "$out/report.md" --out "$out/report.json" < /dev/null
         code=$?
         set -e
         if [ "$code" -lt 2 ] && { [ ! -s "$out/report.md" ] || [ ! -s "$out/report.sarif" ]; }; then
@@ -94,12 +199,21 @@ runs:
         cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Upload SARIF to code scanning
-      if: inputs.upload-sarif == 'true'
+      id: upload
+      if: inputs.upload-sarif != 'false'
+      # With auto, a repository or token without code scanning skips the upload (see the next step) instead of failing.
+      continue-on-error: ${{ inputs.upload-sarif == 'auto' }}
       uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: ${{ steps.audit.outputs.sarif-file }}
         # Per config: a later upload in the same category replaces the earlier one.
         category: tracking-audit/${{ inputs.config }}
+
+    - name: Explain a skipped upload
+      if: steps.upload.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::notice title=Tracking audit::Findings were not uploaded to code scanning, which is unavailable here: private repositories need GitHub Code Security, pull requests from forks get a read-only token, and the job needs 'permissions: security-events: write'. The report is in the job summary. Set upload-sarif to false to skip the upload, or true to fail the run when it fails."
 
     - name: Comment on the pull request
       if: inputs.comment == 'true' && github.event_name == 'pull_request'
@@ -108,6 +222,8 @@ runs:
         GH_TOKEN: ${{ github.token }}
         CONFIG: ${{ inputs.config }}
         REPORT: ${{ steps.audit.outputs.markdown-file }}
+        BASELINE_USED: ${{ steps.audit.outputs.baseline }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
         REPO: ${{ github.repository }}
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         PR: ${{ github.event.pull_request.number }}
@@ -124,6 +240,9 @@ runs:
         size=$(wc -c < "$REPORT" | tr -d ' ')
         {
           echo "$marker"
+          if [ "$BASELINE_USED" = "base" ]; then
+            printf '_Only findings this pull request adds are listed; those already on `%s` are left out._\n\n' "$BASE_REF"
+          fi
           # GitHub rejects comments longer than 65,536 characters.
           if [ "$size" -gt 60000 ]; then
             LC_ALL=C awk -v max=60000 '{ n += length($0) + 1; if (n > max) exit; print }' "$REPORT"
@@ -132,7 +251,7 @@ runs:
             cat "$REPORT"
           fi
         } > "$body"
-        # One comment per pull request and config, found by its hidden marker and updated on each run.
+        # One comment per pull request and config, found by its hidden marker and updated in place on each run.
         ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq ".[] | select(.body | startswith(\"$marker\")) | .id")
         id="${ids%%$'\n'*}"
         if [ -n "$id" ]; then
@@ -147,6 +266,12 @@ runs:
       env:
         CODE: ${{ steps.audit.outputs.exit-code }}
         FAIL_ON: ${{ inputs.fail-on }}
+        BASELINE_USED: ${{ steps.audit.outputs.baseline }}
       run: |
-        echo "::error title=Tracking audit::Found tracking issues at or above '$FAIL_ON'. See the report in the job summary."
+        # The job's result is the head audit's exit code.
+        if [ -n "$BASELINE_USED" ]; then
+          echo "::error title=Tracking audit::Found new tracking issues at or above '$FAIL_ON' (findings in the baseline are left out). See the report in the job summary."
+        else
+          echo "::error title=Tracking audit::Found tracking issues at or above '$FAIL_ON'. See the report in the job summary."
+        fi
         exit "$CODE"

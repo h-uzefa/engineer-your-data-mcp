@@ -29,6 +29,12 @@ export interface EngineOptions {
   queryTimeoutMs?: number;
   /** DuckDB memory_limit, e.g. "4GB". Default: half of system memory. Larger work spills to disk. */
   memoryLimit?: string;
+  /**
+   * Load DuckDB's excel extension so .xlsx files can be read (default true). Its first use downloads
+   * the extension; false never loads or downloads it, so the engine stays off the network, and
+   * reading an .xlsx file fails with an explanation.
+   */
+  excel?: boolean;
 }
 
 export const TABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
@@ -77,6 +83,8 @@ const INTEGER_TYPES = new Set<DuckDBTypeId>([
 export class DataEngine {
   private queue: Promise<unknown> = Promise.resolve();
   private excelUnavailable?: string;
+  /** Opened with `excel: false`: the extension is never loaded or downloaded. */
+  private excelOff = false;
   private readonly csvCache = new Map<string, CsvOptions>();
   private closed = false;
 
@@ -95,7 +103,8 @@ export class DataEngine {
     try {
       conn = await instance.connect();
       const engine = new DataEngine(workspace, instance, conn, scratchDir, options.queryTimeoutMs ?? 120_000);
-      await engine.loadExcel();
+      if (options.excel ?? true) await engine.loadExcel();
+      else engine.excelOff = true;
       const memoryLimit = options.memoryLimit ?? `${Math.floor(os.totalmem() / 2 / 1024 / 1024)}MB`;
       await conn.run(`SET memory_limit = ${literal(memoryLimit)}`);
       await conn.run(`SET temp_directory = ${literal(path.join(scratchDir, "spill"))}`);
@@ -282,6 +291,12 @@ export class DataEngine {
   }
 
   requireExcel(): void {
+    if (this.excelOff) {
+      throw new UserError(
+        "Excel files are not read here: this engine runs without DuckDB's excel extension, so it never downloads anything. " +
+          "Save the sheet as CSV (or JSON or Parquet) and read that instead.",
+      );
+    }
     if (this.excelUnavailable) {
       throw new UserError(
         `Excel support is unavailable: ${this.excelUnavailable}. ` +
