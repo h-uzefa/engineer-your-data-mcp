@@ -16,7 +16,9 @@ const SKIPPED_DIRS = new Set(["node_modules", "dist", "build", "coverage", "out"
  * what was left out is counted rather than silent. An `include` glob naming such a folder has it read.
  */
 const VENDORED_DIRS = ["vendor", "third_party", "third-party", "public/libraries"];
-const VENDORED_NAME = /(?:@v?\d+(?:\.\d+)+|-v?\d+\.\d+\.\d+)(?:[.-][\w-]+)*\.[cm]?js$|[.-]min\.[cm]?js$/;
+// Each suffix after the version (`.slim`, `-beta`, `.1`) is a separator and word characters only, so a name splits one
+// way: `[\w-]+` would let every `-a` of `x-1.2.3-a-a-a...` end a suffix or not, and testing a name take exponential time.
+const VENDORED_NAME = /(?:@v?\d+(?:\.\d+)+|-v?\d+\.\d+\.\d+)(?:[.-]\w+)*\.[cm]?js$|[.-]min\.[cm]?js$/;
 /** The `skipped` reason of a vendored file. */
 export const VENDORED = "vendored bundle";
 export const SOURCE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"];

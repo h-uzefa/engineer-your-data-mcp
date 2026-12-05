@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { candidateWrappers, extractCalls, extractCallsWithDiagnostics, type ExtractResult } from "../../src/tracking/extract/index.js";
 import { listRepoFiles } from "../../src/tracking/extract/files.js";
+import { mentionsAnalyticsRequest } from "../../src/tracking/extract/sdks.js";
 import type { AuditConfig, RepoCoverage, TrackingCall } from "../../src/tracking/types.js";
 
 let tmp: string;
@@ -180,6 +181,163 @@ describe("layered publishers, found without declared wrappers", () => {
     expect(r.calls[0]!.destinations).toEqual(["posthog"]);
   });
 
+  it("applies that guard to TypeScript enums only: a constant object's type takes any of its values", async () => {
+    // `AppEvent` is a constant object spreading the groups, and a type of the same name: `AuthEvents.SIGNED_UP` fits it.
+    const r = await extract("const-object-type", {
+      app: {
+        "src/events.ts": [
+          `export const AuthEvents = { SIGNED_UP: "Signed Up" } as const;`,
+          `export const BillingEvents = { PAID: "Paid" } as const;`,
+          `export const AppEvent = { ...AuthEvents, ...BillingEvents } as const;`,
+          `export type AppEvent = (typeof AppEvent)[keyof typeof AppEvent];`,
+          `export enum Other { X = "x" }`,
+        ].join("\n"),
+        "src/analytics.ts": [
+          `import posthog from "posthog-js";`,
+          `import { AppEvent } from "./events";`,
+          `export class Analytics { trackEvent(event: AppEvent, props?: object) { posthog.capture(event, props); } }`,
+        ].join("\n"),
+        "src/use.ts": [
+          `import { AuthEvents, AppEvent } from "./events";`,
+          `declare const ctx: any;`,
+          `ctx.analytics.trackEvent(AuthEvents.SIGNED_UP, { a: 1 });`,
+          `ctx.analytics.trackEvent(AppEvent.PAID, { a: 1 });`,
+        ].join("\n"),
+      },
+    });
+    expect(sites(r)).toEqual([
+      ["src/use.ts", "Signed Up"],
+      ["src/use.ts", "Paid"],
+    ]);
+  });
+
+  it("finds a dispatcher fanning an event object out to sinks of an interface type (not the processor shape)", async () => {
+    const r = await extract("dispatcher", {
+      app: {
+        "lib/telemetry/sink.ts": [
+          `export interface TrackPayload { name: string; props?: Record<string, unknown> }`,
+          `export interface Sink { send(e: TrackPayload): void }`,
+        ].join("\n"),
+        "lib/telemetry/segment-sink.ts": [
+          `import { AnalyticsBrowser } from "@segment/analytics-next";`,
+          `import type { Sink, TrackPayload } from "./sink";`,
+          `const segment = AnalyticsBrowser.load({ writeKey: "x" });`,
+          `export class SegmentSink implements Sink { send(e: TrackPayload) { segment.track(e.name, e.props); } }`,
+        ].join("\n"),
+        "lib/telemetry/console-sink.ts": [
+          `import type { Sink, TrackPayload } from "./sink";`,
+          `export class ConsoleSink implements Sink { send(e: TrackPayload) { console.debug(e.name); } }`,
+        ].join("\n"),
+        "lib/telemetry/dispatcher.ts": [
+          `import type { Sink } from "./sink";`,
+          `export class Dispatcher {`,
+          `  private readonly sinks: ReadonlyArray<Sink>;`,
+          `  constructor(sinks: Sink[]) { this.sinks = sinks; }`,
+          `  dispatch(name: string, props?: Record<string, unknown>) {`,
+          `    const payload = { name, props };`,
+          `    this.sinks.forEach((s) => s.send(payload));`,
+          `  }`,
+          `}`,
+        ].join("\n"),
+        "lib/telemetry/index.ts": [
+          `import { Dispatcher } from "./dispatcher";`,
+          `import { SegmentSink } from "./segment-sink";`,
+          `import { ConsoleSink } from "./console-sink";`,
+          `const dispatcher = new Dispatcher([new ConsoleSink(), new SegmentSink()]);`,
+          `export function emit(name: string, props?: Record<string, unknown>) { dispatcher.dispatch(name, props); }`,
+        ].join("\n"),
+        "features/checkout.ts": [`import { emit } from "../lib/telemetry";`, `export function done() { emit("Checkout Completed", { total: 3 }); }`].join("\n"),
+        // An abstract base class, and a Map of its subclasses iterated with `.values()`.
+        "src/destinations/base.ts": `export abstract class Destination { abstract record(event: string, attrs: object): Promise<void> }\n`,
+        "src/destinations/mixpanel.ts": [
+          `import mixpanel from "mixpanel-browser";`,
+          `import { Destination } from "./base";`,
+          `export class MixpanelDestination extends Destination { async record(event: string, attrs: object) { mixpanel.track(event, attrs); } }`,
+        ].join("\n"),
+        "src/router.ts": [
+          `import type { Destination } from "./destinations/base";`,
+          `export class Router {`,
+          `  private readonly destinations = new Map<string, Destination>();`,
+          `  register(id: string, d: Destination) { this.destinations.set(id, d); }`,
+          `  async route(event: string, attrs: object = {}) {`,
+          `    for (const d of this.destinations.values()) await d.record(event, attrs);`,
+          `  }`,
+          `}`,
+          `export const router = new Router();`,
+        ].join("\n"),
+        "src/pages/settings.ts": [`import { router } from "../router";`, `export const save = () => router.route("Settings Saved", { tab: "general" });`].join("\n"),
+      },
+    });
+    expect(r.calls.map((c) => [c.location.file, nameOf(c), c.via, c.destinations, c.properties.map((p) => p.name)])).toEqual([
+      ["features/checkout.ts", "Checkout Completed", ["emit", "Dispatcher.dispatch", "SegmentSink.send"], ["segment"], ["total"]],
+      ["src/pages/settings.ts", "Settings Saved", ["Router.route", "MixpanelDestination.record"], ["mixpanel"], ["tab"]],
+    ]);
+  });
+
+  it("settles composites that dispatch to each other through their interface on the implementation that sends", async () => {
+    // FanOut and Filter each hold processors of the interface they implement: either could pick the other, round after round.
+    const r = await extract("composites", {
+      app: {
+        "src/types.ts": `export interface EventProcessor { processEvent(event: string, props?: object): void }\n`,
+        "src/fanout.ts": [
+          `import type { EventProcessor } from "./types";`,
+          `export class FanOut implements EventProcessor {`,
+          `  constructor(private readonly children: EventProcessor[]) {}`,
+          `  processEvent(event: string, props?: object) { for (const c of this.children) c.processEvent(event, props); }`,
+          `}`,
+        ].join("\n"),
+        "src/filter.ts": [
+          `import type { EventProcessor } from "./types";`,
+          `export class Filter implements EventProcessor {`,
+          `  constructor(private readonly inner: EventProcessor) {}`,
+          `  processEvent(event: string, props?: object) { if (event) this.inner.processEvent(event, props); }`,
+          `}`,
+        ].join("\n"),
+        "src/posthog.ts": [
+          `import posthog from "posthog-js";`,
+          `import type { EventProcessor } from "./types";`,
+          `export class PosthogProcessor implements EventProcessor { processEvent(event: string, props?: object) { posthog.capture(event, props); } }`,
+        ].join("\n"),
+        "src/index.ts": [
+          `import { FanOut } from "./fanout";`,
+          `import { Filter } from "./filter";`,
+          `import { PosthogProcessor } from "./posthog";`,
+          `const root = new FanOut([new Filter(new PosthogProcessor())]);`,
+          `export function publish(event: string, props?: object) { root.processEvent(event, props); }`,
+          `publish("Signed Up", { a: 1 });`,
+        ].join("\n"),
+      },
+    });
+    expect(r.diagnostics.warnings).toEqual([]);
+    expect(r.calls.map((c) => [nameOf(c), c.via, c.destinations])).toEqual([
+      ["Signed Up", ["publish", "FanOut.processEvent", "PosthogProcessor.processEvent"], ["posthog"]],
+    ]);
+  });
+
+  it("still takes the nearest implementation of an interface, however many steps it takes to send", async () => {
+    const r = await extract("nearest-implementation", {
+      app: {
+        "shared/telemetry.ts": `export interface Telemetry { track(name: string, props?: object): void }\n`,
+        "web/telemetry.ts": [
+          `import posthog from "posthog-js";`,
+          `import type { Telemetry } from "../shared/telemetry";`,
+          `function send(name: string, props?: object) { posthog.capture(name, props); }`,
+          `export class WebTelemetry implements Telemetry { track(name: string, props?: object) { send(name, props); } }`,
+        ].join("\n"),
+        "api/telemetry.ts": [
+          `import mixpanel from "mixpanel-browser";`,
+          `import type { Telemetry } from "../shared/telemetry";`,
+          `export class ApiTelemetry implements Telemetry { track(name: string, props?: object) { mixpanel.track(name, props); } }`,
+        ].join("\n"),
+        "web/page.ts": [
+          `import type { Telemetry } from "../shared/telemetry";`,
+          `export class Page { constructor(private readonly telemetry: Telemetry) {} open() { this.telemetry.track("Page Opened"); } }`,
+        ].join("\n"),
+      },
+    });
+    expect(r.calls.map((c) => [nameOf(c), c.via, c.destinations])).toEqual([["Page Opened", ["WebTelemetry.track", "send"], ["posthog"]]]);
+  });
+
   it("binds a publisher typed by an interface to the implementation that sends", async () => {
     const r = await extract("interface", {
       app: {
@@ -238,6 +396,41 @@ describe("analytics endpoints", () => {
     expect(r.calls.every((c) => c.destinations.length === 0)).toBe(true);
   });
 
+  it("reads the body's other keys as properties, never the request's options", async () => {
+    const r = await extract("http-options", {
+      app: {
+        "src/a.ts": [
+          `import ky from "ky";`,
+          `import fetch from "node-fetch";`,
+          `const API = "https://api.example.com";`,
+          `ky.post("/v1/track", { json: { event: "Ky Event", properties: { a: 1 } } });`,
+          `fetch(API + "/telemetry", { method: "POST", headers: { "x-key": "k" }, body: JSON.stringify({ event_name: "Flat Event", userId: 1, plan: "pro" }) });`,
+          `got.post(API + "/analytics/e", { headers: {}, data: { eventType: "Got Event", seats: 2 } });`,
+          `$.post("/track", { event: "Jquery Event", properties: { c: 3 } });`,
+          // A local function called fetch is not the request.
+          `function local() { const fetch = (u: string, o: object) => o; fetch("/track", { body: JSON.stringify({ event: "Shadowed" }) }); }`,
+        ].join("\n"),
+      },
+    });
+    expect(r.calls.map((c) => [nameOf(c), c.properties.map((p) => p.name), c.propertiesOpen])).toEqual([
+      ["Ky Event", ["a"], false],
+      ["Flat Event", ["userId", "plan"], false],
+      ["Got Event", ["seats"], false],
+      ["Jquery Event", ["c"], false],
+    ]);
+  });
+
+  it("tells which files may hold such a request in time linear in their size", () => {
+    // `.post <` comparisons with no `>` after them: a pattern for `post<T>(` that scans ahead from each is quadratic.
+    const text = "if (a.post < b) n++;\n".repeat(60_000);
+    const started = performance.now();
+    expect(mentionsAnalyticsRequest(text)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(mentionsAnalyticsRequest(`api.post<void>("/v1/track", body);`)).toBe(true);
+    expect(mentionsAnalyticsRequest(`fetch ("/api/analytics/x", init);`)).toBe(true);
+    expect(mentionsAnalyticsRequest(`api.post("/v1/users", body);`)).toBe(false);
+  });
+
   it("leaves out requests to other URLs, and bodies whose only name-like key has no properties next to it", async () => {
     const r = await extract("http-not", {
       app: {
@@ -267,6 +460,22 @@ describe("wrapper scope", () => {
     expect(r.calls.map((c) => [c.location.repo, nameOf(c)])).toEqual([["web", "Web Event"]]);
     const all = await extract("scope-all", files, { wrappers: [{ callee: "logIt", event: { arg: 0 } }] });
     expect(all.calls.map((c) => c.location.repo).sort()).toEqual(["api", "web"]);
+  });
+
+  it("reports a declaration that matched nothing in its repos, though another of the same callee did", async () => {
+    const r = await extract("scope-unmatched", files, {
+      wrappers: [
+        { callee: "logIt", event: { arg: 0 }, repos: ["web"] },
+        { callee: "logIt", event: { arg: 0 }, repos: ["api"] },
+        { callee: "logIt", event: { arg: 1 }, repos: ["api"] },
+      ],
+    });
+    expect(r.calls.map((c) => [c.location.repo, nameOf(c)])).toEqual([
+      ["api", "Api Event"],
+      ["web", "Web Event"],
+    ]);
+    // The third is shadowed by the second for every call in its repo.
+    expect(r.diagnostics.unresolvedWrappers).toEqual([{ callee: "logIt", reason: "configured wrapper matched no call site (wrappers.2)" }]);
   });
 
   it("rejects repos the config doesn't define, naming the wrapper", async () => {
@@ -339,6 +548,30 @@ describe("look-alike candidates", () => {
     expect(candidates(r)).toEqual([]);
   });
 
+  it("still suggests functions whose optional call reaches a global or a client, not a handler the code keeps", async () => {
+    const r = await extract("optional-sdk", {
+      app: {
+        "src/track.ts": `export function trackEvent(name: string, props?: object) { (window as any).myTracker?.(name, { props }); }\n`,
+        "src/client.ts": `declare const sdk: any;\nexport function logEvent(name: string) { sdk.client?.logEvent?.(name); }\n`,
+        "src/umami.ts": `export function sendEvent(name: string) { const send = (window as any).umami?.track; send?.(name); }\n`,
+        "src/use.ts": [
+          `import { trackEvent } from "./track";`,
+          `import { logEvent } from "./client";`,
+          `import { sendEvent } from "./umami";`,
+          `trackEvent("Signed Up", { a: 1 });`,
+          `trackEvent("Logged In");`,
+          `logEvent("Opened");`,
+          `sendEvent("Closed");`,
+        ].join("\n"),
+      },
+    });
+    expect(candidates(r)).toEqual([
+      ["trackEvent", 2],
+      ["logEvent", 1],
+      ["sendEvent", 1],
+    ]);
+  });
+
   it("still suggests a function that passes the name on to code the audit doesn't know", async () => {
     const r = await extract("unknown-sdk", {
       app: {
@@ -377,6 +610,17 @@ describe("vendored bundles", () => {
     ]);
     // Vendored code is neither scanned nor counted as unsupported first-party code.
     expect(coverage(r)).toMatchObject({ filesScanned: 1, unsupportedFiles: {} });
+  });
+
+  it("tells a versioned file name in time linear in its length, whatever follows the version", async () => {
+    // Each `-a` could end one suffix or start the next: a pattern that tries every split takes hours on this name.
+    const name = `x-1.2.3${"-a".repeat(30)}.txt`;
+    const [repo] = await writeRepos("vendored-name", { app: { [`assets/${name}`]: "x\n", "src/b-1.2.3-beta.1.js": sneaky, "src/a.ts": real } });
+    const started = performance.now();
+    const files = await listRepoFiles(repo!.path);
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(files.scanned.map((f) => f.rel)).toEqual(["src/a.ts"]);
+    expect(files.skipped).toEqual([{ file: "src/b-1.2.3-beta.1.js", reason: "vendored bundle" }]);
   });
 
   it("reads a vendored folder an include glob names, and skips nothing outside the globs", async () => {

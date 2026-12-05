@@ -241,7 +241,9 @@ export const ANALYTICS_URL = /(?:^|\/)(?:analytics|telemetry|track|tracking)(?:[
  * segment (an import of `@acme/telemetry` alone matches the second).
  */
 export function mentionsAnalyticsRequest(text: string): boolean {
-  return /(?:(?<![\w$])fetch|\.post|\.sendBeacon)\s*(?:<[^>]*>\s*)?\(/.test(text) && /\/(?:analytics|telemetry|track|tracking)(?:[/?#`'"]|$)/m.test(text);
+  // `api.post<T>(` with its type arguments, or a comparison: a filter that may let through what the parse then drops.
+  // Not `<[^>]*>`: with no `>` after it, every `.post <` would scan the rest of the file.
+  return /(?:(?<![\w$])fetch|\.post|\.sendBeacon)\s*[<(]/.test(text) && /\/(?:analytics|telemetry|track|tracking)(?:[/?#`'"]|$)/m.test(text);
 }
 /** Keys of a request body that hold an event name; the generic ones only next to a `properties` key. */
 export const HTTP_EVENT_KEYS = ["event", "eventName", "event_name", "eventType", "event_type"];

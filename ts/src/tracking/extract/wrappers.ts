@@ -118,10 +118,11 @@ export class Wrappers {
   /** Classes declared in the analysed files, with what they extend or implement. */
   private readonly classes = new Map<string, string[]>();
   private self?: { file: FileSummary; fnId: number };
-  private readonly configured: { callee: string; wrapper: ConfigWrapper }[];
+  private readonly configured: { callee: string; wrapper: ConfigWrapper; index: number }[];
   /** Calls matched by name but refused by the false-positive guard (final pass only). */
   readonly rejected: { file: FileSummary; rec: CallRecord }[] = [];
-  readonly configHits = new Map<string, number>();
+  /** Calls each declared wrapper matched, by its index in the config (a callee may be declared once per repo). */
+  readonly configHits = new Map<number, number>();
   /**
    * Declared one-word callees seen bound to a factory's result that discovery reads as a wrapper
    * (`const capture = useCapture()` where `useCapture` returns an anonymous tracking function).
@@ -134,8 +135,8 @@ export class Wrappers {
     private readonly project: Project,
     config: ConfigWrapper[],
   ) {
-    this.configured = config.map((wrapper) => ({ callee: normalizeCallee(wrapper.callee), wrapper }));
-    for (const c of this.configured) this.configHits.set(c.wrapper.callee, 0);
+    this.configured = config.map((wrapper, index) => ({ callee: normalizeCallee(wrapper.callee), wrapper, index }));
+    for (const c of this.configured) this.configHits.set(c.index, 0);
   }
 
   get all(): Wrapper[] {
@@ -351,7 +352,7 @@ export class Wrappers {
       // Counted as a hit whenever a declared wrapper matches a call that sends an event, even when discovery
       // reads the call: "matched no call site" is for misspelt callees.
       const hit = (spec: CallSpec | undefined) => {
-        if (spec && final) this.configHits.set(configured.wrapper.callee, (this.configHits.get(configured.wrapper.callee) ?? 0) + 1);
+        if (spec && final) this.configHits.set(configured.index, (this.configHits.get(configured.index) ?? 0) + 1);
         return spec;
       };
       const bare = !configured.callee.includes(".");
@@ -583,7 +584,8 @@ export class Wrappers {
     const key = body && eventKey(body);
     if (!body || key === undefined) return undefined;
     const at = (k: string): ArgPath => (outer === undefined ? { arg: 1, property: k } : { arg: 1, property: outer, sub: k });
-    const properties = body.props.has("properties") ? at("properties") : outer === undefined ? { arg: 1 } : undefined;
+    // Without a `properties` key, the body's other keys: never the request's options (`method`, `headers`).
+    const properties = body.props.has("properties") ? at("properties") : outer === undefined ? { arg: 1 } : { arg: 1, property: outer };
     return { event: at(key), properties, destinations: [], via: [], rank: 3 };
   }
 
@@ -667,8 +669,24 @@ export class Wrappers {
     return undefined;
   }
 
+  /**
+   * The wrapper `owner.method` names: the class's own method, else, for an interface or base class, one of its
+   * implementations, the nearest. Not a composite, which passes the event on to another implementation (a fan-out over
+   * `EventProcessor[]`, a filter around one): composites would pick each other round after round, so discovery never
+   * settled. What a composite reaches, another implementation sends.
+   */
   private ownerMethod(owner: string, method: string, from: FileSummary): Wrapper | undefined {
-    return pick(this.byOwner.get(`${owner}.${method}`)?.filter((w) => !this.isSelf(w) && this.reaches(from, w.file)), from);
+    const all = this.byOwner.get(`${owner}.${method}`);
+    const list = all?.filter((w) => !this.isSelf(w) && this.reaches(from, w.file));
+    if (!all || !list?.length) return undefined;
+    const own = list.filter((w) => w.owner === owner);
+    if (own.length) return pick(own, from);
+    const implementations = new Set(all.map((w) => w.via[0]));
+    const senders = list.filter((w) => w.via.length < 2 || !implementations.has(w.via[1]));
+    if (senders.length) return pick(senders, from);
+    // Every one reachable passes it on: the shortest way to a sink, which also settles.
+    const hops = Math.min(...list.map((w) => w.via.length));
+    return pick(list.filter((w) => w.via.length === hops), from);
   }
 
   /** While inferring a function, it can't be its own wrapper (that would make discovery oscillate). */
@@ -786,8 +804,9 @@ export class Wrappers {
   }
 
   /**
-   * A member of one enum (or constant object) passed where the wrapper's event parameter declares another:
+   * A member of one enum (or constant object) passed where the wrapper's event parameter declares an enum:
    * `API.publishEvent(EventPublishType.X)` is not a call of `publishEvent(event: Event)`, since string enums don't mix.
+   * A parameter typed by a constant object (`event: AppEvent`, its values) takes another's member of the same value.
    */
   private otherEnum(file: FileSummary, ev: Val, w: Wrapper): boolean {
     const u = unwrapLocal(ev);
@@ -796,7 +815,7 @@ export class Wrappers {
     const type = this.project.binding(w.file, w.eventType, 0);
     const declared = type && "file" in type ? this.project.deref(type.file, type.val) : undefined;
     if (!passed || !("file" in passed) || !declared || !("file" in declared)) return false;
-    if (passed.val.k !== "obj" || declared.val.k !== "obj") return false;
+    if (passed.val.k !== "obj" || declared.val.k !== "obj" || !declared.val.enum) return false;
     return passed.file !== declared.file || passed.val.s !== declared.val.s;
   }
 

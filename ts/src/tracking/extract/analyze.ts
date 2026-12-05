@@ -284,6 +284,8 @@ const CANDIDATE_WORD = /^(?:track|capture)$/;
 const METRIC_NAME = /Metrics?(?:[A-Z_]|$)/;
 /** Methods that hand a message to another window or to DOM listeners, not to an analytics service. */
 const MESSAGE_METHODS = new Set(["postMessage", "dispatchEvent"]);
+/** Names of registered handlers (`previewEventHandler`, `listener`, `onEvent`), which an optional call may find unset. */
+const HANDLER_NAME = /[Hh]andler|[Ll]istener|[Cc]allback|^cb$|^on[A-Z]/;
 /** Receivers or import paths that read like analytics code. */
 const ANALYTICS_RECEIVER = /analytic|telemetr|tracking|tracker|metrics?[-_]?events?|posthog|mixpanel|amplitude|rudder/i;
 /** Methods of an analytics receiver that send events; `identify`, `page`, `reset`, `init`... don't. */
@@ -1343,13 +1345,21 @@ class Analyzer {
 
   /**
    * Whether a call hands what it is given to another window or to a handler rather than sending it: `postMessage`,
-   * `dispatchEvent`, or an optional call of a handler that may not be registered (`previewEventHandler?.(name)`). A
-   * function the caller passes in (`capture: ReturnType<typeof useCapture>`) may well send, so calling it is not.
+   * `dispatchEvent`, or an optional call of a handler the code keeps, which may not be registered: a variable
+   * (`previewEventHandler?.(name)`) or a field (`this.onEvent?.(name)`) named like one. A function the caller passes in
+   * (`capture: ReturnType<typeof useCapture>`, `props.onTrack`), an import, a global or client's method
+   * (`window.tracker?.(name)`, `sdk.client?.logEvent?.(name)`) or a local copy of one (`const send = umami?.track`)
+   * may well send, so calling it is not.
    */
   private messaging(node: CallExpression, callee: Expression, name: string, scope: Scope): boolean {
     if (this.options.mode !== "index") return false;
     if (callee.type === "MemberExpression" && MESSAGE_METHODS.has(name)) return true;
-    return node.optional && !(callee.type === "Identifier" && this.lookup(scope, name)?.k === "param");
+    if (!node.optional || !HANDLER_NAME.test(name)) return false;
+    if (callee.type === "Identifier") {
+      const k = this.lookup(scope, name)?.k;
+      return k === "const" || k === "let";
+    }
+    return callee.type === "MemberExpression" && unwrap(callee.object).type === "ThisExpression";
   }
 
   /**
@@ -1763,7 +1773,7 @@ class Analyzer {
         next++;
       }
     }
-    return { k: "obj", props, spreads: [], open: false, s: node.start, e: node.end };
+    return { k: "obj", props, spreads: [], open: false, s: node.start, e: node.end, enum: true };
   }
 
   // ── Module surface ───────────────────────────────────────────────────────

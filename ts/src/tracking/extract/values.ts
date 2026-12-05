@@ -16,8 +16,11 @@ export type Val =
   | { k: "tpl"; quasis: string[]; exprs: Val[]; s: number; e: number }
   /** String concatenation with `+`. */
   | { k: "concat"; parts: Val[]; s: number; e: number }
-  /** Object literal; `open` when it has computed keys we could not read. */
-  | { k: "obj"; props: Map<string, Val>; spreads: Val[]; open: boolean; s: number; e: number }
+  /**
+   * Object literal; `open` when it has computed keys we could not read. `enum`: a TypeScript enum, whose members are
+   * of its own type (another enum's, or a string, don't fit where it is declared), unlike a constant object's.
+   */
+  | { k: "obj"; props: Map<string, Val>; spreads: Val[]; open: boolean; s: number; e: number; enum?: true }
   | { k: "arr"; s: number; e: number }
   | { k: "fn"; id: number; s: number; e: number }
   | { k: "new"; cls: string; s: number; e: number }

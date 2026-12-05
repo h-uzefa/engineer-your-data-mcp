@@ -239,7 +239,7 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
   diagnostics.timings.listMs = Math.round(performance.now() - started);
 
   const calls: TrackingCall[] = [];
-  const configHits = new Map(cfg.wrappers.map((w) => [w.callee, 0]));
+  const configHits = new Map(cfg.wrappers.map((_, i) => [i, 0]));
   let rejectedTotal = 0;
   const recognised = new Set<string>();
   for (const group of groups) {
@@ -247,7 +247,7 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
     // Imports of one group are not looked up from another: keep memory to the group at hand.
     resolver.clearCache();
     calls.push(...out.calls);
-    for (const [callee, hits] of out.configHits) configHits.set(callee, (configHits.get(callee) ?? 0) + hits);
+    for (const [i, hits] of out.configHits) configHits.set(i, (configHits.get(i) ?? 0) + hits);
     for (const r of out.rejected) {
       if (rejectedTotal++ < MAX_REJECTION_SAMPLES) {
         diagnostics.unresolvedWrappers.push({
@@ -265,7 +265,14 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
       cmp(a.location.repo, b.location.repo) || cmp(a.location.file, b.location.file) || a.location.line - b.location.line || a.location.column - b.location.column,
   );
   diagnostics.wrappers.sort((a, b) => cmp(a.location.repo, b.location.repo) || cmp(a.location.file, b.location.file) || a.location.line - b.location.line);
-  const unmatched = [...configHits].filter(([, hits]) => !hits).map(([callee]) => ({ callee, reason: "configured wrapper matched no call site" }));
+  // A callee declared more than once (once per repo, say) is told apart by its entry.
+  const unmatched = [...configHits]
+    .filter(([, hits]) => !hits)
+    .map(([i]) => {
+      const { callee } = cfg.wrappers[i]!;
+      const twice = cfg.wrappers.filter((w) => w.callee === callee).length > 1;
+      return { callee, reason: `configured wrapper matched no call site${twice ? ` (wrappers.${i})` : ""}` };
+    });
   diagnostics.unresolvedWrappers.unshift(...unmatched);
   if (rejectedTotal > MAX_REJECTION_SAMPLES) diagnostics.notes.push(`${rejectedTotal - MAX_REJECTION_SAMPLES} more calls refused by the generic-name guard`);
 
@@ -277,7 +284,8 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
 
 interface GroupResult {
   calls: TrackingCall[];
-  configHits: Map<string, number>;
+  /** Calls each declared wrapper matched, by its index in `wrappers`. */
+  configHits: Map<number, number>;
   rejected: { callee: string; location: SourceLocation }[];
   /**
    * Calls recognised and then left out on purpose (a declared one-word callee bound elsewhere, a helper's own call
