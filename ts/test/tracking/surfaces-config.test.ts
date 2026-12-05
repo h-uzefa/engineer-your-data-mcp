@@ -1,5 +1,6 @@
 import { readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { parse } from "yaml";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { UserError } from "../../src/engine/workspace.js";
 import { STARTER_CONFIG, didYouMean, displayPath, loadConfig, starterConfig } from "../../src/tracking/config.js";
@@ -203,6 +204,10 @@ describe("audit init", () => {
   it("quotes a repo path YAML would misread", async () => {
     expect(starterConfig("../my repo: x")).toContain('  - path: "../my repo: x"\n');
     expect(STARTER_CONFIG).toContain("  - path: .\n");
+    // A folder name YAML reads as a number, a boolean or null (init run in ./2024 with --config ../t.yaml).
+    for (const folder of ["2024", "1e3", "0x1F", "true", "null", "~", ".5"]) {
+      expect((parse(starterConfig(folder)) as { repos: { path: unknown }[] }).repos[0]!.path, folder).toBe(folder);
+    }
   });
 
   it("documents the options of this version in the starter config, and it loads", async () => {

@@ -96,8 +96,10 @@ function coverageOf(result: ExtractResult): RepoCoverage[] | undefined {
 
 async function loadObservedAndReport(engine: DataEngine, sources: ObservedSource[], warnings: string[] = []): Promise<ObservedEvent[]> {
   const loaded = await loadObservedWithWarnings(engine, sources);
-  for (const w of loaded.warnings) log.info(`observed events: ${w}`);
-  warnings.push(...loaded.warnings);
+  // They may quote names from the data, which must not reach a terminal as control sequences.
+  const safe = loaded.warnings.map(untrustedText);
+  for (const w of safe) log.info(`observed events: ${w}`);
+  warnings.push(...safe);
   return loaded.events;
 }
 
@@ -210,7 +212,10 @@ async function pipeline(
   let observed: ObservedEvent[] | undefined;
   if (config.observed?.length) {
     progress?.(`Reading exported events for ${[...new Set(config.observed.map((o) => o.destination))].join(", ")}`);
-    observed = untrustedNames(await readObserved(config.observed, warnings), warnings);
+    const from = warnings.length;
+    const events = await readObserved(config.observed, warnings);
+    for (let i = from; i < warnings.length; i++) warnings[i] = untrustedText(warnings[i]!);
+    observed = untrustedNames(events, warnings);
   }
   // The rules put the coverage into the report.
   const input ={ calls, plan, observed, config, generatedAt: generatedAt ?? new Date().toISOString(), warnings, ...(coverage && { coverage }) };
@@ -241,8 +246,39 @@ async function extractWithProgress(
 
 /** Longest observed event or property name passed on as is. */
 export const MAX_OBSERVED_NAME = 200;
-// C0 and C1 controls, zero-width characters, bidirectional overrides and the byte order mark.
-const INVISIBLE = /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g;
+/** Longest warning about exported data passed on as is: such warnings quote names from the data. */
+const MAX_OBSERVED_WARNING = 2000;
+/**
+ * Characters that don't show or that reorder text: C0 and C1 controls, the soft hyphen and other
+ * invisible format characters, zero-width characters, line and paragraph separators, bidirectional
+ * controls, the byte order mark, interlinear annotations, variation selectors and the Unicode tag
+ * characters, which spell out hidden ASCII. Kept where emoji need them: the emoji presentation
+ * selector (U+FE0F) and a zero-width joiner between two pictographs (👩‍💻), so names with emoji still
+ * match the code's.
+ */
+const INVISIBLE =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u206f\ufe00-\ufe0e\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]|(?<!\p{Extended_Pictographic}\p{Emoji_Modifier}?\ufe0f?)\u200d|\u200d(?!\p{Extended_Pictographic})/gu;
+
+/** `text` with every invisible character written as a visible `\uXXXX` (or `\u{XXXXX}`) escape. */
+function escapeInvisible(text: string): string {
+  return text.replace(INVISIBLE, (c) => {
+    const code = c.codePointAt(0)!;
+    return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, "0")}`;
+  });
+}
+
+/** `text` cut to `max` UTF-16 units without splitting a surrogate pair. */
+function cut(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = /[\ud800-\udbff]/.test(text[max - 1]!) ? max - 1 : max;
+  return text.slice(0, end);
+}
+
+/** A warning about exported data, which may quote names from it, made safe to show as text. */
+function untrustedText(text: string): string {
+  const out = escapeInvisible(text);
+  return out.length > MAX_OBSERVED_WARNING ? `${cut(out, MAX_OBSERVED_WARNING)}… (cut)` : out;
+}
 
 /**
  * Event and property names in exported data were sent by whatever reached the
@@ -254,8 +290,8 @@ const INVISIBLE = /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g;
 function untrustedNames(events: ObservedEvent[], warnings: string[]): ObservedEvent[] {
   let changed = 0;
   const clean = (name: string): string => {
-    let out = name.replace(INVISIBLE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-    if (out.length > MAX_OBSERVED_NAME) out = `${out.slice(0, MAX_OBSERVED_NAME)}…#${createHash("sha256").update(name).digest("hex").slice(0, 8)}`;
+    let out = escapeInvisible(name);
+    if (out.length > MAX_OBSERVED_NAME) out = `${cut(out, MAX_OBSERVED_NAME)}…#${createHash("sha256").update(name).digest("hex").slice(0, 8)}`;
     if (out !== name) changed++;
     return out;
   };
@@ -577,6 +613,10 @@ export function parseAuditArgs(argv: string[]): AuditArgs {
   }
   const { values, positionals } = parsed;
   if (values.help) return { command: "help" };
+  // An empty value is usually an unset variable in a script; ignoring it would quietly change what runs.
+  for (const [name, value] of Object.entries(values)) {
+    if (value === "" || (Array.isArray(value) && value.includes(""))) throw usage(`--${name} needs a value`);
+  }
   const config = values.config ?? DEFAULT_CONFIG_FILE;
   const given = (names: (keyof typeof values)[]) => names.filter((n) => values[n] !== undefined);
 

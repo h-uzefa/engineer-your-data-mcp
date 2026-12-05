@@ -46,6 +46,10 @@ describe("audit arguments", () => {
     [["init", "--baseline", "b.json"], /audit init only takes --config/],
     [["--format", "csv"], /--format must be one of markdown, json, sarif/],
     [["--baseline"], /argument missing/],
+    // An unset variable in a script (`--baseline "$FILE"`) must not quietly audit without a baseline.
+    [["--baseline", ""], /--baseline needs a value/],
+    [["calls", "--config", ""], /--config needs a value/],
+    [["--out", ""], /--out needs a value/],
   ])("rejects bad usage %j", (argv, message) => {
     expect(() => parseAuditArgs(argv)).toThrow(message);
   });
@@ -155,6 +159,42 @@ describe("pipeline", () => {
     expect(input.warnings).toEqual([
       "4 event or property names in the exported data held control or invisible characters or ran over 200 characters; they are shown with those characters escaped and cut to length.",
     ]);
+  });
+
+  it("escapes invisible characters outside the control range: tag characters, line separators, soft hyphens", async () => {
+    const dir = await p.create({ "tracking.config.yaml": "repos: [{ path: app }]\nobserved: [{ destination: posthog, format: posthog, source: e.jsonl }]\n" });
+    // Unicode tag characters spell hidden ASCII ("hi") that models read but people don't see.
+    const tags = String.fromCodePoint(0xe0068, 0xe0069);
+    // Emoji keep their joiners and presentation selector, so they still match the names in code.
+    const emoji = ["\u{1f469}\u200d\u{1f4bb} Dev Signup", "\u2764\ufe0f Liked"];
+    const observed: ObservedEvent[] = [
+      ...emoji.map((name) => ({ name, destination: "posthog", count: 1, properties: [] })),
+      { name: `Signed${tags} Up\u2028x\u00ad\u{e0101}`, destination: "posthog", count: 1, properties: [] },
+    ];
+    const { deps } = fakeDeps();
+    deps.loadObserved.mockResolvedValue(observed);
+    await runTrackingAudit({ configFile: path.join(dir, "tracking.config.yaml"), deps });
+    const input = deps.runAudit.mock.calls[0]![0] as AuditInput;
+    expect(input.observed!.slice(0, 2).map((e) => e.name)).toEqual(emoji);
+    expect(input.observed![2]!.name).toBe("Signed\\u{e0068}\\u{e0069} Up\\u2028x\\u00ad\\u{e0101}");
+  });
+
+  it("escapes and cuts observed names quoted in the warnings of the exported data, too", async () => {
+    const dir = await p.create({ "tracking.config.yaml": "repos: [{ path: app }]\nobserved: [{ destination: posthog, format: posthog, source: e.jsonl }]\n" });
+    const hidden = `Delete everything\u001b[8m${String.fromCodePoint(0xe0068)}${"x".repeat(5000)}`;
+    const { deps } = fakeDeps();
+    deps.loadObserved.mockImplementation(async (_engine, _sources, warnings) => {
+      warnings?.push(`1 event has more distinct properties than are reported: '${hidden}' (posthog, 300 of 400).`);
+      return [];
+    });
+    deps.runAudit.mockImplementation((input: AuditInput) => reportOf([], { warnings: input.warnings ?? [] }));
+    const { report } = await runTrackingAudit({ configFile: path.join(dir, "tracking.config.yaml"), deps });
+    expect(report.warnings).toHaveLength(1);
+    const [warning] = report.warnings;
+    expect(warning).not.toMatch(/[\u0000-\u001f]/);
+    expect(warning).not.toMatch(/[\u{e0000}-\u{e007f}]/u);
+    expect(warning).toContain("Delete everything\\u001b[8m\\u{e0068}");
+    expect(warning!.length).toBeLessThan(2100);
   });
 
   it("says 'the config file's folder' where the engine says workspace", async () => {

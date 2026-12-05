@@ -152,6 +152,19 @@ describe("confinement", () => {
     }
   });
 
+  it("names the config and its paths relative to the workspace, the server's working directory", async () => {
+    const { config } = await project({}, "repos: [{ path: app }, { path: missing }]\nplan: { file: plan.yaml }\n");
+    const tools = await connect(fakeDeps().deps);
+    try {
+      const text = await tools.error("audit_tracking", { config });
+      expect(text).toContain(`Invalid config ${config}:`);
+      expect(text).toContain(`repos[1].path: directory not found: missing (resolved to ${path.dirname(config)}/missing)`);
+      expect(text).toContain(`plan.file: file not found: plan.yaml (resolved to ${path.dirname(config)}/plan.yaml)`);
+    } finally {
+      await tools.close();
+    }
+  });
+
   it.skipIf(process.platform === "win32")("rejects a resolvePackages package linked to outside the workspace", async () => {
     const { dir, config } = await project({ "app/src/a.ts": "" }, "repos: [{ path: app }]\nresolvePackages: ['@acme/events', 'local-events']\n");
     await mkdir(path.join(dir, "app/node_modules/@acme"), { recursive: true });

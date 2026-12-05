@@ -43,10 +43,14 @@ outputs:
     description: Path to the Markdown report.
     value: ${{ steps.audit.outputs.markdown-file }}
   sarif-file:
-    description: Path to the SARIF report.
+    description: >-
+      Path to the SARIF report. Unless upload-sarif is false it has every finding, also with a baseline: code
+      scanning compares a pull request with its base branch itself.
     value: ${{ steps.audit.outputs.sarif-file }}
   json-file:
-    description: Path to the JSON report, whose findings carry the fingerprints a later run's `baseline` matches.
+    description: >-
+      Path to the JSON report, whose findings carry the fingerprints a later run's `baseline` matches. With a
+      baseline it holds only the findings the baseline didn't have, like the Markdown report.
     value: ${{ steps.audit.outputs.json-file }}
 
 runs:
@@ -110,29 +114,47 @@ runs:
           echo "::notice title=Tracking audit::$1 Every finding is reported."
           exit 0
         }
-        if ! top=$(git rev-parse --show-toplevel 2>/dev/null); then
-          skip "The working directory is not a git checkout, so the base branch can't be audited."
-        fi
-        prefix=$(git rev-parse --show-prefix)
-        # actions/checkout fetches one commit by default; fetch the base commit next to it.
-        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null && ! git fetch --no-tags --quiet --depth=1 origin "$BASE_SHA"; then
-          skip "Could not fetch the base commit of $BASE_REF ($BASE_SHA)."
-        fi
-        out=$(mktemp -d "$RUNNER_TEMP/tracking-audit-base.XXXXXX")
-        tree="$out/checkout"
-        # A separate worktree, so the head checkout is never touched.
-        git worktree add --detach --quiet "$tree" "$BASE_SHA"
-        trap 'git -C "$top" worktree remove --force "$tree" > /dev/null 2>&1 || true' EXIT
-        if [ ! -f "$tree/$prefix$CONFIG" ]; then
-          skip "$BASE_REF has no $CONFIG yet, so every finding is new."
+        if [ ! -f "$CONFIG" ]; then
+          # The audit of the pull request says the config is missing.
+          exit 0
         fi
         if [ -n "$VERSION" ]; then
           cli=(npx --yes "engineer-your-data@$VERSION")
+          # An older release can't take the baseline the head audit would be given. (grep reads all the
+          # help, so the CLI never gets SIGPIPE, which pipefail would count as a failure.)
+          if ! "${cli[@]}" audit --help < /dev/null 2> /dev/null | grep -- "--baseline" > /dev/null; then
+            skip "engineer-your-data@$VERSION has no --baseline option."
+          fi
         else
           cli=(node "$GITHUB_ACTION_PATH/ts/dist/cli.js")
         fi
+        config_dir=$(dirname -- "$CONFIG")
+        config_name=$(basename -- "$CONFIG")
+        # The checkout holding the config: the workspace, or a folder below it (actions/checkout's `path`).
+        if ! top=$(git -C "$config_dir" rev-parse --show-toplevel 2>/dev/null); then
+          skip "The config's folder is not in a git checkout, so the base branch can't be audited."
+        fi
+        prefix=$(git -C "$config_dir" rev-parse --show-prefix)
+        # actions/checkout fetches one commit by default; fetch the base commit next to it.
+        if ! git -C "$top" cat-file -e "$BASE_SHA^{commit}" 2>/dev/null && ! git -C "$top" fetch --no-tags --quiet --depth=1 origin "$BASE_SHA"; then
+          skip "Could not fetch the base commit of $BASE_REF ($BASE_SHA)."
+        fi
+        out=$(mktemp -d "$RUNNER_TEMP/tracking-audit-base.XXXXXX")
+        # A separate worktree, so the head checkout is never touched. Its folder has the checkout's
+        # name: a repo without a `name` is named after its folder, and findings are matched by it.
+        mkdir "$out/tree"
+        tree="$out/tree/$(basename -- "$top")"
+        trap 'git -C "$top" worktree remove --force "$tree" > /dev/null 2>&1 || true' EXIT
+        # LFS files are left as pointers: the audit reads source code, and a failed download must not fail the job.
+        if ! GIT_LFS_SKIP_SMUDGE=1 git -C "$top" worktree add --detach --quiet "$tree" "$BASE_SHA"; then
+          echo "::warning title=Tracking audit::Could not check out the base commit of $BASE_REF ($BASE_SHA; see the output above), so every finding is reported."
+          exit 0
+        fi
+        if [ ! -f "$tree/$prefix$config_name" ]; then
+          skip "$BASE_REF has no $CONFIG yet, so every finding is new."
+        fi
         set +e
-        (cd "$tree/$prefix" && "${cli[@]}" audit --config "$CONFIG" --format json --out "$out/base.json" --fail-on never < /dev/null)
+        (cd "$tree/$prefix" && "${cli[@]}" audit --config "$config_name" --format json --out "$out/base.json" --fail-on never < /dev/null)
         code=$?
         set -e
         if [ "$code" -ne 0 ] || [ ! -s "$out/base.json" ]; then
@@ -151,6 +173,7 @@ runs:
         VERSION: ${{ inputs.version }}
         BASELINE: ${{ inputs.baseline }}
         BASE_FILE: ${{ steps.base.outputs.file }}
+        UPLOAD_SARIF: ${{ inputs.upload-sarif }}
       run: |
         # A fresh folder per run, so a second run in the same job (another config) never sees stale reports.
         out=$(mktemp -d "$RUNNER_TEMP/tracking-audit.XXXXXX")
@@ -172,7 +195,7 @@ runs:
               echo "baseline=base" >> "$GITHUB_OUTPUT"
             fi
             ;;
-          none) ;;
+          none | "") ;;
           *)
             baseline=(--baseline "$BASELINE")
             echo "baseline=file" >> "$GITHUB_OUTPUT"
@@ -197,6 +220,16 @@ runs:
           exit "$code"
         fi
         cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
+        if [ "${#baseline[@]}" -gt 0 ] && [ "$UPLOAD_SARIF" != "false" ]; then
+          # Code scanning gets every finding: it compares a pull request with its base branch itself, and
+          # would take findings left out by the baseline for fixed ones (closing their alerts on a branch).
+          echo "Auditing again without the baseline, for code scanning:"
+          if "${cli[@]}" audit --config "$CONFIG" --fail-on never --sarif-root "${GITHUB_WORKSPACE:-$PWD}" --out "$out/all.sarif" < /dev/null && [ -s "$out/all.sarif" ]; then
+            mv "$out/all.sarif" "$out/report.sarif"
+          else
+            echo "::warning title=Tracking audit::Auditing without the baseline failed, so code scanning gets only the new findings and may show the others as fixed."
+          fi
+        fi
 
     - name: Upload SARIF to code scanning
       id: upload

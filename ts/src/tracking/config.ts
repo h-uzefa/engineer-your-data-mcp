@@ -382,7 +382,8 @@ function editDistance(a: string, b: string): number {
  * Every option is explained so the first run needs no docs.
  */
 export function starterConfig(repoPath = "."): string {
-  const repo = /^[\w./-]+$/.test(repoPath) ? repoPath : JSON.stringify(repoPath);
+  // Plain only when YAML reads it back as this string: not a number (2024), boolean or null.
+  const repo = /^[\w./-]+$/.test(repoPath) && parse(repoPath) === repoPath ? repoPath : JSON.stringify(repoPath);
   return `# Tracking audit config for engineer-your-data.
 #
 # The audit reads your code (and optionally your tracking plan and exported

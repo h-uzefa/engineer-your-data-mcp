@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -374,6 +374,87 @@ describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", ()
     expect(report.findings.map((f) => f.rule)).toEqual(["property_unplanned"]);
   });
 
+  it("gives code scanning every finding, since it compares with the base branch itself", async () => {
+    const { r, env } = await pullRequest();
+    r.exec(script("Audit the base branch"), env);
+    const file = (await r.outputs()).file!;
+    const rulesIn = async (sarifFile: string) =>
+      (JSON.parse(await readFile(sarifFile, "utf8")) as { runs: { results: { ruleId: string }[] }[] }).runs[0]!.results.map((res) => res.ruleId).sort();
+
+    // Without the known findings, code scanning would list them as fixed by the pull request.
+    const head = r.exec(script("Run the tracking audit"), { ...env, FAIL_ON: "error", BASELINE: "auto", BASE_FILE: file, UPLOAD_SARIF: "auto" });
+    expect(head, head.stderr).toMatchObject({ code: 0 });
+    let out = await r.outputs();
+    expect(out["exit-code"]).toBe("0");
+    expect(await rulesIn(out["sarif-file"]!)).toEqual(["property_type_mismatch", "property_unplanned"]);
+    expect((JSON.parse(await readFile(out["json-file"]!, "utf8")) as { findings: unknown[] }).findings).toHaveLength(1);
+
+    // Nothing is uploaded with upload-sarif false, so the audit runs once.
+    await writeFile(path.join(r.dir, "github-output"), "");
+    const once = r.exec(script("Run the tracking audit"), { ...env, FAIL_ON: "error", BASELINE: "auto", BASE_FILE: file, UPLOAD_SARIF: "false" });
+    expect(once.code).toBe(0);
+    out = await r.outputs();
+    expect(await rulesIn(out["sarif-file"]!)).toEqual(["property_unplanned"]);
+  });
+
+  it("matches base findings when repos take their default name from the checkout's folder", async () => {
+    // `path: .` without a name, as `audit init` writes it: the repo is named after the folder it resolves to,
+    // which must be the same for the base worktree as for the head checkout, or no fingerprint matches.
+    const { r, env } = await pullRequest({ ...APP, "tracking.config.yaml": "repos: [{ path: ., include: ['app/**'] }]\nplan: { file: plan.yaml }\n" });
+    const base = r.exec(script("Audit the base branch"), env);
+    expect(base, base.stderr).toMatchObject({ code: 0 });
+    const file = (await r.outputs()).file!;
+    const known = JSON.parse(await readFile(file, "utf8")) as { findings: { evidence: { calls?: { repo: string }[] } }[] };
+    const repos = new Set(known.findings.flatMap((f) => (f.evidence.calls ?? []).map((c) => c.repo)));
+    expect([...repos]).toEqual([path.basename(r.workspace)]);
+
+    const head = r.exec(script("Run the tracking audit"), { ...env, FAIL_ON: "error", BASELINE: "auto", BASE_FILE: file });
+    expect(head, head.stderr).toMatchObject({ code: 0 });
+    const out = await r.outputs();
+    expect(out["exit-code"]).toBe("0");
+    const report = JSON.parse(await readFile(out["json-file"]!, "utf8")) as { findings: { rule: string }[] };
+    expect(report.findings.map((f) => f.rule)).toEqual(["property_unplanned"]);
+  });
+
+  it("finds the git checkout from the config's folder, so a checkout below the workspace gets a baseline too", async () => {
+    const { r, env } = await pullRequest();
+    // actions/checkout with `path: repo`: the workspace itself is not a git checkout, the folder below it is.
+    const nested = path.join(r.dir, "nested");
+    await mkdir(nested);
+    await rename(r.workspace, path.join(nested, "repo"));
+    await rename(nested, r.workspace);
+    const base = r.exec(script("Audit the base branch"), { ...env, CONFIG: "repo/tracking.config.yaml", GIT_CEILING_DIRECTORIES: path.dirname(r.workspace) });
+    expect(base, base.stderr + base.stdout).toMatchObject({ code: 0 });
+    const file = (await r.outputs()).file;
+    expect(file).toBeDefined();
+    const known = JSON.parse(await readFile(file!, "utf8")) as { findings: { rule: string }[] };
+    expect(known.findings.map((f) => f.rule).sort()).toEqual(["planned_not_in_code", "property_type_mismatch"]);
+    expect(git(path.join(r.workspace, "repo"), "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
+  it("skips the base audit, with a notice, for an npm version without --baseline", async () => {
+    const { r, env } = await pullRequest();
+    // An older release: its audit help has no --baseline, so the head audit must not be given one.
+    await r.stub("npx", `if [[ " $* " == *" --help "* ]]; then echo "Usage: engineer-your-data audit [--config <file>]"; exit 0; fi\necho "npx $*" >&2; exit 2`);
+    const base = r.exec(script("Audit the base branch"), { ...env, VERSION: "0.2.0" });
+    expect(base, base.stderr).toMatchObject({ code: 0 });
+    expect(base.stdout).toContain("::notice title=Tracking audit::engineer-your-data@0.2.0 has no --baseline option. Every finding is reported.");
+    expect(base.stderr).not.toContain("npx");
+    expect((await r.outputs()).file).toBeUndefined();
+    expect(git(r.workspace, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
+  it("reports every finding, with a warning, when the base commit can't be checked out", async () => {
+    const { r, env } = await pullRequest();
+    // A git that fails to add worktrees (an LFS download error, a full disk) must not fail the job.
+    const real = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    await r.stub("git", `if [[ " $* " == *" worktree add "* ]]; then echo "fatal: cannot check out" >&2; exit 128; fi\nexec "${real}" "$@"`);
+    const base = r.exec(script("Audit the base branch"), env);
+    expect(base, base.stderr).toMatchObject({ code: 0 });
+    expect(base.stdout).toContain("::warning title=Tracking audit::Could not check out the base commit of main");
+    expect((await r.outputs()).file).toBeUndefined();
+  });
+
   it("reports every finding with baseline none, and takes a baseline file by path", async () => {
     const { r, env } = await pullRequest();
     const none = r.exec(script("Run the tracking audit"), { ...env, FAIL_ON: "error", BASELINE: "none", BASE_FILE: "" });
@@ -393,6 +474,8 @@ describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", ()
   it("reports every finding, with a notice, when the base branch has no config yet", async () => {
     const { "tracking.config.yaml": _config, ...withoutConfig } = APP;
     const { r, env } = await pullRequest(withoutConfig);
+    // The pull request adds the config.
+    await writeFile(path.join(r.workspace, "tracking.config.yaml"), APP["tracking.config.yaml"]);
     const base = r.exec(script("Audit the base branch"), env);
     expect(base.code).toBe(0);
     expect(base.stdout).toContain("::notice title=Tracking audit::main has no tracking.config.yaml yet, so every finding is new. Every finding is reported.");
@@ -418,6 +501,6 @@ describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", ()
     const plain = await runner(APP);
     const result = plain.exec(script("Audit the base branch"), { ...env, GIT_CEILING_DIRECTORIES: path.dirname(plain.workspace) });
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain("::notice title=Tracking audit::The working directory is not a git checkout");
+    expect(result.stdout).toContain("::notice title=Tracking audit::The config's folder is not in a git checkout");
   });
 });
