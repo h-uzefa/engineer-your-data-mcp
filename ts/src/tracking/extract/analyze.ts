@@ -62,14 +62,23 @@ export function analyzeFile(file: FileRef, text: string, options: AnalyzeOptions
   }
   let result;
   try {
-    result = parseSync(filename, code, { preserveParens: false, sourceType: "unambiguous" });
+    // JSX in .js files is common (Create React App, Next.js pages); JSX is a superset of JS for parsing.
+    const lang = /\.[cm]?js$/.test(filename) ? "jsx" : undefined;
+    result = parseSync(filename, code, { preserveParens: false, sourceType: "unambiguous", ...(lang && { lang }) });
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
   const errors = result.errors.filter((e) => e.severity === "Error");
   if (errors.length) return { ok: false, error: errors[0]!.message };
   const analyzer = new Analyzer(file, code, options);
-  analyzer.run(result.program.body);
+  try {
+    analyzer.run(result.program.body);
+  } catch (err) {
+    // The walk is recursive: generated code nested thousands of levels deep (a huge `a + b + ...`) overflows the
+    // stack. One unanalysable file is reported like a parse failure; it never stops the run.
+    const message = (err as Error).message;
+    return { ok: false, error: err instanceof RangeError ? `too deeply nested to analyse (${message})` : `could not analyse: ${message}` };
+  }
   return { ok: true, summary: analyzer.summary };
 }
 
@@ -115,7 +124,8 @@ interface ClassCtx {
   name: string;
   /** Superclass and implemented interfaces: `class TelemetryService implements Telemetry`. */
   types: string[];
-  fields: Map<string, { sdk?: Destination; classes: string[] }>;
+  /** `imported`: the field holds an imported binding (`private client = posthog`), resolved across files later. */
+  fields: Map<string, { sdk?: Destination; classes: string[]; imported?: { source: string; imported: string } }>;
   pending: { rec: CallRecord; method: string; field: string; recvText: string }[];
 }
 
@@ -143,8 +153,8 @@ const MAX_DEPTH = 12;
 const MAX_ARGS = 6;
 /** Calls whose result is the object passed in: lets `Object.freeze({...})` and `defineEvents({...})` registries resolve. */
 const PASS_THROUGH = /^(Object\.(freeze|seal)|define[A-Z]\w*)$/;
-/** Higher-order components that return the component they're given. */
-const COMPONENT_WRAPPERS = /^((React\.)?(forwardRef|memo)|observer)$/;
+/** Calls that return the function they're given: higher-order components and React's `useCallback`. */
+const FUNCTION_WRAPPERS = /^((React\.)?(forwardRef|memo|useCallback)|observer)$/;
 
 type Fn = FunctionNode | ArrowFunctionExpression;
 
@@ -310,6 +320,12 @@ class Analyzer {
         break;
       case "ObjectPattern":
         for (const prop of p.properties) {
+          // `({ eventName, ...rest })`: `rest` is the same argument minus the named keys, so forwarding it
+          // forwards the caller's other keys.
+          if (prop.type === "RestElement" && prop.argument.type === "Identifier") {
+            this.bindParam(prop.argument, fn, index, path, scope);
+            continue;
+          }
           const key = prop.type === "Property" ? keyName(prop.key, prop.computed) : undefined;
           if (prop.type === "Property" && key !== undefined) this.bindParam(prop.value, fn, index, [...path, key], scope);
           else this.bindPattern(prop.type === "RestElement" ? prop.argument : prop.value, "other", scope, undefined, []);
@@ -403,8 +419,14 @@ class Analyzer {
         this.visit(node.body, inner);
         return;
       }
-      case "ImportDeclaration":
       case "TSModuleDeclaration":
+        // `namespace Legacy { ... }` runs like a block; `declare module` / `declare namespace` only describe types.
+        if (!node.declare && node.body) this.visit(node.body, scope);
+        return;
+      case "TSModuleBlock":
+        this.visitStatements(node.body, scope);
+        return;
+      case "ImportDeclaration":
         return;
     }
     if (node.type.startsWith("TS") && !TS_EXPRESSIONS.has(node.type)) return;
@@ -447,10 +469,13 @@ class Analyzer {
   /** Visit an expression that a parent names: `const x = () => {}`, `{ x() {} }`, `this.x = function () {}`. */
   private visitNamed(node: Node, scope: Scope, name: string | undefined, owner: string | undefined, thisCtx?: ThisCtx): void {
     const inner = unwrap(node as Expression);
-    if (isFunction(inner)) {
+    // `const track = useCallback((name) => ..., [])` and `forwardRef(...)` name the function they wrap.
+    const fn = isFunction(inner) ? inner : componentOf(inner);
+    if (fn) {
+      if (fn !== inner && inner.type === "CallExpression") for (const arg of inner.arguments.slice(1)) this.visit(arg, scope);
       // The name callers use: the binding's, except for `export default function name() {}`.
-      const own = inner.type === "ArrowFunctionExpression" ? undefined : inner.id?.name;
-      this.visitFunction(inner, scope, name === "default" ? (own ?? name) : (name ?? own), owner, thisCtx);
+      const own = fn.type === "ArrowFunctionExpression" ? undefined : fn.id?.name;
+      this.visitFunction(fn, scope, name === "default" ? (own ?? name) : (name ?? own), owner, thisCtx);
     }
     else if (inner.type === "ObjectExpression") this.visitObject(inner, scope, name);
     else if (inner.type === "ClassExpression" || inner.type === "ClassDeclaration") this.visitClass(inner, scope, name);
@@ -481,6 +506,7 @@ class Analyzer {
         field.sdk ??= this.sdkOf(right, scope);
         const v = unwrap(right);
         if (v.type === "NewExpression" && v.callee.type === "Identifier") field.classes.push(v.callee.name);
+        field.imported ??= this.importOf(v, scope);
         cls.fields.set(left.property.name, field);
       }
       this.visit(left.object, scope);
@@ -534,6 +560,7 @@ class Analyzer {
         f.sdk ??= this.sdkFromTypes(types, scope) ?? (m.value ? this.sdkOf(m.value, scope) : undefined);
         const v = m.value && unwrap(m.value);
         if (v && v.type === "NewExpression" && v.callee.type === "Identifier") f.classes.push(v.callee.name);
+        if (v) f.imported ??= this.importOf(v, scope);
       } else if (m.type === "MethodDefinition") {
         const key = keyName(m.key, m.computed);
         if (m.kind === "get" && key !== undefined && m.value.body) {
@@ -578,7 +605,11 @@ class Analyzer {
           k: "member",
           method: p.method,
           recvText: p.recvText,
-          recv: f?.classes.length ? { k: "hint", classes: f.classes, context: p.recvText } : { k: "other", context: p.recvText },
+          recv: f?.classes.length
+            ? { k: "hint", classes: f.classes, context: p.recvText }
+            : f?.imported
+              ? { k: "import", ...f.imported }
+              : { k: "other", context: p.recvText },
         };
     }
   }
@@ -755,17 +786,7 @@ class Analyzer {
         const b = this.lookup(scope, e.name);
         if (!b) return sdkForGlobal(e.name);
         if (b.k === "import") return sdkForPackage(b.source!);
-        if (b.k === "const" || b.k === "let" || b.k === "param") {
-          if (b.sdk !== undefined) return b.sdk ?? undefined;
-          b.sdk = null;
-          let dest = this.sdkFromTypes(b.types ?? [], b.scope);
-          // `const { default: posthog } = await import("posthog-js")` keeps the SDK; other destructured keys don't.
-          const whole = !b.path?.length || (b.path.length === 1 && b.path[0] === "default");
-          if (!dest && b.init && b.init.type !== "TSEnumDeclaration" && whole) dest = this.sdkOf(b.init, b.scope, depth + 1);
-          b.sdk = dest ?? null;
-          return dest;
-        }
-        return undefined;
+        return this.bindingSdk(b, depth);
       }
       case "MemberExpression": {
         const obj = unwrap(e.object);
@@ -796,6 +817,26 @@ class Analyzer {
       default:
         return undefined;
     }
+  }
+
+  /** Which SDK a variable or parameter holds, from its type annotation or initialiser. */
+  private bindingSdk(b: Binding, depth = 0): Destination | undefined {
+    if (b.k !== "const" && b.k !== "let" && b.k !== "param") return undefined;
+    if (b.sdk !== undefined) return b.sdk ?? undefined;
+    b.sdk = null;
+    let dest = this.sdkFromTypes(b.types ?? [], b.scope);
+    // `const { default: posthog } = await import("posthog-js")` keeps the SDK; other destructured keys don't.
+    const whole = !b.path?.length || (b.path.length === 1 && b.path[0] === "default");
+    if (!dest && b.init && b.init.type !== "TSEnumDeclaration" && whole) dest = this.sdkOf(b.init, b.scope, depth + 1);
+    b.sdk = dest ?? null;
+    return dest;
+  }
+
+  /** The import an expression names directly, e.g. a class field `private client = posthog`. */
+  private importOf(node: Expression, scope: Scope): { source: string; imported: string } | undefined {
+    if (node.type !== "Identifier") return undefined;
+    const b = this.lookup(scope, node.name);
+    return b?.k === "import" ? { source: b.source!, imported: b.imported! } : undefined;
   }
 
   /** A module-level helper like `getClient = () => client` whose returned value is an SDK client. */
@@ -1017,8 +1058,16 @@ class Analyzer {
           top = { k: "class" };
           break;
         case "const":
-          top = { k: "const", val: this.constVal(b) };
+        case "let": {
+          // An exported client (`export const posthog = new PostHog(key)`) is recognised where it is imported.
+          // Constants that are plain data keep their value even when typed with an SDK type.
+          const val = b.k === "const" ? this.constVal(b) : undefined;
+          const data = val && ["str", "tpl", "concat", "num", "bool", "null", "obj", "arr", "fn"].includes(unwrapVal(val).k);
+          const dest = data ? undefined : this.bindingSdk(b);
+          if (dest) top = { k: "const", val: { k: "sdk", dest, server: this.summary.sdkServer.has(dest), s: 0, e: 0 } };
+          else top = val ? { k: "const", val } : { k: "var" };
           break;
+        }
         default:
           top = { k: "var" };
       }
@@ -1092,9 +1141,9 @@ function isFunction(node: Node): node is Fn {
   return node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" || node.type === "FunctionDeclaration";
 }
 
-/** `forwardRef(function Button(props) {...})` is still that component. */
+/** `forwardRef(function Button(props) {...})` is still that component; `useCallback(fn, deps)` is `fn`. */
 function componentOf(node: Expression): Fn | undefined {
-  if (node.type !== "CallExpression" || !COMPONENT_WRAPPERS.test(exprText(node.callee))) return undefined;
+  if (node.type !== "CallExpression" || !FUNCTION_WRAPPERS.test(exprText(node.callee))) return undefined;
   const arg = node.arguments[0];
   if (!arg || arg.type === "SpreadElement") return undefined;
   const fn = unwrap(arg);

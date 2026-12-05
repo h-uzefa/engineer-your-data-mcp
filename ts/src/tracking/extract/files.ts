@@ -112,7 +112,8 @@ function toRel(root: string, abs: string): string {
   return path.relative(root, abs).split(path.sep).join("/");
 }
 
-function isInside(root: string, target: string): boolean {
+/** Whether `target` is `root` or below it. */
+export function isInside(root: string, target: string): boolean {
   const rel = path.relative(root, target);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
@@ -127,12 +128,15 @@ export function isTestPath(rel: string): boolean {
 
 /**
  * Glob to RegExp for repo-relative paths: `**` crosses directories, `*` and
- * `?` don't, `{a,b}` alternates, `[...]` is a character class. A pattern
- * without a slash matches the file name at any depth, like .gitignore.
+ * `?` don't, `{a,b}` alternates, `[...]` is a character class. As in
+ * .gitignore, a pattern without a slash (a trailing one aside) matches at any
+ * depth, and a leading slash anchors it to the repo root.
  */
 export function globToRegExp(glob: string): RegExp {
-  let pattern = glob.replace(/^\.\//, "");
-  if (!pattern.includes("/")) pattern = `**/${pattern}`;
+  let pattern = glob.replace(/^\.\//, "").replace(/\/+$/, "");
+  const anchored = pattern.startsWith("/");
+  pattern = pattern.replace(/^\/+/, "");
+  if (!anchored && !pattern.includes("/")) pattern = `**/${pattern}`;
   let re = "";
   let inGroup = 0;
   for (let i = 0; i < pattern.length; i++) {

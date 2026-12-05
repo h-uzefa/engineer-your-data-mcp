@@ -1,10 +1,10 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { AuditConfig, SourceLocation, TrackingCall } from "../types.js";
 import { analyzeFile } from "./analyze.js";
 import { buildCall, locationOf } from "./calls.js";
-import { isTestPath, listRepoFiles, looksMinified, type SourceFile } from "./files.js";
+import { isInside, isTestPath, listRepoFiles, looksMinified, type SourceFile } from "./files.js";
 import { ModuleResolver } from "./modules.js";
 import { SINK_NAMES } from "./sdks.js";
 import { Project, type FileMeta } from "./symbols.js";
@@ -99,16 +99,25 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
     timings: { listMs: 0, indexMs: 0, wrappersMs: 0, callsMs: 0, totalMs: 0 },
   };
 
+  // A file must belong to one repo: overlapping paths would report each of its calls once per repo.
+  const reals: { name: string; real: string }[] = [];
+  for (const repo of cfg.repos) {
+    const info = await stat(repo.path).catch((err: Error) => {
+      throw new Error(`Repo "${repo.name}": cannot read ${repo.path} (${err.message})`);
+    });
+    if (!info.isDirectory()) throw new Error(`Repo "${repo.name}": ${repo.path} is not a directory`);
+    const real = await realpath(repo.path);
+    const other = reals.find((r) => isInside(r.real, real) || isInside(real, r.real));
+    if (other) throw new Error(`Invalid audit config: repos "${other.name}" and "${repo.name}" overlap (${repo.path})`);
+    reals.push({ name: repo.name, real });
+  }
+
   // 1. Files of every repo. Wrappers in one repo (a shared SDK) are called from others, so all are analysed together.
   const repos: { name: string; root: string; all: SourceFile[]; scanned: Set<string> }[] = [];
   const known = new Map<string, FileMeta>();
   const packageJsons: string[] = [];
   const tsconfigs: string[] = [];
   for (const repo of cfg.repos) {
-    const info = await stat(repo.path).catch((err: Error) => {
-      throw new Error(`Repo "${repo.name}": cannot read ${repo.path} (${err.message})`);
-    });
-    if (!info.isDirectory()) throw new Error(`Repo "${repo.name}": ${repo.path} is not a directory`);
     const root = path.resolve(repo.path);
     const files = await listRepoFiles(root, repo.include, repo.exclude);
     for (const s of files.skipped) diagnostics.skipped.push({ repo: repo.name, ...s });
@@ -154,13 +163,14 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
 
   // 3. Wrappers, to a fixed point across all repos.
   const wrappers = new Wrappers(project, cfg.wrappers);
-  wrappers.discover(indexed);
+  if (!wrappers.discover(indexed)) diagnostics.warnings.push("wrapper discovery stopped before reaching a fixed point; some wrappers may be missing");
   const wrappersDone = performance.now();
   diagnostics.timings.wrappersMs = Math.round(wrappersDone - indexDone);
 
   // 4. Call pass: re-parse only files that can contain a matching call.
   const callNames = new Set([...wrappers.names(), ...SINK_NAMES]);
-  const nameRe = new RegExp(`\\b(?:${[...callNames].map(escapeRe).join("|")})\\b`);
+  // Not `\b`: names like `$track` start with a non-word character.
+  const nameRe = new RegExp(`(?<![\\w$])(?:${[...callNames].map(escapeRe).join("|")})(?![\\w$])`);
   const wrapperFiles = new Set(wrappers.all.map((w) => w.file.abs));
   const importCache = new Map<string, boolean>();
   const importsWrapper = (file: FileSummary, source: string, imported: string): boolean => {
@@ -186,7 +196,10 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
       const want = (t: Target, name: string): boolean =>
         t.k === "sdk" || callNames.has(name) || (t.k === "ident" && t.bind.k === "import" && importsWrapper(summary, t.bind.source, t.bind.imported));
       const result = analyzeFile(meta, text, { mode: "calls", want });
-      if (!result.ok) return;
+      if (!result.ok) {
+        diagnostics.failures.push({ repo: meta.repo, file: meta.rel, message: result.error });
+        return;
+      }
       for (const rec of result.summary.calls) {
         const spec = wrappers.match(summary, rec, true);
         const call = spec && buildCall(project, wrappers, summary, text, rec, spec);

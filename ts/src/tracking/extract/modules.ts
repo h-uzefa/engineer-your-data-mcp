@@ -1,6 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
-import { SOURCE_EXTENSIONS } from "./files.js";
+import { isInside, SOURCE_EXTENSIONS } from "./files.js";
 
 interface PathAlias {
   prefix: string;
@@ -46,6 +46,8 @@ export class ModuleResolver {
   private readonly configs = new Map<string, CompilerPaths>();
   private readonly nearestConfig = new Map<string, CompilerPaths | null>();
   private readonly cache = new Map<string, string | null>();
+  /** Repo roots with symlinks resolved: config files are only read inside them. */
+  private realRoots: string[] = [];
   readonly warnings: string[] = [];
 
   private constructor(private readonly roots: string[], files: Iterable<string>) {
@@ -60,6 +62,7 @@ export class ModuleResolver {
 
   static async create(input: ResolverInput): Promise<ModuleResolver> {
     const resolver = new ModuleResolver(input.roots, input.files);
+    resolver.realRoots = await Promise.all(input.roots.map((r) => realpath(r).catch(() => r)));
     for (const file of input.packageJsons) await resolver.loadPackage(file);
     // tsconfig.json first; siblings like tsconfig.app.json (Vite) or tsconfig.base.json add their aliases.
     const ordered = [...input.tsconfigs].sort((a, b) => Number(!/[tj]sconfig\.json$/.test(a)) - Number(!/[tj]sconfig\.json$/.test(b)) || (a < b ? -1 : 1));
@@ -246,8 +249,15 @@ export class ModuleResolver {
     const ext = json.extends;
     for (const parent of typeof ext === "string" ? [ext] : Array.isArray(ext) ? ext : []) {
       if (typeof parent !== "string" || !parent.startsWith(".")) continue;
-      const target = path.resolve(dir, parent);
-      const loaded = await this.loadTsconfig(target.endsWith(".json") ? target : `${target}.json`, seen);
+      const resolved = path.resolve(dir, parent);
+      const target = resolved.endsWith(".json") ? resolved : `${resolved}.json`;
+      // Only files inside the repos are read: `extends` must not reach elsewhere on disk.
+      const real = await realpath(target).catch(() => undefined);
+      if (!real || !this.realRoots.some((root) => isInside(root, real))) {
+        this.warnings.push(`${file}: ignored "extends" ${JSON.stringify(parent)}, which is missing or outside the configured repos`);
+        continue;
+      }
+      const loaded = await this.loadTsconfig(target, seen);
       if (loaded) inherited = { baseUrl: loaded.baseUrl ?? inherited?.baseUrl, aliases: loaded.aliases.length ? loaded.aliases : (inherited?.aliases ?? []) };
     }
     const options = (json.compilerOptions ?? {}) as Record<string, unknown>;

@@ -39,8 +39,9 @@ export function buildCall(
     props = wrappers.valueAt(file, rec.args, spec.properties);
     // `logEvent(ev)` sending `ev.type` as the name and `ev` as properties: the name isn't a property.
     if (spec.properties.property === undefined && spec.properties.arg === spec.event.arg) exclude = spec.event.property;
-  } else if (spec.event.property !== undefined) {
-    // `logEvent({ type: "X", plan: "pro" })`: the other keys of the object are the properties.
+  } else if (spec.event.property !== undefined && !spec.wrapper) {
+    // A configured `logEvent({ type: "X", plan: "pro" })`: the other keys of the object are the properties.
+    // Not for discovered wrappers: their other keys are visibly not forwarded (`<Button eventName label>`).
     props = wrappers.valueAt(file, rec.args, { arg: spec.event.arg });
     exclude = spec.event.property;
   } else {
@@ -120,7 +121,8 @@ function propertiesOf(wrappers: Wrappers, file: FileSummary, val: Val | undefine
     if (name === exclude) continue;
     properties.push(propertyRef(name, v));
   }
-  return { properties, open: obj.open || obj.spreads.length > 0 };
+  // An object passed by name (`track("x", payload)`) can gain keys after it is declared.
+  return { properties, open: obj.open || obj.spreads.length > 0 || val.k !== "obj" };
 }
 
 /** Literal kinds only: identifiers and other expressions are "unknown", as the contract says. */

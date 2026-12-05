@@ -43,6 +43,8 @@ type ConfigWrapper = AuditConfig["wrappers"][number];
 
 /** Receivers, factories and import paths that say "this is analytics code". */
 const TRACKING_HINT = /analytic|telemetr|track|segment|mixpanel|amplitude|posthog|rudder/i;
+/** Names of objects that hold event names: `TELEMETRY_EVENT`, `AnalyticsEvents`, `trackingEvents`. */
+const REGISTRY_HINT = /event|telemetr|analytic|tracking/i;
 
 /** Names too common to match on an import path alone: `logger.log("x")`, `emitter.emit("change")`. */
 const VERY_GENERIC = new Set([
@@ -91,9 +93,10 @@ export class Wrappers {
    * name to a sink or to another wrapper. Each round re-derives every
    * wrapper from the previous round's set, until nothing changes, so chains
    * of any depth (app → shared SDK repo → vendor SDK) are found and the
-   * result doesn't depend on the order files were read in.
+   * result doesn't depend on the order files were read in. Returns false
+   * when it gave up before reaching the fixed point.
    */
-  discover(files: FileSummary[]): void {
+  discover(files: FileSummary[]): boolean {
     for (const f of files) for (const [cls, supers] of f.classes) this.classes.set(cls, [...(this.classes.get(cls) ?? []), ...supers]);
     const candidates = files.filter((f) => !f.isTest && f.fns.size);
     for (let round = 0; round < MAX_ROUNDS; round++) {
@@ -105,8 +108,9 @@ export class Wrappers {
         }
       const stable = next.size === this.byFn.size && [...next].every(([k, w]) => fingerprint(w) === fingerprint(this.byFn.get(k)));
       this.reindex(next);
-      if (stable) return;
+      if (stable) return true;
     }
+    return false;
   }
 
   /** Is `fn` a wrapper, given the wrappers known so far? Its strongest-evidence call decides how it's read. */
@@ -168,6 +172,10 @@ export class Wrappers {
     if (configured) return this.configSpec(file, rec, configured, final);
     const t = rec.target;
     if (t.k === "sdk") return this.sdkSpec(file, rec, t.dest, t.gtag, 3);
+    if (t.k === "member") {
+      const client = this.importedClient(file, t);
+      if (client) return isSinkMethod(client.dest, t.method) ? this.sdkSpec(file, rec, client.dest, false, 3, client.server) : undefined;
+    }
     const precise = this.precise(file, t);
     if (precise) return precise === "none" ? undefined : specOf(precise, 2);
     if (t.k === "member") {
@@ -216,7 +224,23 @@ export class Wrappers {
     };
   }
 
-  private sdkSpec(file: FileSummary, rec: CallRecord, dest: Destination, gtag: boolean, rank: number): CallSpec | undefined {
+  /** An SDK client created in another module and imported here (`import { posthog } from "./lib/posthog"`). */
+  private importedClient(file: FileSummary, t: Target & { k: "member" }): (Val & { k: "sdk" }) | undefined {
+    if (t.recv.k !== "import") return undefined;
+    const r = this.project.importBinding(file, t.recv.source, t.recv.imported);
+    const d = r && "file" in r ? this.project.deref(r.file, r.val) : undefined;
+    return d && "file" in d && d.val.k === "sdk" ? d.val : undefined;
+  }
+
+  /** `server`: the client is the server SDK flavour, whose calls take one object; defaults to what this file imports. */
+  private sdkSpec(
+    file: FileSummary,
+    rec: CallRecord,
+    dest: Destination,
+    gtag: boolean,
+    rank: number,
+    server = file.sdkServer.has(dest),
+  ): CallSpec | undefined {
     if (gtag) {
       const first = rec.args[0] && unwrapLocal(rec.args[0]);
       if (!first || first.k !== "str" || first.v !== "event") return undefined;
@@ -226,7 +250,7 @@ export class Wrappers {
     const first = arg && unwrapLocal(arg.k === "spread" ? arg.val : arg);
     // An object literal decides; a forwarded variable takes the form of the SDK flavour this file imports.
     const objectForm =
-      !!arg && (this.object(file, arg) !== undefined || (first?.k !== "str" && first?.k !== "tpl" && first?.k !== "concat" && file.sdkServer.has(dest)));
+      !!arg && (this.object(file, arg) !== undefined || (first?.k !== "str" && first?.k !== "tpl" && first?.k !== "concat" && server));
     if (objectForm) {
       const keys = objectKeys(dest);
       return { event: { arg: 0, property: keys.event }, properties: { arg: 0, property: keys.properties }, destinations: [dest], via: [], rank };
@@ -349,7 +373,9 @@ export class Wrappers {
     const oneWord = /^[a-z]+$/.test(name);
     const accepted =
       ev !== undefined &&
-      (strong || (!VERY_GENERIC.has(name) && (TRACKING_HINT.test(evidence.source) || (!oneWord && this.nameLike(file, ev)))));
+      (strong ||
+        (!VERY_GENERIC.has(name) &&
+          (TRACKING_HINT.test(evidence.source) || this.registryConstant(file, ev) || (!oneWord && this.nameLike(file, ev)))));
     if (!accepted) {
       if (final) this.rejected.push({ file, rec });
       return undefined;
@@ -382,6 +408,18 @@ export class Wrappers {
       }
     }
     return best;
+  }
+
+  /**
+   * A constant read from an event registry, e.g. `deps.track(TELEMETRY_EVENT.AGENTS.ADDED)`, holding a
+   * name or an event definition: evidence even for one-word names, unlike a bare literal (`meta.track("failed")`).
+   */
+  private registryConstant(file: FileSummary, val: Val): boolean {
+    const u = unwrapLocal(val);
+    if (u.k !== "ref" || !u.path.length || ![u.root, ...u.path.slice(0, -1)].some((segment) => REGISTRY_HINT.test(segment))) return false;
+    if (this.project.stringOf(file, u)) return true;
+    const d = this.project.deref(file, u);
+    return !!d && "file" in d && d.val.k === "obj";
   }
 
   /** Something that reads as an event name: a string, template, constant or registry member. */

@@ -378,6 +378,14 @@ describe("helpers", () => {
     expect(globToRegExp("*.{ts,tsx}").test("a/b.js")).toBe(false);
   });
 
+  it("globToRegExp: a trailing slash names a directory at any depth, a leading slash anchors to the root", () => {
+    expect(globToRegExp("legacy/").test("legacy/a.ts")).toBe(true);
+    expect(globToRegExp("legacy/").test("pkg/legacy/a.ts")).toBe(true);
+    expect(globToRegExp("/src").test("src/a.ts")).toBe(true);
+    expect(globToRegExp("/src").test("pkg/src/a.ts")).toBe(false);
+    expect(globToRegExp("/src/**").test("src/a/b.ts")).toBe(true);
+  });
+
   it("extractScripts keeps offsets and line numbers, and handles '>' inside attributes", () => {
     const sfc = `<template>\n  <a/>\n</template>\n<script setup lang="ts" generic="T extends Map<K, V>">\nconst x = 1;\n</script>\n`;
     const out = extractScripts(sfc)!;
@@ -394,5 +402,224 @@ describe("helpers", () => {
     expect(isTestPath("src/a.cy.ts")).toBe(true);
     expect(isTestPath("src/contest.ts")).toBe(false);
     expect(isTestPath("src/latest/index.ts")).toBe(false);
+  });
+});
+
+/** Write small repos from inline sources under the workspace and extract from them. */
+async function extractInline(
+  name: string,
+  repos: Record<string, Record<string, string>>,
+  overrides: Partial<AuditConfig> = {},
+): Promise<ExtractResult> {
+  const base = path.join(ws.root, "inline", name);
+  const list: AuditConfig["repos"] = [];
+  for (const [repo, files] of Object.entries(repos)) {
+    for (const [rel, text] of Object.entries(files)) {
+      const abs = path.join(base, repo, rel);
+      await mkdir(path.dirname(abs), { recursive: true });
+      await writeFile(abs, text);
+    }
+    list.push({ name: repo, path: path.join(base, repo) });
+  }
+  return extractCallsWithDiagnostics({ repos: list, wrappers: [], destinations: {}, includeTests: false, ...overrides });
+}
+
+const eventNames = (r: ExtractResult) => r.calls.map((c) => (c.event.kind === "literal" || c.event.kind === "reference" ? c.event.name : c.event.expression));
+
+describe("SDK clients created in one module and used in another", () => {
+  it("recognises imported Segment, PostHog and Mixpanel instances, by name, default and class field", async () => {
+    const r = await extractInline("imported-clients", {
+      app: {
+        "src/lib/analytics.ts": [
+          `import { AnalyticsBrowser } from "@segment/analytics-next";`,
+          `import { PostHog } from "posthog-node";`,
+          `import Mixpanel from "mixpanel";`,
+          `export const analytics = AnalyticsBrowser.load({ writeKey: "k" });`,
+          `export const posthog = new PostHog("key");`,
+          `export const mixpanel = Mixpanel.init("token");`,
+          `export default analytics;`,
+        ].join("\n"),
+        "src/use.ts": [
+          `import { analytics, posthog, mixpanel } from "./lib/analytics";`,
+          `import seg from "./lib/analytics";`,
+          `analytics.track("Segment Event", { a: 1 });`,
+          `posthog.capture({ distinctId: "u", event: "PostHog Event", properties: { b: 2 } });`,
+          `mixpanel.track("Mixpanel Event");`,
+          `seg.track("Default Import Event");`,
+          `export class Tracker {`,
+          `  private client = posthog;`,
+          `  send(name: string) { this.client.capture({ distinctId: "u", event: name }); }`,
+          `}`,
+          `new Tracker().send("Field Event");`,
+        ].join("\n"),
+      },
+    });
+    const byName = new Map(r.calls.map((c) => [c.event.kind === "literal" ? c.event.name : "", c]));
+    expect(byName.get("Segment Event")).toMatchObject({ destinations: ["segment"], via: [], properties: [{ name: "a", valueKind: "number", literal: 1 }] });
+    expect(byName.get("PostHog Event")).toMatchObject({ destinations: ["posthog"], properties: [{ name: "b", valueKind: "number", literal: 2 }] });
+    expect(byName.get("Mixpanel Event")?.destinations).toEqual(["mixpanel"]);
+    expect(byName.get("Default Import Event")?.destinations).toEqual(["segment"]);
+    expect(byName.get("Field Event")).toMatchObject({ destinations: ["posthog"], via: ["Tracker.send"] });
+  });
+});
+
+describe("wrapper shapes", () => {
+  it("finds call sites of wrappers memoised with useCallback", async () => {
+    const r = await extractInline("use-callback", {
+      app: {
+        "src/Panel.tsx": [
+          `import { useCallback } from "react";`,
+          `import posthog from "posthog-js";`,
+          `export function Panel() {`,
+          `  const trackClick = useCallback((name: string, props?: object) => posthog.capture(name, props), []);`,
+          `  trackClick("Panel Clicked", { a: 1 });`,
+          `  return null;`,
+          `}`,
+        ].join("\n"),
+      },
+    });
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]).toMatchObject({ callee: "trackClick", event: { kind: "literal", name: "Panel Clicked" }, via: ["trackClick"] });
+  });
+
+  it("does not report a component's other props as event properties", async () => {
+    const r = await extractInline("jsx-props", {
+      app: {
+        "src/Button.tsx": [
+          `import posthog from "posthog-js";`,
+          `export const TrackedButton = ({ eventName, label }: { eventName: string; label: string }) => (`,
+          `  <button onClick={() => posthog.capture(eventName, { source: "button" })}>{label}</button>`,
+          `);`,
+          `export const SpreadButton = ({ eventName, ...rest }: { eventName: string; [k: string]: unknown }) => (`,
+          `  <button onClick={() => posthog.capture(eventName, rest)} />`,
+          `);`,
+          `export const A = () => <TrackedButton eventName="Plain Click" label="Go" />;`,
+          `export const B = () => <SpreadButton eventName="Spread Click" plan="pro" />;`,
+        ].join("\n"),
+      },
+    });
+    const plain = r.calls.find((c) => c.callee === "TrackedButton");
+    expect(plain).toMatchObject({ event: { kind: "literal", name: "Plain Click" }, properties: [] });
+    const spread = r.calls.find((c) => c.callee === "SpreadButton");
+    expect(spread).toMatchObject({ event: { kind: "literal", name: "Spread Click" }, properties: [{ name: "plan", valueKind: "string", literal: "pro" }] });
+  });
+
+  it("matches wrappers whose names start with $", async () => {
+    const r = await extractInline("dollar", {
+      app: {
+        "src/plugin.ts": [
+          `import posthog from "posthog-js";`,
+          `export default { install(app: any) { app.config.globalProperties.$trackEvent = (name: string) => posthog.capture(name); } };`,
+        ].join("\n"),
+        "src/Comp.ts": `export default { methods: { go(this: any) { this.$trackEvent("Dollar Event"); } } };\n`,
+      },
+    });
+    expect(eventNames(r)).toEqual(["Dollar Event"]);
+  });
+
+  it("accepts a one-word method called with an event-registry constant, and still refuses literals", async () => {
+    const r = await extractInline("registry-arg", {
+      app: {
+        "src/telemetry.ts": [
+          `import posthog from "posthog-js";`,
+          `export const TELEMETRY_EVENT = { AGENTS: { ADDED: "Agent added" } } as const;`,
+          `export class Telemetry { track(event: string, props?: object) { posthog.capture(event, props); } }`,
+        ].join("\n"),
+        "src/tool.ts": [
+          `import { TELEMETRY_EVENT } from "./telemetry";`,
+          `export function run(deps: { track(e: string, p: object): void }, meta: { track(s: string): void }) {`,
+          `  deps.track(TELEMETRY_EVENT.AGENTS.ADDED, { kind: "x" });`,
+          `  meta.track("model_failed");`,
+          `}`,
+        ].join("\n"),
+      },
+    });
+    expect(eventNames(r)).toEqual(["Agent added"]);
+  });
+
+  it("reads calls inside TypeScript namespaces", async () => {
+    const r = await extractInline("namespace", {
+      app: { "src/legacy.ts": `import posthog from "posthog-js";\nnamespace Legacy {\n  export function go() { posthog.capture("In Namespace"); }\n}\n` },
+    });
+    expect(eventNames(r)).toEqual(["In Namespace"]);
+  });
+});
+
+describe("properties passed as variables", () => {
+  it("lists the keys of a constant object but marks the list open, since the object can change", async () => {
+    const r = await extractInline("props-variable", {
+      app: {
+        "src/a.ts": [
+          `import posthog from "posthog-js";`,
+          `export function f(user: string) {`,
+          `  const payload: Record<string, unknown> = { a: 1 };`,
+          `  payload.b = user;`,
+          `  posthog.capture("Payload Event", payload);`,
+          `  posthog.capture("Literal Event", { a: 1 });`,
+          `}`,
+        ].join("\n"),
+      },
+    });
+    expect(r.calls.map((c) => [c.properties.map((p) => p.name), c.propertiesOpen])).toEqual([
+      [["a"], true],
+      [["a"], false],
+    ]);
+  });
+});
+
+describe("robustness", () => {
+  it("reports a file too deeply nested to analyse and keeps going", async () => {
+    const terms = Array.from({ length: 40_000 }, (_, i) => `"p${i}"`).join(" +\n");
+    const r = await extractInline("deep", {
+      app: {
+        "src/generated.ts": `import posthog from "posthog-js";\nexport function f(x: string) { posthog.capture(x + ${terms}); }\n`,
+        "src/ok.ts": `import posthog from "posthog-js";\nposthog.capture("Still Found");\n`,
+      },
+    });
+    expect(r.diagnostics.failures).toEqual([expect.objectContaining({ file: "src/generated.ts" })]);
+    expect(eventNames(r)).toEqual(["Still Found"]);
+  });
+});
+
+describe("JavaScript with JSX", () => {
+  it("parses JSX in .js files", async () => {
+    const r = await extractInline("jsx-in-js", {
+      app: { "src/Page.js": `import posthog from "posthog-js";\nexport const Page = () => <button onClick={() => posthog.capture("JS JSX Click")} />;\n` },
+    });
+    expect(r.diagnostics.failures).toEqual([]);
+    expect(eventNames(r)).toEqual(["JS JSX Click"]);
+  });
+});
+
+describe("repo boundaries", () => {
+  it("never reads a tsconfig `extends` target outside the repos", async () => {
+    const base = path.join(ws.root, "inline", "extends-outside");
+    await mkdir(path.join(base, "app", "src"), { recursive: true });
+    await writeFile(path.join(base, "secret.json"), "TOP-SECRET-CONTENT that is not JSON\n");
+    await writeFile(path.join(base, "app", "tsconfig.json"), `{ "extends": "../secret.json" }`);
+    await writeFile(path.join(base, "app", "src", "a.ts"), `import posthog from "posthog-js";\nposthog.capture("Inside");\n`);
+    const r = await extractCallsWithDiagnostics({ repos: [{ name: "app", path: path.join(base, "app") }], wrappers: [], destinations: {}, includeTests: false });
+    expect(JSON.stringify(r.diagnostics)).not.toContain("TOP-SECRET");
+    expect(r.diagnostics.warnings.some((w) => w.includes("outside the configured repos"))).toBe(true);
+    expect(eventNames(r)).toEqual(["Inside"]);
+  });
+
+  it("still follows a relative `extends` inside the repo", async () => {
+    const r = await extractInline("extends-inside", {
+      app: {
+        "tsconfig.base.json": `{ "compilerOptions": { "baseUrl": ".", "paths": { "#events/*": ["shared/*"] } } }`,
+        "web/tsconfig.json": `{ "extends": "../tsconfig.base.json" }`,
+        "shared/events.ts": `export const EVENTS = { OPENED: "Opened" } as const;\n`,
+        "web/src/a.ts": `import posthog from "posthog-js";\nimport { EVENTS } from "#events/events";\nposthog.capture(EVENTS.OPENED);\n`,
+      },
+    });
+    expect(r.calls[0]?.event).toMatchObject({ kind: "reference", name: "Opened" });
+  });
+
+  it("rejects repos whose paths overlap, which would report every call twice", async () => {
+    await expect(extractCalls({ ...config(ws), repos: [{ name: "a", path: ws.app }, { name: "b", path: ws.app }] })).rejects.toThrow(/overlap/);
+    await expect(
+      extractCalls({ ...config(ws), repos: [{ name: "all", path: ws.root }, { name: "app", path: ws.app }] }),
+    ).rejects.toThrow(/overlap/);
   });
 });

@@ -21,6 +21,11 @@ export type Val =
   | { k: "arr"; s: number; e: number }
   | { k: "fn"; id: number; s: number; e: number }
   | { k: "new"; cls: string; s: number; e: number }
+  /**
+   * A module-level analytics client (`new PostHog(key)`, `AnalyticsBrowser.load(...)`), so other
+   * modules importing it are recognised. `server` when its file imports the server SDK flavour.
+   */
+  | { k: "sdk"; dest: Destination; server: boolean; s: number; e: number }
   /** A module-level binding (const, import, enum, function), resolved across files later. */
   | { k: "ref"; root: string; path: string[]; s: number; e: number }
   /** A function-local const, already resolved within the file. */
