@@ -1,0 +1,455 @@
+{
+  "repo": "papermark",
+  "url": "https://github.com/papermark/papermark",
+  "sha": "ed19717ec02a1ac79aecf5569159aa9d2d869312",
+  "coverage": "all",
+  "corpus": "blind2",
+  "wrappers": [
+    { "callee": "analytics.capture", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "trackAnalytics", "event": { "arg": 0, "property": "event" } },
+    { "callee": "sendGTMEvent", "event": { "arg": 0, "property": "event" } }
+  ],
+  "files": [
+    {
+      "file": "ee/features/permissions/components/dataroom-link-sheet.tsx",
+      "calls": [
+        { "line": 706, "callee": "analytics.capture", "kind": "literal", "name": "Link Updated", "properties": ["linkId", "targetId", "linkType", "teamId", "customDomain", "changes", "changedProperties"] },
+        { "line": 744, "callee": "analytics.capture", "kind": "literal", "name": "Link Added", "properties": ["linkId", "targetId", "linkType", "customDomain"] }
+      ]
+    },
+    {
+      "file": "ee/features/templates/components/dataroom-templates.tsx",
+      "calls": [
+        { "line": 125, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom Template Applied", "properties": ["dataroomId", "templateType"] }
+      ]
+    },
+    {
+      "file": "ee/features/billing/cancellation/components/pause-subscription-modal.tsx",
+      "calls": [
+        { "line": 60, "callee": "analytics.capture", "kind": "literal", "name": "Subscription Paused", "properties": ["teamId", "plan", "pauseStartsAt", "pauseEndsAt", "pauseDurationDays"] }
+      ]
+    },
+    {
+      "file": "ee/features/billing/cancellation/components/confirm-cancellation-modal.tsx",
+      "calls": [
+        { "line": 53, "callee": "analytics.capture", "kind": "literal", "name": "Subscription Cancelled", "properties": ["teamId", "plan", "endsAt"] }
+      ]
+    },
+    {
+      "file": "ee/features/billing/cancellation/components/cancellation-modal.tsx",
+      "calls": [
+        { "line": 158, "callee": "analytics.capture", "kind": "literal", "name": "Cancellation Feedback Submitted", "properties": ["teamId", "reason", "reasonLabel", "feedback", "hasCustomFeedback"] }
+      ]
+    },
+    {
+      "file": "components/upload-zone.tsx",
+      "calls": [
+        { "line": 410, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom Folder Created in Main Docs", "properties": ["folderName", "dataroomId"] },
+        { "line": 516, "callee": "analytics.capture", "kind": "literal", "name": "Folder Added (bulk)", "properties": ["count", "dataroomId", "replicated"] },
+        { "line": 1098, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "numPages", "path", "type", "contentType", "teamId", "bulkupload", "dataroomId", "$set"] }
+      ]
+    },
+    {
+      "file": "components/sidebar/nav-main.tsx",
+      "calls": [
+        { "line": 55, "callee": "analytics.capture", "kind": "literal", "name": "YIR: Banner Opened", "properties": ["source", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/sidebar/banners/slack-banner.tsx",
+      "calls": [
+        { "line": 28, "callee": "analytics.capture", "kind": "literal", "name": "Slack Connect Button Clicked", "properties": ["source", "location"] }
+      ]
+    },
+    {
+      "file": "components/settings/delete-team-modal.tsx",
+      "calls": [
+        { "line": 61, "callee": "analytics.capture", "kind": "literal", "name": "Account Deleted", "properties": ["teamName", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/domains/add-domain-modal.tsx",
+      "calls": [
+        { "line": 234, "callee": "analytics.capture", "kind": "literal", "name": "Domain Added", "properties": ["slug"] }
+      ]
+    },
+    {
+      "file": "components/domains/delete-domain-modal.tsx",
+      "calls": [
+        { "line": 62, "callee": "analytics.capture", "kind": "literal", "name": "Domain Deleted", "properties": ["slug", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/welcome/dataroom-trial.tsx",
+      "calls": [
+        { "line": 143, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom Trial Created", "properties": ["dataroomName", "useCase", "companySize", "dealSize", "dataroomId"] }
+      ]
+    },
+    {
+      "file": "components/welcome/notion-form.tsx",
+      "calls": [
+        { "line": 102, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "fileSize", "path", "type", "teamId"] },
+        { "line": 110, "callee": "analytics.capture", "kind": "literal", "name": "Link Added", "properties": ["linkId", "documentId", "customDomain", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/welcome/dataroom-ai-generate.tsx",
+      "calls": [
+        { "line": 262, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom Generated with AI", "properties": ["dataroomName"] }
+      ]
+    },
+    {
+      "file": "components/welcome/special-upload.tsx",
+      "calls": [
+        { "line": 126, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "numPages", "path", "type", "teamId"] },
+        { "line": 134, "callee": "analytics.capture", "kind": "literal", "name": "Link Added", "properties": ["linkId", "documentId", "customDomain", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/welcome/containers/upload-container.tsx",
+      "calls": [
+        { "line": 106, "callee": "analytics.capture", "kind": "literal", "name": "Document Added to Dataroom", "properties": ["documentId", "name", "numPages", "path", "type", "teamId", "dataroomId"] },
+        { "line": 133, "callee": "analytics.capture", "kind": "literal", "name": "Link Added", "properties": ["linkId", "dataroomId", "customDomain", "teamId"] },
+        { "line": 154, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "numPages", "path", "type", "contentType", "teamId"] },
+        { "line": 163, "callee": "analytics.capture", "kind": "literal", "name": "Link Added", "properties": ["linkId", "documentId", "customDomain", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/links/bulk-import-modal.tsx",
+      "calls": [
+        { "line": 365, "callee": "analytics.capture", "kind": "literal", "name": "Links Bulk Imported", "properties": ["teamId", "targetType", "targetId", "linkType", "attempted", "imported", "failed"] }
+      ]
+    },
+    {
+      "file": "components/links/delete-link-modal.tsx",
+      "calls": [
+        { "line": 86, "callee": "analytics.capture", "kind": "literal", "name": "Link Deleted", "properties": ["team", "linkId", "linkType", "viewCount"] }
+      ]
+    },
+    {
+      "file": "components/links/transfer-link-modal.tsx",
+      "calls": [
+        { "line": 151, "callee": "analytics.capture", "kind": "literal", "name": "Link Transferred", "properties": ["teamId", "linkId", "fromType", "toType", "fromTargetId", "toTargetId"] }
+      ]
+    },
+    {
+      "file": "components/links/link-sheet/index.tsx",
+      "calls": [
+        { "line": 614, "callee": "analytics.capture", "kind": "literal", "name": "Link Updated", "properties": ["linkId", "targetId", "linkType", "teamId", "customDomain", "changes", "changedProperties"] },
+        { "line": 654, "callee": "analytics.capture", "kind": "literal", "name": "Link Added", "properties": ["linkId", "targetId", "linkType", "customDomain"] }
+      ]
+    },
+    {
+      "file": "components/yearly-recap/yearly-recap-banner.tsx",
+      "calls": [
+        { "line": 114, "callee": "analytics.capture", "kind": "literal", "name": "YIR: Banner Opened", "properties": ["teamId", "source"] }
+      ]
+    },
+    {
+      "file": "components/yearly-recap/yearly-recap-modal.tsx",
+      "calls": [
+        { "line": 278, "callee": "analytics.capture", "kind": "literal", "name": "YIR: Share Clicked", "properties": ["teamId"] },
+        { "line": 306, "callee": "analytics.capture", "kind": "literal", "name": "YIR: Share Platform Clicked", "properties": ["teamId", "platform"] },
+        { "line": 348, "callee": "analytics.capture", "kind": "literal", "name": "YIR: Share Platform Clicked", "properties": ["teamId", "platform"] },
+        { "line": 360, "callee": "analytics.capture", "kind": "literal", "name": "YIR: Share Platform Clicked", "properties": ["teamId", "platform"] }
+      ]
+    },
+    {
+      "file": "components/view/document-view.tsx",
+      "calls": [
+        { "line": 173, "callee": "analytics.capture", "kind": "literal", "name": "Email Verification Requested", "properties": ["linkId", "documentId", "documentName", "linkType", "viewerEmail", "teamId"] },
+        { "line": 203, "callee": "analytics.capture", "kind": "literal", "name": "Link Viewed", "properties": ["linkId", "documentId", "linkType", "viewerId", "viewerEmail", "isEmbedded", "isTeamMember", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/view/visitor-graph.tsx",
+      "calls": [
+        { "line": 153, "callee": "analytics.capture", "kind": "literal", "name": "Account Created", "properties": ["email", "linkId", "timeSpent"] }
+      ]
+    },
+    {
+      "file": "components/view/dataroom/index-file-dialog.tsx",
+      "calls": [
+        { "line": 94, "callee": "analytics.capture", "kind": "literal", "name": "Generated Index File by visitor", "properties": ["linkId", "dataroomId", "linkType", "viewerId", "viewerEmail", "format", "viewId"] }
+      ]
+    },
+    {
+      "file": "components/teams/add-team-member-modal.tsx",
+      "calls": [
+        { "line": 145, "callee": "analytics.capture", "kind": "literal", "name": "Team Member Invitation Sent", "properties": ["email", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/datarooms/add-dataroom-modal.tsx",
+      "calls": [
+        { "line": 259, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom Generated with AI", "properties": ["dataroomName"] },
+        { "line": 322, "callee": "analytics.capture", "kind": "dynamic", "name": null, "properties": ["dataroomName"], "note": "ternary of two literals; dataroomType comes from a conditional spread" }
+      ]
+    },
+    {
+      "file": "components/datarooms/dataroom-trial-modal.tsx",
+      "calls": [
+        { "line": 117, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom Trial Created", "properties": ["dataroomName", "industry", "companySize"] }
+      ]
+    },
+    {
+      "file": "components/datarooms/settings/delete-dataroom/delete-dataroom-modal.tsx",
+      "calls": [
+        { "line": 50, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom Deleted", "properties": ["dataroomName", "dataroomId"] }
+      ]
+    },
+    {
+      "file": "components/datarooms/groups/group-card.tsx",
+      "calls": [
+        { "line": 80, "callee": "analytics.capture", "kind": "literal", "name": "Group Duplicated", "properties": ["groupId", "dataroomId"] }
+      ]
+    },
+    {
+      "file": "components/datarooms/groups/delete-group/delete-group-modal.tsx",
+      "calls": [
+        { "line": 50, "callee": "analytics.capture", "kind": "literal", "name": "Group Deleted", "properties": ["dataroomId", "groupName", "groupId"] }
+      ]
+    },
+    {
+      "file": "components/folders/import-folders-modal.tsx",
+      "calls": [
+        { "line": 234, "callee": "analytics.capture", "kind": "literal", "name": "Folder Added (bulk import)", "properties": ["count", "dataroomId"] }
+      ]
+    },
+    {
+      "file": "components/view/dataroom/dataroom-document-view.tsx",
+      "calls": [
+        { "line": 198, "callee": "analytics.capture", "kind": "literal", "name": "Email Verification Requested", "properties": ["linkId", "documentId", "documentName", "dataroomId", "linkType", "viewerEmail", "teamId"] },
+        { "line": 234, "callee": "analytics.capture", "kind": "literal", "name": "Link Viewed", "properties": ["linkId", "documentId", "dataroomId", "linkType", "viewerId", "viewerEmail", "isEmbedded", "isTeamMember", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/view/dataroom/dataroom-view.tsx",
+      "calls": [
+        { "line": 173, "callee": "analytics.capture", "kind": "literal", "name": "Email Verification Requested", "properties": ["linkId", "dataroomId", "dataroomName", "linkType", "viewerEmail", "teamId"] },
+        { "line": 201, "callee": "analytics.capture", "kind": "literal", "name": "Link Viewed", "properties": ["linkId", "dataroomId", "linkType", "viewerId", "viewerEmail", "isEmbedded", "isTeamMember", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/documents/actions/delete-documents-modal.tsx",
+      "calls": [
+        { "line": 80, "callee": "analytics.capture", "kind": "literal", "name": "Document Deleted", "properties": ["team", "documentId"] },
+        { "line": 99, "callee": "analytics.capture", "kind": "literal", "name": "Folder Deleted", "properties": ["team", "folderId"] }
+      ]
+    },
+    {
+      "file": "components/billing/upgrade-plan-modal.tsx",
+      "calls": [
+        { "line": 298, "callee": "analytics.capture", "kind": "literal", "name": "Upgrade Button Clicked", "properties": ["trigger", "teamId"] },
+        { "line": 308, "callee": "analytics.capture", "kind": "literal", "name": "Upgrade Button Clicked", "properties": ["trigger", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/billing/add-seat-modal.tsx",
+      "calls": [
+        { "line": 104, "callee": "analytics.capture", "kind": "literal", "name": "Add Seat Clicked", "properties": ["quantity", "totalSeats", "teamId", "plan"] }
+      ]
+    },
+    {
+      "file": "components/datarooms/groups/add-group-modal.tsx",
+      "calls": [
+        { "line": 78, "callee": "analytics.capture", "kind": "literal", "name": "Group Added", "properties": ["groupName", "dataroomId"] }
+      ]
+    },
+    {
+      "file": "components/datarooms/groups/add-member-modal.tsx",
+      "calls": [
+        { "line": 124, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom Group Member Added", "properties": ["emailCount", "domainCount", "teamId", "dataroomId", "groupId"] }
+      ]
+    },
+    {
+      "file": "components/datarooms/add-viewer-modal.tsx",
+      "calls": [
+        { "line": 160, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom View Invitation Sent", "properties": ["inviteeCount", "teamId", "dataroomId"] }
+      ]
+    },
+    {
+      "file": "components/datarooms/actions/remove-document-modal.tsx",
+      "calls": [
+        { "line": 65, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom Document Removed", "properties": ["team", "documentId"] },
+        { "line": 81, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom folder Removed", "properties": ["team", "folderId"] }
+      ]
+    },
+    {
+      "file": "components/billing/upgrade-plan-modal-with-discount.tsx",
+      "calls": [
+        { "line": 215, "callee": "analytics.capture", "kind": "literal", "name": "Upgrade Button Clicked", "properties": ["trigger", "teamId"] },
+        { "line": 225, "callee": "analytics.capture", "kind": "literal", "name": "Upgrade Button Clicked", "properties": ["trigger", "teamId"] }
+      ]
+    },
+    {
+      "file": "components/folders/add-folder-modal.tsx",
+      "calls": [
+        { "line": 143, "callee": "analytics.capture", "kind": "literal", "name": "Folder Added", "properties": ["folderName", "icon", "color", "dataroomId"] }
+      ]
+    },
+    {
+      "file": "components/documents/link-document-indicator.tsx",
+      "calls": [
+        { "line": 77, "callee": "analytics.capture", "kind": "literal", "name": "Document Updated", "properties": ["documentId", "url", "type", "teamId", "$set"] }
+      ]
+    },
+    {
+      "file": "components/datarooms/actions/generate-index-dialog.tsx",
+      "calls": [
+        { "line": 116, "callee": "analytics.capture", "kind": "literal", "name": "Generate Index File", "properties": ["teamId", "dataroomId", "linkId", "format"] }
+      ]
+    },
+    {
+      "file": "components/folders/edit-folder-modal.tsx",
+      "calls": [
+        { "line": 133, "callee": "analytics.capture", "kind": "literal", "name": "folder_updated", "properties": ["changed", "icon", "color", "isDataroom"] }
+      ]
+    },
+    {
+      "file": "components/documents/add-document-modal.tsx",
+      "calls": [
+        { "line": 406, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "numPages", "path", "type", "teamId", "dataroomId", "$set"] },
+        { "line": 427, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "numPages", "path", "type", "teamId", "$set"] },
+        { "line": 443, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "numPages", "path", "type", "newVersion", "teamId", "$set"] },
+        { "line": 602, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "numPages", "path", "type", "teamId", "dataroomId", "$set"] },
+        { "line": 622, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "fileSize", "path", "type", "teamId", "$set"] },
+        { "line": 755, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "numPages", "path", "type", "teamId", "dataroomId", "$set"] },
+        { "line": 775, "callee": "analytics.capture", "kind": "literal", "name": "Document Added", "properties": ["documentId", "name", "fileSize", "path", "type", "teamId", "$set"] }
+      ]
+    },
+    {
+      "file": "components/billing/upgrade-plan-container.tsx",
+      "calls": [
+        { "line": 113, "callee": "analytics.capture", "kind": "literal", "name": "Subscription Unpaused", "properties": ["teamId", "plan"] },
+        { "line": 148, "callee": "analytics.capture", "kind": "literal", "name": "Subscription Reactivated", "properties": ["teamId", "plan"] }
+      ]
+    },
+    {
+      "file": "components/billing/upgrade-plan-modal-old.tsx",
+      "calls": [
+        { "line": 104, "callee": "analytics.capture", "kind": "literal", "name": "Upgrade Button Clicked", "properties": ["trigger", "teamId"] },
+        { "line": 113, "callee": "analytics.capture", "kind": "literal", "name": "Upgrade Button Clicked", "properties": ["trigger", "teamId"] },
+        { "line": 282, "callee": "analytics.capture", "kind": "literal", "name": "Dataroom Trial Clicked", "properties": [], "note": "inline JSX onClick handler, no properties" }
+      ]
+    },
+    {
+      "file": "pages/settings/slack.tsx",
+      "calls": [
+        { "line": 107, "callee": "analytics.capture", "kind": "literal", "name": "Slack Connected", "properties": ["source", "team_id"] },
+        { "line": 123, "callee": "analytics.capture", "kind": "literal", "name": "Slack Connection Failed", "properties": ["source", "team_id", "error"] },
+        { "line": 143, "callee": "analytics.capture", "kind": "literal", "name": "Slack Connect Button Clicked", "properties": ["source", "team_id"] }
+      ]
+    },
+    {
+      "file": "pages/settings/people.tsx",
+      "calls": [
+        { "line": 185, "callee": "analytics.capture", "kind": "literal", "name": "Team Member Role Changed", "properties": ["userId", "teamId", "role"] },
+        { "line": 226, "callee": "analytics.capture", "kind": "literal", "name": "Team Member Removed", "properties": ["userId", "teamId"] },
+        { "line": 255, "callee": "analytics.capture", "kind": "literal", "name": "Team Member Invitation Resent", "properties": ["email", "teamId"] },
+        { "line": 286, "callee": "analytics.capture", "kind": "literal", "name": "Team Member Invitation Revoked", "properties": ["email", "teamId"] }
+      ]
+    },
+    {
+      "file": "pages/view/domains/[domain]/[slug]/embed.tsx",
+      "calls": [
+        { "line": 67, "callee": "analytics.capture", "kind": "literal", "name": "Embedded Link Loaded", "properties": ["domain", "slug", "embedSource", "url", "userAgent"] }
+      ]
+    },
+    {
+      "file": "pages/view/[linkId]/embed.tsx",
+      "calls": [
+        { "line": 40, "callee": "analytics.capture", "kind": "literal", "name": "Embedded Link Loaded", "properties": ["linkId", "embedSource", "url", "userAgent"] }
+      ]
+    },
+    {
+      "file": "pages/settings/billing.tsx",
+      "calls": [
+        { "line": 29, "callee": "analytics.capture", "kind": "literal", "name": "User Upgraded", "properties": ["plan", "teamId", "$set"] },
+        { "line": 35, "callee": "sendGTMEvent", "kind": "literal", "name": "upgraded", "properties": [], "note": "Google Tag Manager through @next/third-parties" },
+        { "line": 42, "callee": "analytics.capture", "kind": "literal", "name": "Stripe Checkout Cancelled", "properties": ["teamId"] }
+      ]
+    },
+    {
+      "file": "pages/welcome.tsx",
+      "calls": [
+        { "line": 51, "callee": "sendGTMEvent", "kind": "literal", "name": "signup", "properties": [], "note": "Google Tag Manager through @next/third-parties" }
+      ]
+    },
+    {
+      "file": "pages/settings/general.tsx",
+      "calls": [
+        { "line": 53, "callee": "analytics.capture", "kind": "literal", "name": "Toggle Excel Advanced Mode", "properties": ["teamId", "enableExcelAdvancedMode"] },
+        { "line": 92, "callee": "analytics.capture", "kind": "literal", "name": "Toggle Replicate Dataroom Folders", "properties": ["teamId", "replicateDataroomFolders"] },
+        { "line": 133, "callee": "analytics.capture", "kind": "literal", "name": "Update Team Name", "properties": ["teamId", "name"] }
+      ]
+    },
+    {
+      "file": "pages/api/auth/[...nextauth].ts",
+      "note": "server-side events through trackAnalytics (Jitsu), object argument with the name in `event`; identifyUser is an identify call and dub.track.lead is an affiliate conversion, neither a call site",
+      "calls": [
+        { "line": 39, "callee": "trackAnalytics", "kind": "literal", "name": "User Sign In Attempted", "properties": ["email", "userId"] },
+        { "line": 141, "callee": "trackAnalytics", "kind": "literal", "name": "User Signed In", "properties": ["email"] }
+      ]
+    },
+    {
+      "file": "pages/api/teams/[teamId]/domains/[domain]/verify.ts",
+      "calls": [
+        { "line": 157, "callee": "trackAnalytics", "kind": "literal", "name": "Domain Verified", "properties": ["slug"], "note": "inside waitUntil(...)" }
+      ]
+    },
+    {
+      "file": "pages/api/teams/[teamId]/invitations/accept.ts",
+      "calls": [
+        { "line": 142, "callee": "trackAnalytics", "kind": "literal", "name": "Team Member Invitation Accepted", "properties": ["teamId"] }
+      ]
+    },
+    {
+      "file": "lib/auth/auth-options.ts",
+      "calls": [
+        { "line": 243, "callee": "trackAnalytics", "kind": "literal", "name": "User Signed Up", "properties": ["email", "userId"] }
+      ]
+    },
+    {
+      "file": "lib/api/usage.ts",
+      "calls": [
+        { "line": 150, "callee": "fetch", "kind": "literal", "name": "api_request", "properties": ["$groups", "client", "client_version", "client_host", "method", "route", "status", "duration_ms", "plan", "source", "mode", "error_code", "$insert_id"], "note": "raw HTTP POST to PostHog's /capture/ endpoint with the event in the JSON body, no SDK; a helper with the name fixed inside it" }
+      ]
+    },
+    {
+      "file": "lib/analytics/index.ts",
+      "note": "wrapper bodies: useAnalytics().capture forwards its event parameter to posthog-js and trackAnalytics forwards its whole argument to Jitsu's analytics.track; also identify calls",
+      "calls": []
+    },
+    {
+      "file": "components/providers/posthog-provider.tsx",
+      "note": "posthog.init, identify and reset only; a $pageview capture is commented out",
+      "calls": []
+    },
+    {
+      "file": "components/providers/posthog-group-sync.tsx",
+      "note": "posthog.group only",
+      "calls": []
+    },
+    {
+      "file": "lib/tracking/video-tracking.ts",
+      "note": "look-alike: a private trackEvent(eventType) records viewers' video playback for the document owner's analytics, posted to the app's own API",
+      "calls": []
+    },
+    {
+      "file": "lib/tracking/safe-page-view-tracker.ts",
+      "note": "look-alike: trackPageViewSafely records document page views for the product's own document analytics",
+      "calls": []
+    },
+    {
+      "file": "pages/api/record_click.ts",
+      "note": "look-alike: Tinybird ingest of a viewer's link click (recordClickEvent), product data rather than product analytics",
+      "calls": []
+    },
+    {
+      "file": "pages/settings/upgrade-holiday-offer.tsx",
+      "note": "calls useAnalytics() but sends nothing",
+      "calls": []
+    }
+  ]
+}

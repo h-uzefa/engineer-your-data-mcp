@@ -5,13 +5,14 @@
  * modes per repo: first run (no declared wrappers, the headline) and with the
  * wrappers the golden file declares. See README.md. Exit codes: 0 done,
  * 1 first-run recall below --min-recall, 2 nothing could be measured (bad
- * arguments, no build, corpus mismatch, extractor missing or failing).
+ * arguments, no build, corpus mismatch, extractor missing or failing,
+ * --min-recall on repos without labelled calls).
  */
 import { access, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { GOLDEN_DIR, ORIGINAL_CORPUS, auditConfig, corpusOf, corpusRoots, loadGoldens, locateRepo, verifyCorpus } from "./golden.mjs";
+import { GOLDEN_DIR, auditConfig, byCorpusSet, corpusOf, corpusRoots, loadGoldens, locateRepo, verifyCorpus } from "./golden.mjs";
 import { LINE_TOLERANCE, checkExtracted, evaluateRepo, totalsByCorpus } from "./metrics.mjs";
 import { formatTable, percent } from "./table.mjs";
 
@@ -199,9 +200,8 @@ async function main(argv) {
   const loaded = await loadGoldens(GOLDEN_DIR, cli.repos).catch((err) => {
     throw new UsageError(err instanceof Error ? err.message : String(err));
   });
-  // The original set first, then the others by name; the sort is stable, so repos keep loadGoldens' order.
-  const setKey = (/** @type {Golden} */ g) => (corpusOf(g) === ORIGINAL_CORPUS ? "" : corpusOf(g));
-  const goldens = [...loaded].sort((a, b) => (setKey(a) < setKey(b) ? -1 : setKey(a) > setKey(b) ? 1 : 0));
+  // Grouped by set, in the order the sets were labelled; repos keep loadGoldens' order within a set.
+  const goldens = byCorpusSet(loaded);
   const extractCalls = await loadExtractor();
 
   // Check every checkout before spending minutes on extraction.
@@ -256,7 +256,12 @@ async function main(argv) {
   }
 
   const recall = totals.firstRun.all.metrics.recall;
-  if (cli.minRecall !== undefined && (recall === null || recall < cli.minRecall)) {
+  if (cli.minRecall !== undefined && recall === null) {
+    // Only look-alike files (such as mattermost's): nothing to gate on, which is not a low score.
+    console.error("--min-recall can't be checked: the selected repos have no labelled calls, so there is no recall to compare.");
+    return 2;
+  }
+  if (cli.minRecall !== undefined && recall !== null && recall < cli.minRecall) {
     console.error(`First-run recall ${percent(recall)} is below --min-recall ${percent(cli.minRecall)}`);
     return 1;
   }

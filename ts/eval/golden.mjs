@@ -43,9 +43,33 @@ const KINDS = ["literal", "reference", "template", "dynamic"];
 export const GOLDEN_DIR = fileURLToPath(new URL("./golden", import.meta.url));
 /** The set a golden file without `corpus` belongs to: the repos the extractor was developed against. */
 export const ORIGINAL_CORPUS = "original";
+/**
+ * The corpus sets in the order they were labelled, which is the order reports
+ * list them in: the original repos, held-out round 1 and blind round 2. A set
+ * not listed here comes after them, by name.
+ */
+const CORPUS_SETS = [ORIGINAL_CORPUS, "heldout", "blind2"];
 
 /** @param {Golden} golden */
 export const corpusOf = (golden) => golden.corpus ?? ORIGINAL_CORPUS;
+
+/**
+ * Golden sets grouped by corpus set, in `CORPUS_SETS` order (unlisted sets
+ * after, by name); within a set they keep their order.
+ * @param {Golden[]} goldens
+ * @returns {Golden[]}
+ */
+export function byCorpusSet(goldens) {
+  /** @param {Golden} g */
+  const rank = (g) => {
+    const i = CORPUS_SETS.indexOf(corpusOf(g));
+    return i === -1 ? CORPUS_SETS.length : i;
+  };
+  /** @param {string} x @param {string} y */
+  const byName = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+  // Array.prototype.sort is stable, so ties keep their input order.
+  return [...goldens].sort((a, b) => rank(a) - rank(b) || byName(corpusOf(a), corpusOf(b)));
+}
 
 /** @param {unknown} value */
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);

@@ -23,40 +23,44 @@ cd ts
 npm ci && npm run build                          # both scripts import dist/
 eval/clone-corpus.sh ~/eyd-corpus/original appsmith chatwoot documenso hoppscotch infisical langfuse n8n
 eval/clone-corpus.sh ~/eyd-corpus/heldout budibase cal.diy formbricks
-export EYD_CORPUS="$HOME/eyd-corpus/original:$HOME/eyd-corpus/heldout"   # ";" between folders on Windows
+eval/clone-corpus.sh ~/eyd-corpus/blind2 lobehub mattermost papermark
+export EYD_CORPUS="$HOME/eyd-corpus/original:$HOME/eyd-corpus/heldout:$HOME/eyd-corpus/blind2"   # ";" between folders on Windows
 node eval/run.mjs --json /tmp/eyd-eval.json      # about a minute
 node eval/findings.mjs                           # about 15 seconds
 ```
 
-`EYD_CORPUS` lists one or more folders, separated like `PATH`; each repo must be checked out in exactly one of them, so the held-out repos can live in a folder of their own (or everything in one folder: `clone-corpus.sh ~/eyd-corpus` with no repo names clones all of them there). Shallow clones take about 5 GB.
+`EYD_CORPUS` lists one or more folders, separated like `PATH`; each repo must be checked out in exactly one of them, so each corpus set can live in a folder of its own (or everything in one folder: `clone-corpus.sh ~/eyd-corpus` with no repo names clones all of them there). Shallow clones take about 6 GB.
 
-## Headline: the first run
+## Headline: the first run on blind round 2
 
-A new user runs the audit without declaring anything, so the first run (no declared wrappers) is the headline. Measured with the extractor at commit be81a79:
+A new user runs the audit without declaring anything, so the first run (no declared wrappers) is the headline, and blind round 2 is the set to quote: the only one the extractor has not been tuned on, labelled and committed before it was ever run there. Measured with the extractor at commit 1297012:
 
 | Corpus | Repos | Labelled calls | Recall | Precision | Names | Recall with declared wrappers |
 |---|---|---|---|---|---|---|
 | original | 7 | 516 | 86.6% | 99.8% | 100.0% | 99.0% |
-| **held-out** | 3 | 155 | **60.6%** | 100.0% | 100.0% | 96.8% |
-| all | 10 | 671 | 80.6% | 99.8% | 100.0% | 98.5% |
+| held-out round 1, no longer blind (used for tuning in round 3) | 3 | 155 | 60.6% | 100.0% | 100.0% | 96.8% |
+| **blind round 2** | 3 | 146 | **63.0%** | **100.0%** | 100.0% | 90.4% |
+| all | 13 | 817 | 77.5% | 99.8% | 100.0% | 97.1% |
 
-At commit 6deecb8 the same table read 86.8% / 60.0% / 80.6% first run and 99.2% / 96.8% / 98.7% declared. Since then GTM became a supported destination (cal.diy 96.2% to 100%), and one-call helpers are reported at their callers (langfuse 97.1% to 95.6%, see [below](#where-the-labels-and-the-extractor-deliberately-differ)).
+The original and held-out rows read the same at commit be81a79. Rounds that change the extractor are re-measured after they are merged; this table measures the base they started from.
 
-The original repos are the ones the extractor was developed against, so their numbers flatter it; the held-out repos were labelled blind (below) and are the honest measure. What the first run misses there:
+The original repos are the ones the extractor was developed against, so their numbers flatter it. Held-out round 1 was labelled blind (below), but its misses are used for tuning in round 3, so it can flatter it too; its numbers are kept to show how much that tuning moves it. What the first run misses on blind round 2:
 
-- **budibase, 27.3%:** its backend sends every event through its own `publishEvent`, which posts to the vendor's own analytics endpoint over HTTP rather than through an analytics SDK, so nothing marks it as a wrapper. The report's coverage section suggests it as a candidate wrapper (147 call sites). Declaring `publishEvent` finds all of them, and also matches the builder's `API.publishEvent(...)`, a request whose type the server maps to an event, the one false positive among the held-out labels.
-- **formbricks, 90.4%:** a local closure `capture` that forwards to the wrapper, passed to helpers as a callback parameter typed with a function type alias; missed in both modes.
-- **cal.diy, 100%:** its one miss at commit 6deecb8 was a Google Tag Manager `dataLayer.push({ event })` through a helper; GTM is a recognised destination since. GTM support was added for the product, not for this repo, but the held-out score benefits from it.
+- **lobehub, 0.0% (71.7% declared):** every event goes through the vendor's own `@lobehub/analytics` package (a manager wrapping PostHog, GA4 and X Ads, called as `track({ name, properties })`), which nothing marks as an analytics SDK, so the first run finds no call at all. The report's coverage section lists the three entry points among its candidate wrappers (`trackProductUsageEvent`, `analytics.track`, `analyticsClient.track`). With them declared, 13 calls are still missed: 11 calls of a local `emit(name, properties)` in the onboarding metrics service, missed even with `emit` declared, and two calls inside local callbacks that the extractor reports at their callers instead (see [below](#where-the-labels-and-the-extractor-deliberately-differ)); those five caller reports are the five false positives, so declared precision is 86.8%.
+- **papermark, 92.0% (99.0% declared):** its client events (`useAnalytics().capture`, a hook returning a PostHog wrapper) are all found. Missed: five server events through `trackAnalytics({ event, ... })`, which forwards to Jitsu's `analytics.track`, and two Google Tag Manager events through `sendGTMEvent` from `@next/third-parties`; both are candidate wrappers in the report and found once declared. One event posted to PostHog's `/capture/` endpoint with a plain `fetch` is missed in both modes.
+- **mattermost, nothing to find:** its JavaScript sends no product analytics at this commit; what is left under telemetry names is performance measurement. Its nine labelled files are look-alikes (performance marks from a module named `telemetry_actions`, performance metrics, telemetry-named hooks, a Tag Manager snippet inside a string), and nothing is extracted from them in either mode. It contributes no recall, only the absence of false positives.
 
-`node eval/run.mjs` prints the current numbers: one row per repo and mode (`first-run`, then `declared`), the totals of each corpus set and of all of them, and the headline line. Columns are defined under [Metrics](#metrics).
+The first blind score was 63.9% (92 of 144): two `sendGTMEvent` calls were missing from the papermark labels and were added after that run (see [Blind round 2](#blind-round-2)); the extractor misses both, so the correction lowered the score.
+
+`node eval/run.mjs` prints the current numbers: one row per repo and mode (`first-run`, then `declared`), the totals of each corpus set (original, held-out round 1, blind round 2, in the order they were labelled) and of all of them, and the headline line. Columns are defined under [Metrics](#metrics).
 
 | Option | |
 |---|---|
 | `repo...` | Only these repos, e.g. `node eval/run.mjs hoppscotch budibase` |
 | `--json <file>` | Also write the full report: per-repo counts for both modes, totals per corpus set, and every missed, spurious, misnamed, mis-kinded call and property difference |
-| `--min-recall <0-1>` | Exit 1 when the first-run recall over all repos is below the threshold |
+| `--min-recall <0-1>` | Exit 1 when the first-run recall over all repos is below the threshold; exit 2 when the selected repos have no labelled calls (`node eval/run.mjs mattermost`), since there is no recall to compare |
 
-Exit codes: `0` scored, `1` below `--min-recall`, `2` nothing could be scored (no build, `EYD_CORPUS` unset, a repo missing from every corpus folder or present in two, corpus at the wrong commit, extractor not implemented, failing or returning calls that break the `TrackingCall` contract, such as absolute file paths). Before extracting anything, `run.mjs` checks that each checkout is at the labelled commit (read from its `.git`, when there is one) and that every labelled line still calls the labelled callee, so a checkout at the wrong commit fails fast instead of producing meaningless numbers.
+Exit codes: `0` scored, `1` below `--min-recall`, `2` nothing could be scored (no build, `EYD_CORPUS` unset, `--min-recall` on repos without labelled calls, a repo missing from every corpus folder or present in two, corpus at the wrong commit, extractor not implemented, failing or returning calls that break the `TrackingCall` contract, such as absolute file paths). Before extracting anything, `run.mjs` checks that each checkout is at the labelled commit (read from its `.git`, when there is one) and that every labelled line still calls the labelled callee, so a checkout at the wrong commit fails fast instead of producing meaningless numbers.
 
 Each repo is extracted alone, with `includeTests: true` (labels include calls in tests) and no destinations: once with no wrappers declared (first run) and once with the golden file's `wrappers`. A repo that declares none is extracted once and reported in both rows.
 
@@ -92,13 +96,26 @@ Labelled by reading the code and following constants across files by hand (impor
 | budibase | held-out | sample | 26 | 9 | 77 | 0 / 75 / 0 / 2 | 0 |
 | cal.diy | held-out | all | 21 | 7 | 26 | 26 / 0 / 0 / 0 | 0 |
 | formbricks | held-out | sample | 41 | 9 | 52 | 40 / 9 / 0 / 3 | 0 |
-| **total** | | | **285** | **68** | **671** | **350 / 269 / 10 / 42** | **40** |
+| lobehub | blind2 | all | 31 | 10 | 46 | 24 / 21 / 0 / 1 | 7 |
+| mattermost | blind2 | all | 9 | 9 | 0 | 0 / 0 / 0 / 0 | 0 |
+| papermark | blind2 | all | 68 | 7 | 100 | 99 / 0 / 0 / 1 | 0 |
+| **total** | | | **393** | **94** | **817** | **473 / 290 / 10 / 44** | **47** |
 
-`all` means every file with tracking calls (plus look-alikes); `sample` means files chosen to cover each repo's patterns: literals, constants imported across files and packages, object-argument names, templates, dynamic names, local and shared wrappers, Vue and Svelte single-file components, server-side SDK calls, in-house pipelines and tests. Plane is not included: its open-source edition has no tracking.
+`all` means every file with tracking calls (plus look-alikes); `sample` means files chosen to cover each repo's patterns: literals, constants imported across files and packages, object-argument names, templates, dynamic names, local and shared wrappers, Vue and Svelte single-file components, server-side SDK calls, in-house pipelines and tests. Plane is not included: its open-source edition has no tracking. mattermost, which has none in its JavaScript either, is included on purpose: it was picked blind, and a repo with nothing to find still measures false positives.
 
-### Held-out repos, labelled blind
+### Blind round 2
 
-budibase, cal.diy and formbricks were labelled by reading their source only, without running the extractor or the audit on them or looking at any output for them, and the labels were committed before the first run on these repos. Nothing in the extractor, its tests or its history refers to them. Keep them that way: a fix motivated by a held-out miss makes that repo part of the training set, so label a fresh held-out repo when that happens. Their samples:
+lobehub, mattermost and papermark were labelled by reading their source only, before the extractor was built or run on them and without looking at any output for them; the labels were committed before the first run. Nothing in the extractor, its tests or its history refers to them. Keep them that way: a fix motivated by a miss here makes the repo part of the training set, so label a fresh blind set when that happens, as round 3 did to held-out round 1. `test/tracking/eval.test.ts` fails when anything under `src/` or `test/` (other than the eval tests) names a `blind2` repo, which also catches support for its own packages (`@lobehub/analytics`); a change that needs one moves that repo out of `blind2` first.
+
+One correction followed the first run: the papermark labels had missed two Google Tag Manager calls (`sendGTMEvent({ event })` from `@next/third-parties`), one of them in a labelled file, which the report's candidate wrappers pointed at. The code shows they are call sites under the rules below, so they were added in a commit of their own and `sendGTMEvent` declared; the extractor misses both on the first run, so the correction lowered its score (63.9% to 63.0%). No other label was changed after the run. Their samples:
+
+- **papermark** (`all`): client events through `const analytics = useAnalytics(); analytics.capture("Name", { ... })` (a hook returning a function that calls posthog-js), including `$set` keys and a ternary of two literals; server events through `trackAnalytics({ event: "Name", ... })`, which forwards its argument to Jitsu; Google Tag Manager events through `sendGTMEvent`; and an `api_request` event posted to PostHog's `/capture/` endpoint with `fetch`, a helper with the name fixed inside it. Look-alikes: the wrapper bodies, PostHog init, identify and group calls (and a commented-out `$pageview`), a page that calls `useAnalytics()` and sends nothing, and the product's own document analytics: viewers' page views, link clicks and video playback recorded to Tinybird through the app's API (`trackPageViewSafely`, `recordClickEvent`, a private `trackEvent("played")`). Dub's `track.lead` (an affiliate conversion) is not a call site.
+- **lobehub** (`all`): `@lobehub/analytics` events, `track({ name, properties })`, through the module-level `analyticsClient`, the `useAnalytics()` hook's `analytics`, the server's instance, and `trackProductUsageEvent` (which checks the user's telemetry setting); names as literals, as members of local `as const` objects and as an exported constant; helpers with the name fixed inside them; a local `emit(name, properties)` whose callers are the call sites; a name read from a member of a callback's parameter (`event.name`, labelled `dynamic`); and test calls of the client and the wrapper. Look-alikes: the wrapper bodies, callers of one-helper-per-event modules, an identify call, a boot-timing beacon, `analytics.track` inside a doc comment, an Electron screenshot `capture`, and two non-analytics `track` methods. Marketplace reports (`discoverService.reportMcpEvent({ event: "click", ... })`) feed the LobeHub market's item statistics and are treated as product data, not labelled.
+- **mattermost** (`all`, no calls): see the headline. The labelled files are the places most likely to be mistaken for tracking.
+
+### Held-out round 1: no longer blind (used for tuning in round 3)
+
+budibase, cal.diy and formbricks were labelled by reading their source only, without running the extractor or the audit on them or looking at any output for them, and the labels were committed before the first run on these repos. Their misses are used for tuning in round 3, so they are no longer blind: from then on their numbers can flatter the extractor like the original set's, and blind round 2 is the honest measure. At commit 6deecb8 budibase scored 27.3% (its backend's in-house `publishEvent` pipeline, found once declared), formbricks 90.4% (a local closure passed to helpers as a callback) and cal.diy 96.2% (a Google Tag Manager push through a helper, recognised since). Their samples:
 
 - **cal.diy** (`all`): every PostHog call in the web app and packages, plus a Google Tag Manager event sent through a local helper. Look-alikes: a survey-trigger SDK call, an embed event bus, affiliate conversions sent through an installed app's API, a page-view collector config, a commented-out telemetry call and error reporting.
 - **formbricks** (`sample`, 32 of about 60 files with calls): server events through `capturePostHogEvent` (name in the second argument, a local properties object, a ternary, a computed member of a `Record`, constants from a shared module), client events through `posthog.capture` and two client wrappers, workflow events through `trackWorkflowEvent` with `as const` constants, and a closure passed as a callback. Look-alikes: the product's own SDK `track`, identify and group calls, LLM and MCP tracing, and a method named `capture` that collects answers.
@@ -112,7 +129,7 @@ budibase, cal.diy and formbricks were labelled by reading their source only, wit
   "url": "https://github.com/hoppscotch/hoppscotch",
   "sha": "f690151d…",                   // commit the labels were made against
   "coverage": "all",                    // or "sample"
-  "corpus": "heldout",                  // optional: the set it belongs to; left out for the original repos
+  "corpus": "heldout",                  // optional: the set it belongs to ("heldout", "blind2"); left out for the original repos
   "wrappers": [                         // what a user of this repo would declare (AuditConfig.wrappers)
     { "callee": "platform.analytics?.logEvent", "event": { "arg": 0, "property": "type" }, "properties": { "arg": 0 } }
   ],
@@ -133,9 +150,9 @@ No source code is copied into the labels; `note` fields describe a pattern in wo
 
 ### Labelling rules
 
-- **Call site**: a call that sends a named product-analytics event, either an SDK call (PostHog `capture`, Segment, RudderStack, Amplitude, Mixpanel `track`, GA4 `gtag`, Google Tag Manager `dataLayer.push({ event })`) or a call to a function that passes its argument on to one (a wrapper, including local helpers and in-house pipelines that post events to the vendor's own analytics endpoint, such as budibase's `publishEvent`).
+- **Call site**: a call that sends a named product-analytics event, either an SDK call (PostHog `capture`, Segment, RudderStack, Amplitude, Mixpanel `track`, GA4 `gtag`, Google Tag Manager `dataLayer.push({ event })` or `sendGTMEvent({ event })`) or a call to a function that passes its argument on to one (a wrapper, including local helpers and in-house pipelines that post events to the vendor's own analytics endpoint, such as budibase's `publishEvent`). An HTTP request that posts a named event straight to an analytics API (papermark's `fetch` to PostHog's `/capture/`) is a call site too.
 - **Forwarding**: when the event name inside a wrapper is exactly one of the enclosing function's parameters, and that function is called elsewhere with the name, the callers are the call sites and the forwarding call is not. A name that comes from a component prop set in JSX, a request body or a lookup stays a call site, usually `dynamic`. A template built from a parameter (`` `score:${kind}` ``) is a call site of kind `template`.
-- **Not call sites**: page views without an event name (`logPageView(path)`), identify and group calls, error reporting (`captureException`), assertions and mocks in tests, event buses (`emitter.emit(...)`), survey-trigger actions of a survey SDK (`formbricks.track(action)`), and non-analytics methods that happen to be called `track` or `capture`. A page view sent as a named event (`track("$pageview")`) is a call site. A wrapper whose event name is fixed inside it (one helper per event) has its call site inside the helper, and calls of the helper are not call sites.
+- **Not call sites**: page views without an event name (`logPageView(path)`), identify and group calls, error reporting (`captureException`), assertions and mocks in tests, event buses (`emitter.emit(...)`), survey-trigger actions of a survey SDK (`formbricks.track(action)`), affiliate conversions (`dub.track.lead`), the product's own data about its users' content (papermark's document page views and video playback, lobehub's marketplace item reports), and non-analytics methods that happen to be called `track` or `capture`. A page view sent as a named event (`track("$pageview")`) is a call site. A wrapper whose event name is fixed inside it (one helper per event) has its call site inside the helper, and calls of the helper are not call sites.
 - **line**: 1-based line where the call expression starts, i.e. the first token of the callee chain (after `void`, `await` or `return`). For a chain split across lines this is the line of its first identifier. In Vue and Svelte single-file components it is the line in the component file, not in the extracted `<script>` block.
 - **callee**: as written, including `?.`. Informational; matching uses it only to break ties.
 - **kind**: `literal` for a string literal (or a template without interpolation); `reference` for an identifier, member chain or enum member that resolves to a constant, including n8n registry entries whose `.name` is what gets sent; `template` for a template literal with interpolation; `dynamic` for everything else: parameters, props, ternaries, `||` defaults, `let` variables, computed members such as `EVENTS[key]`, function results.
@@ -146,8 +163,9 @@ No source code is copied into the labels; `note` fields describe a pattern in wo
 ### Where the labels and the extractor deliberately differ
 
 - **Component props and hook options.** The labels keep a call whose name comes from a component prop or a hook option set by its callers as a `dynamic` call site where it is sent (`capture(trackingEventName)` inside `ActionButton`). The extractor treats such a component or hook as a wrapper and reports its callers instead (`<ActionButton trackingEventName="prompts:new_form_open">`), with their resolved names, because that is what a tracking plan can be checked against. Neither is wrong; the scores count it against the extractor. At the pinned commits this accounts for every miss and every false positive in the original repos with declared wrappers except the one-call helper below: appsmith `TemplatesLayoutWithFilters.tsx:67` and `useOnUpgrade.ts:36` (missed) and `AuthPage.tsx:108` (the `useOnUpgrade({ logEventName })` caller, a false positive because that file is sampled), and langfuse `ActionButton.tsx:99` and `JumpToPlaygroundDropdownMenuController.tsx:156` (missed). The cost of the extractor's choice: a caller it can't link, such as an `ActionButton` rendered from a configuration array (`toolbarActions: [{ trackingEventName: ... }]`), is not reported anywhere.
-- **One-call helpers.** The labels put a helper per event (one helper per fixed event name) at the sink call inside it. The extractor reports such a helper at its callers when its whole body is that one call passing a parameter on as the properties, because the properties are written at the caller (in generated files any fixed-event function counts); it reports the body only when nothing calls it. At the pinned commits this is one label: langfuse `memberInviteEvents.ts:71` (in `captureInviteCreated`) is missed in both modes and reported at `inviteOrganizationMember.ts:197`, an unsampled file. Helpers that build their own object (`memberInviteEvents.ts:83`, `:98`) stay at their body, as labelled.
-- **A local properties object.** For `const properties = { a, b }; publishEvent(X, properties)` the labels list `[]` (an identifier), while the extractor follows the local object and reports `a` and `b`, which are sent. This lowers props P wherever the pattern is common: n8n (87.3%), formbricks (`operations.ts:207`, `:209`) and above all budibase, whose every publisher builds its properties that way (26.8% with declared wrappers).
+- **One-call helpers.** The labels put a helper per event (one helper per fixed event name) at the sink call inside it. The extractor reports such a helper at its callers when its whole body is that one call passing a parameter on as the properties, because the properties are written at the caller (in generated files any fixed-event function counts); it reports the body only when nothing calls it. At the pinned commits this is one label: langfuse `memberInviteEvents.ts:71` (in `captureInviteCreated`) is missed in both modes and reported at `inviteOrganizationMember.ts:197`, an unsampled file. Helpers that build their own object (`memberInviteEvents.ts:83`, `:98`) stay at their body, as labelled. In blind round 2 a local callback counts too: lobehub `Carousel.tsx:149` (`trackCtaClick(extra)` spreads its parameter into the properties) is missed with declared wrappers and reported at its two callers, two false positives because that file is sampled.
+- **A name read from a member of a parameter.** The forwarding rule moves a call site to the callers only when the name is exactly a parameter; lobehub's `IdleCacheNotice` sends `event.name` from a local `track(event)` callback whose callers pass members of an `as const` object, so the label is one `dynamic` call where it is sent (`index.tsx:91`). The extractor reports the three callers with their resolved names instead (missed once, three false positives, with declared wrappers).
+- **A local properties object.** For `const properties = { a, b }; publishEvent(X, properties)` the labels list `[]` (an identifier), while the extractor follows the local object and reports `a` and `b`, which are sent. This lowers props P wherever the pattern is common: n8n (87.3%), formbricks (`operations.ts:207`, `:209`), lobehub (`createAgentModalAnalytics.ts:73`) and above all budibase, whose every publisher builds its properties that way (26.8% with declared wrappers).
 
 ### Updating labels
 
@@ -164,7 +182,7 @@ Labels are pinned to a commit, so they never go stale by themselves. To move a r
 | near_duplicate_names | 2 | 1 | 1 | 0 | 0 | 100.0% | 100.0% |
 | unresolved_event_name | 23 | 23 | 18 | 2 | 3 | 78.3% | 91.3% |
 
-Measured with the audit at commit be81a79, with no stale labels (at 6deecb8, 46 `naming_convention` and 1 `near_duplicate_names` fired). Precision is real / labelled, and the last column (`lenient` in the output) counts debatable findings as real; the per-rule rows are the estimates (the total that `findings.mjs` also prints mixes rules sampled at different rates).
+Measured with the audit at commit be81a79 and again at 1297012 (unchanged), with no stale labels (at 6deecb8, 46 `naming_convention` and 1 `near_duplicate_names` fired). Precision is real / labelled, and the last column (`lenient` in the output) counts debatable findings as real; the per-rule rows are the estimates (the total that `findings.mjs` also prints mixes rules sampled at different rates).
 
 **What the labels mean.** Each sampled finding was checked against the code at its call sites (and, for property findings, at every call site of the event):
 
@@ -180,6 +198,12 @@ The false findings at the pinned commits: four `inconsistent_properties` where s
 
 **Sampling.** Up to 40 findings per rule, taken round-robin across repos so no repo dominates, and within a repo in key order (`sampleFindings` in `precision.mjs`); at commit 6deecb8 the labelled findings are exactly that sample. To label after the code changes, run `node eval/findings.mjs --sample /tmp/to-label.json`: it writes the unlabelled findings that would top each rule up to 40, each with its message and call sites; read the code, set `label` (and a short `note` when it isn't obvious), drop `message` and `calls`, and add the entries to `labels.json`. `--json <file>` writes every finding with its label, or `null`.
 
+**After a rule change.** Existing labels stay as they are unless the code shows one was wrong. Run `node eval/findings.mjs` and deal with what changed:
+
+- **Stale labels.** Look the finding up in `--json` output from before and after the change. If the rule rightly no longer reports it, delete the label. If only its key moved (a reworded message, another first call site), move the label to the new key when the finding still says the same thing about the same code; otherwise label it afresh.
+- **New findings.** `--sample` only tops each rule back up to 40 live labels, so a rule that still has 40 gets no new sample and the findings the change added go unmeasured. Label them from `--json` (every finding of that rule whose label is `null`, or a round-robin sample when there are many), and say in the commit which change produced them, since the rule's precision then mixes two samples.
+- **How to judge.** From the code at the finding's call sites, by the definitions above, never by what the change was meant to do or by how the label moves the score.
+
 Exit codes: `0` measured, `2` nothing could be measured (no build, `EYD_CORPUS` unset, a checkout missing or at another commit, invalid labels).
 
 ## What the numbers cover, and what they don't
@@ -189,4 +213,4 @@ Exit codes: `0` measured, `2` nothing could be measured (no build, `EYD_CORPUS` 
 - **Code-only rules.** Without a tracking plan or exported event data only the four hygiene rules fire. The plan and data rules (`unplanned_event`, `property_missing`, `observed_not_in_code`, ...) are only tested on synthetic plans and exports in the unit tests: these repos publish neither, and a plan made up for them would measure the made-up plan. Their real-world precision rests on the extraction numbers above (a wrong name becomes a wrong plan finding).
 - **First-run config, original repos.** Findings are measured on the seven original repos only, without declared wrappers and without tests; hoppscotch, whose events the first run misses, contributes almost none.
 - **One labeller.** Labels were made by one reader; `debatable` exists because "intended or not" is a judgement, which is why both strict and lenient precision are reported.
-- **Original repos flatter the extractor**; the held-out numbers are the ones to quote, and they cover three repos.
+- **Original repos flatter the extractor**, and so can held-out round 1 once its misses are used for tuning; the blind round 2 numbers are the ones to quote, and they cover three repos, one of which (mattermost) has nothing to find.

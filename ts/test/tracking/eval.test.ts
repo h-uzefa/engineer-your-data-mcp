@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { GOLDEN_DIR, auditConfig, corpusOf, corpusRoots, loadGoldens, locateRepo, parseGolden, verifyCorpus } from "../../eval/golden.mjs";
+import { GOLDEN_DIR, auditConfig, byCorpusSet, corpusOf, corpusRoots, loadGoldens, locateRepo, parseGolden, verifyCorpus } from "../../eval/golden.mjs";
 import { checkExtracted, evaluateRepo, resolvedName, total, totalsByCorpus } from "../../eval/metrics.mjs";
 import { formatTable, percent } from "../../eval/table.mjs";
 import type { EventNameRef, TrackingCall } from "../../src/tracking/types.js";
@@ -93,6 +93,20 @@ describe("parseGolden", () => {
   it("puts a golden set in the original corpus unless it names another", () => {
     expect(corpusOf(parseGolden(golden(), "demo.json"))).toBe("original");
     expect(corpusOf(parseGolden({ ...golden(), corpus: "heldout" }, "demo.json"))).toBe("heldout");
+  });
+
+  it("groups golden sets by corpus set in labelling order, unlisted sets last by name", () => {
+    const set = (repo: string, corpus?: string) => parseGolden({ ...golden(), repo, ...(corpus && { corpus }) }, `${repo}.json`);
+    const ordered = byCorpusSet([set("a", "zeta"), set("b", "blind2"), set("c"), set("d", "heldout"), set("e", "alpha"), set("f", "blind2"), set("g")]);
+    expect(ordered.map((g) => [g.repo, corpusOf(g)])).toEqual([
+      ["c", "original"],
+      ["g", "original"],
+      ["d", "heldout"],
+      ["b", "blind2"],
+      ["f", "blind2"],
+      ["e", "alpha"],
+      ["a", "zeta"],
+    ]);
   });
 
   it("names the source and path in errors", () => {
@@ -439,7 +453,10 @@ describe("golden labels", () => {
       ["hoppscotch", "original"],
       ["infisical", "original"],
       ["langfuse", "original"],
+      ["lobehub", "blind2"],
+      ["mattermost", "blind2"],
       ["n8n", "original"],
+      ["papermark", "blind2"],
     ]);
     for (const g of goldens) {
       expect(g.files.filter((f) => f.calls.length === 0).length, `${g.repo} has look-alike files`).toBeGreaterThanOrEqual(5);
@@ -448,5 +465,26 @@ describe("golden labels", () => {
 
   it("rejects an unknown repo name", async () => {
     await expect(loadGoldens(GOLDEN_DIR, ["nope"])).rejects.toThrow("No golden labels for nope");
+  });
+
+  it("keep blind round 2 out of the extractor and its tests", async () => {
+    // eval/README.md: a fix motivated by a blind repo makes it part of the training set. Code or
+    // tests naming one (its repo or its own packages, such as @lobehub/analytics) mean the set
+    // is no longer blind: move it out of "blind2" and label a fresh blind set instead.
+    const blind = (await loadGoldens(GOLDEN_DIR)).filter((g) => corpusOf(g) === "blind2").map((g) => g.repo.toLowerCase());
+    expect(blind).toEqual(["lobehub", "mattermost", "papermark"]);
+    const root = fileURLToPath(new URL("../..", import.meta.url));
+    const hits: string[] = [];
+    for (const top of ["src", "test"]) {
+      for (const entry of await readdir(path.join(root, top), { recursive: true })) {
+        const file = `${top}/${entry.split(path.sep).join("/")}`;
+        // The eval tests list the golden repos by name on purpose.
+        if (/^test\/tracking\/eval[\w-]*\.test\.ts$/.test(file)) continue;
+        if (!(await stat(path.join(root, file))).isFile()) continue;
+        const text = (await readFile(path.join(root, file), "utf8")).toLowerCase();
+        hits.push(...blind.filter((repo) => text.includes(repo)).map((repo) => `${file} names ${repo}`));
+      }
+    }
+    expect(hits).toEqual([]);
   });
 });

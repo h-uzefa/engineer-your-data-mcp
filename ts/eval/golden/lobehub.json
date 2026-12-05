@@ -1,0 +1,223 @@
+{
+  "repo": "lobehub",
+  "url": "https://github.com/lobehub/lobehub",
+  "sha": "3fcbac06911216ea51ee460d43427166bba40272",
+  "coverage": "all",
+  "corpus": "blind2",
+  "wrappers": [
+    { "callee": "analyticsClient.track", "event": { "arg": 0, "property": "name" }, "properties": { "arg": 0, "property": "properties" } },
+    { "callee": "analytics.track", "event": { "arg": 0, "property": "name" }, "properties": { "arg": 0, "property": "properties" } },
+    { "callee": "trackProductUsageEvent", "event": { "arg": 0, "property": "name" }, "properties": { "arg": 0, "property": "properties" } },
+    { "callee": "emit", "event": { "arg": 0 }, "properties": { "arg": 1 } }
+  ],
+  "files": [
+    {
+      "file": "apps/server/src/services/user/index.ts",
+      "note": "server-side @lobehub/analytics (PostHog node) instance returned by initializeServerAnalytics; also an identify call",
+      "calls": [
+        { "line": 45, "callee": "analytics?.track", "kind": "literal", "name": "user_register_completed", "properties": ["spm"] }
+      ]
+    },
+    {
+      "file": "src/components/Analytics/HomePageTracker.tsx",
+      "calls": [
+        { "line": 16, "callee": "analytics.track", "kind": "literal", "name": "main_page_view", "properties": ["spm"], "note": "analytics from the useAnalytics() hook" }
+      ]
+    },
+    {
+      "file": "src/features/AgentSetting/store/action.ts",
+      "calls": [
+        { "line": 317, "callee": "analyticsClient.track", "kind": "literal", "name": "agent_meta_updated", "properties": ["assistant_avatar", "assistant_background_color", "assistant_description", "assistant_name", "assistant_tags", "is_inbox", "session_id", "timestamp", "user_id"] }
+      ]
+    },
+    {
+      "file": "src/features/Billboard/Carousel.tsx",
+      "calls": [
+        { "line": 149, "callee": "analytics?.track", "kind": "literal", "name": "billboard_cta_clicked", "properties": ["billboard_slug", "item_id", "position", "spm"], "note": "also spreads extra" },
+        { "line": 267, "callee": "analytics.track", "kind": "literal", "name": "billboard_served", "properties": ["billboard_slug", "item_count", "spm"] }
+      ]
+    },
+    {
+      "file": "src/features/Billboard/index.tsx",
+      "calls": [
+        { "line": 50, "callee": "analytics?.track", "kind": "literal", "name": "billboard_dismissed", "properties": ["billboard_slug", "item_count", "spm"] }
+      ]
+    },
+    {
+      "file": "src/features/Conversation/ChatInput/IdleCacheNotice/index.tsx",
+      "calls": [
+        { "line": 91, "callee": "analytics?.track", "kind": "dynamic", "name": null, "properties": ["reason", "spm", "ttlSeconds"], "note": "inside a local track(event) callback: the name is event.name, a member of the parameter, which callers set to entries of a local `as const` NOTICE_EVENTS object" }
+      ]
+    },
+    {
+      "file": "src/features/HomeInbox/NewsChatActions.tsx",
+      "calls": [
+        { "line": 39, "callee": "analytics?.track", "kind": "literal", "name": "home_daily_brief_chat_clicked", "properties": ["action", "spm"] }
+      ]
+    },
+    {
+      "file": "src/features/HomeSidebar/Footer/index.tsx",
+      "calls": [
+        { "line": 91, "callee": "analytics?.track", "kind": "literal", "name": "home_footer_menu_clicked", "properties": ["key", "spm"] },
+        { "line": 252, "callee": "analytics?.track", "kind": "literal", "name": "home_footer_menu_opened", "properties": ["keys", "spm"] }
+      ]
+    },
+    {
+      "file": "src/features/MobileHome/SessionListContent/useListNavigation.ts",
+      "calls": [
+        { "line": 49, "callee": "trackProductUsageEvent", "kind": "literal", "name": "switch_session", "properties": ["agent_id", "assistant_name", "chat_group_id", "group_id", "group_name", "resource_id", "resource_type", "spm", "user_id"] }
+      ]
+    },
+    {
+      "file": "src/features/PageEditor/collab/usePageCollab.ts",
+      "calls": [
+        { "line": 120, "callee": "analyticsClient.track", "kind": "literal", "name": "page_collab_sync_failed", "properties": ["code", "elapsed_ms"] }
+      ]
+    },
+    {
+      "file": "src/store/agent/slices/agent/action.ts",
+      "calls": [
+        { "line": 345, "callee": "analyticsClient.track", "kind": "literal", "name": "new_agent_created", "properties": ["agent_id", "assistant_name", "assistant_tags", "user_id"] }
+      ]
+    },
+    {
+      "file": "src/store/chat/slices/agentRun/actions/transports/gateway/gateway.ts",
+      "calls": [
+        { "line": 397, "callee": "trackProductUsageEvent", "kind": "literal", "name": "gateway_transport_fallback", "properties": ["operation_count", "reason"] }
+      ]
+    },
+    {
+      "file": "src/store/session/slices/session/action.ts",
+      "calls": [
+        { "line": 64, "callee": "analyticsClient.track", "kind": "literal", "name": "new_agent_created", "properties": ["assistant_name", "assistant_tags", "session_id", "user_id"] }
+      ]
+    },
+    {
+      "file": "src/features/CommandMenu/analytics.ts",
+      "note": "names from a local `as const` GLOBAL_SEARCH_EVENTS object",
+      "calls": [
+        { "line": 159, "callee": "trackProductUsageEvent", "kind": "reference", "name": "search_opened", "properties": ["menu_context", "platform", "search_session_id", "spm", "surface"] },
+        { "line": 201, "callee": "trackProductUsageEvent", "kind": "reference", "name": "search_refined", "properties": ["platform", "previous_result_count_bucket", "previous_status", "refinement_type", "search_session_id", "spm", "surface"] },
+        { "line": 227, "callee": "trackProductUsageEvent", "kind": "reference", "name": "search_query_settled", "properties": ["is_refinement", "menu_context", "platform", "query_length_bucket", "refinement_type", "search_session_id", "sequence", "spm", "surface", "type_filter"] },
+        { "line": 275, "callee": "trackProductUsageEvent", "kind": "reference", "name": "search_results_rendered", "properties": ["duration_bucket", "duration_ms", "menu_context", "platform", "refinement_type", "result_count_bucket", "search_session_id", "sequence", "spm", "status", "surface", "type_filter", "visibility_state"] },
+        { "line": 314, "callee": "trackProductUsageEvent", "kind": "reference", "name": "search_abandoned", "properties": ["last_result_count_bucket", "last_status", "platform", "query_count", "search_session_id", "spm", "surface"] },
+        { "line": 382, "callee": "trackProductUsageEvent", "kind": "reference", "name": "search_result_clicked", "properties": ["click_phase", "input_to_click_bucket", "input_to_click_ms", "menu_context", "platform", "position_bucket", "position_scope", "result_type", "search_session_id", "spm", "surface", "type_filter"], "note": "also a conditional spread of two more keys" }
+      ]
+    },
+    {
+      "file": "src/features/SettingsSearch/analytics.ts",
+      "note": "names from a local `as const` SETTINGS_SEARCH_EVENTS object",
+      "calls": [
+        { "line": 116, "callee": "trackProductUsageEvent", "kind": "reference", "name": "settings_search_query", "properties": ["query", "query_length", "result_count", "sequence", "session_id", "spm"] },
+        { "line": 139, "callee": "trackProductUsageEvent", "kind": "reference", "name": "settings_search_abandoned", "properties": ["had_results", "last_query", "last_result_count", "query_count", "session_id", "spm"] },
+        { "line": 160, "callee": "trackProductUsageEvent", "kind": "reference", "name": "settings_search_result_clicked", "properties": ["position", "query", "query_count", "result_count", "result_key", "result_type", "session_id", "spm"] }
+      ]
+    },
+    {
+      "file": "src/features/Home/NewModelShortcuts/analytics.ts",
+      "calls": [
+        { "line": 19, "callee": "trackProductUsageEvent", "kind": "reference", "name": "home_model_shortcut_clicked", "properties": ["model", "model_type", "spm"], "note": "helper with the name fixed inside it (an exported const); also spreads provider" }
+      ]
+    },
+    {
+      "file": "src/features/HomeSidebar/hooks/createAgentModalAnalytics.ts",
+      "note": "helpers with the name fixed inside them",
+      "calls": [
+        { "line": 37, "callee": "trackProductUsageEvent", "kind": "literal", "name": "create_agent_modal_creation_succeeded", "properties": ["source", "spm", "type"] },
+        { "line": 73, "callee": "trackProductUsageEvent", "kind": "literal", "name": "create_agent_modal_skill_suggestion_action", "properties": [], "note": "properties is a local object built above the call" }
+      ]
+    },
+    {
+      "file": "src/features/User/UserLoginOrSignup/trackLoginOrSignupClicked.ts",
+      "calls": [
+        { "line": 13, "callee": "analyticsClient.track", "kind": "literal", "name": "login_or_signup_clicked", "properties": ["spm"], "note": "chain split over two lines; helper with the name fixed inside it; also spreads lh_cid and provider" }
+      ]
+    },
+    {
+      "file": "src/services/onboardingMetrics/index.ts",
+      "note": "local emit(name, properties) forwards its parameters to client.track at line 45, which is not a call site; each exported trackOnboardingX helper fixes one name from the `as const` ONBOARDING_METRICS_EVENTS object",
+      "calls": [
+        { "line": 145, "callee": "emit", "kind": "reference", "name": "onboarding_step_viewed", "properties": ["spm"] },
+        { "line": 152, "callee": "emit", "kind": "reference", "name": "onboarding_started", "properties": ["spm"] },
+        { "line": 159, "callee": "emit", "kind": "reference", "name": "onboarding_step_completed", "properties": ["spm"] },
+        { "line": 166, "callee": "emit", "kind": "reference", "name": "onboarding_completed", "properties": ["spm"] },
+        { "line": 175, "callee": "emit", "kind": "reference", "name": "onboarding_understanding_started", "properties": ["spm"] },
+        { "line": 184, "callee": "emit", "kind": "reference", "name": "onboarding_understanding_progress", "properties": ["spm"] },
+        { "line": 193, "callee": "emit", "kind": "reference", "name": "onboarding_understanding_completed", "properties": ["spm"] },
+        { "line": 200, "callee": "emit", "kind": "reference", "name": "onboarding_profile_viewed", "properties": ["spm"] },
+        { "line": 207, "callee": "emit", "kind": "reference", "name": "onboarding_profile_confirmed", "properties": ["spm"] },
+        { "line": 219, "callee": "emit", "kind": "reference", "name": "onboarding_marketplace_shown", "properties": ["spm"] },
+        { "line": 232, "callee": "emit", "kind": "reference", "name": "onboarding_marketplace_picked", "properties": ["spm"] }
+      ]
+    },
+    {
+      "file": "src/libs/analytics/client.test.ts",
+      "note": "test: exercises the client's queue with the library mocked",
+      "calls": [
+        { "line": 29, "callee": "analyticsClient.track", "kind": "literal", "name": "first", "properties": [] },
+        { "line": 31, "callee": "analyticsClient.track", "kind": "literal", "name": "second", "properties": [] },
+        { "line": 43, "callee": "analyticsClient.track", "kind": "literal", "name": "live", "properties": [] }
+      ]
+    },
+    {
+      "file": "src/libs/analytics/productUsageEvent.test.ts",
+      "note": "test: calls the wrapper with an injected fake manager",
+      "calls": [
+        { "line": 43, "callee": "trackProductUsageEvent", "kind": "literal", "name": "test_event", "properties": ["source"] },
+        { "line": 57, "callee": "trackProductUsageEvent", "kind": "literal", "name": "test_event", "properties": [] },
+        { "line": 70, "callee": "trackProductUsageEvent", "kind": "literal", "name": "test_event", "properties": [] },
+        { "line": 85, "callee": "trackProductUsageEvent", "kind": "literal", "name": "test_event", "properties": [] }
+      ]
+    },
+    {
+      "file": "src/libs/analytics/client.ts",
+      "note": "wrapper body: analyticsClient.track forwards its event parameter to the @lobehub/analytics manager, or queues it; also identify",
+      "calls": []
+    },
+    {
+      "file": "src/libs/analytics/productUsageEvent.ts",
+      "note": "wrapper body: trackProductUsageEvent forwards its event parameter",
+      "calls": []
+    },
+    {
+      "file": "src/features/Auth/SignIn/useSignIn.ts",
+      "note": "calls trackLoginOrSignupClicked, a helper with the name fixed inside it, whose call site is in the helper",
+      "calls": []
+    },
+    {
+      "file": "src/features/Onboarding/index.tsx",
+      "note": "calls one-helper-per-event onboarding trackers, whose call sites are in the helpers",
+      "calls": []
+    },
+    {
+      "file": "src/store/user/slices/common/action.ts",
+      "note": "analyticsClient.identify only",
+      "calls": []
+    },
+    {
+      "file": "src/libs/bootMetrics/finalize.ts",
+      "note": "look-alike: a boot-timing performance payload sent to an ingest URL, no named event",
+      "calls": []
+    },
+    {
+      "file": "src/features/Conversation/types/hooks.ts",
+      "note": "look-alike: an analytics.track call inside a doc comment",
+      "calls": []
+    },
+    {
+      "file": "src/features/Electron/TabHost/useTabPreviewCapture.ts",
+      "note": "look-alike: tabPreview.capture takes a screenshot over Electron IPC",
+      "calls": []
+    },
+    {
+      "file": "packages/model-runtime/src/core/RouterRuntime/routeRun.ts",
+      "note": "look-alike: routeTasks.track(task) tracks pending promises",
+      "calls": []
+    },
+    {
+      "file": "packages/heterogeneous-agents/src/spawn/agentStreamPipeline.ts",
+      "note": "look-alike: codexTracker.track(raw) tracks file changes in an agent stream",
+      "calls": []
+    }
+  ]
+}

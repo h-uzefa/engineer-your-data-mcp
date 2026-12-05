@@ -1,0 +1,55 @@
+{
+  "repo": "mattermost",
+  "url": "https://github.com/mattermost/mattermost",
+  "sha": "5ce5eb3a5224ac1fc42f2608db7e5f5fb4903ba4",
+  "coverage": "all",
+  "corpus": "blind2",
+  "wrappers": [],
+  "files": [
+    {
+      "file": "webapp/channels/src/actions/telemetry_actions.tsx",
+      "note": "no product analytics at this commit: the module named telemetry_actions only sets performance marks (mark(name) calls performance.mark) and a page-load request header",
+      "calls": []
+    },
+    {
+      "file": "webapp/channels/src/components/team_sidebar/components/team_button.tsx",
+      "note": "mark(Mark.TeamLinkClicked) from telemetry_actions is a performance mark, not an event",
+      "calls": []
+    },
+    {
+      "file": "webapp/channels/src/components/post_view/post_list/post_list.tsx",
+      "note": "mark(Mark.PostListLoaded) is a performance mark, not an event",
+      "calls": []
+    },
+    {
+      "file": "webapp/channels/src/utils/performance_telemetry/reporter.ts",
+      "note": "client performance metrics (histograms and counters) posted to the server's metrics route with sendBeacon or fetch",
+      "calls": []
+    },
+    {
+      "file": "webapp/channels/src/components/common/hooks/useTelemetryIdentifySync.tsx",
+      "note": "sets the API client's user id and roles; no events",
+      "calls": []
+    },
+    {
+      "file": "webapp/channels/src/components/common/hooks/use_external_link.ts",
+      "note": "adds utm and telemetry-id query parameters to outbound links",
+      "calls": []
+    },
+    {
+      "file": "webapp/channels/src/components/admin_console/workspace-optimization/dashboard_checks/config.ts",
+      "note": "telemetryAction fields in check definitions; nothing sends them",
+      "calls": []
+    },
+    {
+      "file": "webapp/channels/src/packages/mattermost-redux/src/actions/teams.ts",
+      "note": "EventEmitter.emit('leave_team') is an in-app event bus",
+      "calls": []
+    },
+    {
+      "file": "docs/site/docusaurus.config.ts",
+      "note": "Google Tag Manager bootstrap inside a string (a head tag's innerHTML) of the docs site, not code",
+      "calls": []
+    }
+  ]
+}
