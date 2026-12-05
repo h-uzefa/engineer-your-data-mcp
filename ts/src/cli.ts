@@ -12,8 +12,9 @@ const HELP = `engineer-your-data ${VERSION}
 MCP server (stdio) giving AI assistants a sandboxed DuckDB engine over a data workspace.
 
 Usage: engineer-your-data [--workspace <dir>] [--query-timeout <seconds>] [--memory-limit <size>]
-       engineer-your-data audit [--config <file>] [--format markdown|json|sarif] [--out <file>] [--fail-on error|warning|never]
-       engineer-your-data audit init
+       engineer-your-data audit [--config <file>] [--format markdown|json|sarif] [--out <file>] [--fail-on error|warning|never] [--baseline <report.json>]
+       engineer-your-data audit calls [--config <file>] [--format json|csv] [--out <file>]
+       engineer-your-data audit init [--config <file>]
 
   --workspace <dir>          Directory the server may read and write (default: $WORKSPACE_PATH, else the current directory)
   --query-timeout <seconds>  Cancel any single query that runs longer than this (default: 120)
@@ -32,6 +33,7 @@ async function main(argv: string[]): Promise<void> {
       cwd: process.cwd(),
       stdout: (text) => process.stdout.write(text),
       stderr: (text) => process.stderr.write(text),
+      stderrIsTTY: process.stderr.isTTY === true,
     });
     return;
   }

@@ -8,13 +8,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DataEngine } from "../../src/engine/engine.js";
 import { MAX_RESULT_CHARS } from "../../src/tools/common.js";
 import { registerTrackingTools } from "../../src/tools/tracking.js";
-import { STARTER_CONFIG, loadConfig } from "../../src/tracking/config.js";
+import { STARTER_CONFIG, displayPath, loadConfig } from "../../src/tracking/config.js";
 import {
   parseAuditArgs,
   runAuditCommand,
   runTrackingAudit,
   type AuditDeps,
   type CommandDeps,
+  type Extraction,
 } from "../../src/tracking/index.js";
 import type { PlanFormat } from "../../src/tracking/plan/index.js";
 import { runAudit, type AuditInput } from "../../src/tracking/rules/index.js";
@@ -93,7 +94,7 @@ function reportOf(findings: Finding[]): AuditReport {
 function fakeDeps(findings: Finding[] = [], calls: TrackingCall[] = []) {
   const engine = { close: vi.fn(async () => undefined) };
   const deps = {
-    extractCalls: vi.fn(async (_config: AuditConfig) => calls),
+    extractCalls: vi.fn(async (_config: AuditConfig, _warnings?: string[]): Promise<Extraction> => ({ calls })),
     loadPlan: vi.fn(async (_file: string, _format?: PlanFormat): Promise<PlannedEvent[]> => [
       { name: "Signed Up", status: "active", properties: [], destinations: [], source: "yaml" },
     ]),
@@ -102,7 +103,7 @@ function fakeDeps(findings: Finding[] = [], calls: TrackingCall[] = []) {
     openEngine: vi.fn(async (_dir: string) => engine as unknown as DataEngine),
     toMarkdown: vi.fn((report: AuditReport) => `# Tracking audit\n${report.findings.length} findings`),
     toSarif: vi.fn(() => ({ $schema: "https://json.schemastore.org/sarif-2.1.0.json", version: "2.1.0" as const, runs: [] })),
-  } satisfies CommandDeps;
+  } satisfies Omit<CommandDeps, "applyBaseline">;
   return { deps, engine };
 }
 
@@ -195,7 +196,7 @@ describe("loadConfig", () => {
       "c.yaml": "repos:\n  - path: missing\n  - path: c.yaml\nplan: { file: plan.yaml }\n",
     });
     const message = await configError(path.join(dir, "c.yaml"));
-    expect(message).toContain(`repos[0].path: directory not found: missing (resolved to ${path.join(dir, "missing")})`);
+    expect(message).toContain(`repos[0].path: directory not found: missing (resolved to ${displayPath(path.join(dir, "missing"))})`);
     expect(message).toContain("repos[1].path: not a directory: c.yaml");
     expect(message).toContain("plan.file: file not found: plan.yaml");
   });
@@ -239,9 +240,12 @@ describe("runTrackingAudit", () => {
     const calls = [trackingCall("src/a.ts", 4, { kind: "literal", name: "Signed Up" })];
     const { deps, engine } = fakeDeps([], calls);
 
-    const report = await runTrackingAudit({ configFile: path.join(dir, "tracking.config.yaml"), generatedAt: "2026-01-02T03:04:05.000Z", deps });
+    const result = await runTrackingAudit({ configFile: path.join(dir, "tracking.config.yaml"), generatedAt: "2026-01-02T03:04:05.000Z", deps });
 
-    expect(report.generatedAt).toBe("2026-01-02T03:04:05.000Z");
+    expect(result.report.generatedAt).toBe("2026-01-02T03:04:05.000Z");
+    // The calls come back with the report, for an inventory of what the code sends.
+    expect(result.calls).toBe(calls);
+    expect(result.config.repos[0]!.path).toBe(path.join(dir, "app"));
     const config = deps.extractCalls.mock.calls[0]![0];
     expect(config.repos[0]!.path).toBe(path.join(dir, "app"));
     expect(deps.loadPlan).toHaveBeenCalledWith(path.join(dir, "tracking-plan.yaml"), "yaml");
@@ -265,14 +269,14 @@ describe("runTrackingAudit", () => {
     const { deps } = fakeDeps();
     deps.extractCalls.mockImplementation(async (_config: AuditConfig, warnings?: string[]) => {
       warnings?.push("1 file could not be parsed");
-      return [];
+      return { calls: [] };
     });
     deps.loadObserved.mockImplementation(async (_engine: DataEngine, _sources: ObservedSource[], warnings?: string[]) => {
       warnings?.push("2 records had no event name");
       return [];
     });
     deps.runAudit.mockImplementation(runAudit);
-    const report = await runTrackingAudit({ configFile: path.join(dir, "tracking.config.yaml"), deps });
+    const { report } = await runTrackingAudit({ configFile: path.join(dir, "tracking.config.yaml"), deps });
     expect(report.warnings).toEqual([expect.stringMatching(/not a clean pass\.$/), "1 file could not be parsed", "2 records had no event name"]);
   });
 
