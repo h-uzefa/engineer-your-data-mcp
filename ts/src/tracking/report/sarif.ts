@@ -51,21 +51,43 @@ const LEVEL: Record<Finding["severity"], SarifLevel> = { error: "error", warning
 /** GitHub code scanning resolves this base against the checked-out repository. */
 const SOURCE_ROOT = "%SRCROOT%";
 
+export interface SarifOptions {
+  /**
+   * Repo-relative path of a file, such as the tracking plan or the audit
+   * config, where results without call sites are placed (line 1). GitHub code
+   * scanning rejects the whole upload when any result has no location, so set
+   * this for logs uploaded there.
+   */
+  anchorFile?: string;
+}
+
 /**
  * SARIF 2.1.0 log so findings show as GitHub code-scanning annotations.
  *
  * One result per finding, located at its call sites. Findings without call
- * sites (a planned event nobody sends, an observed event) are kept without
- * locations; GitHub code scanning does not display those, other SARIF viewers do.
+ * sites (a planned event nobody sends, an observed event) have no location
+ * unless `options.anchorFile` gives one. Without it the log is valid SARIF,
+ * but GitHub code scanning refuses to process it if any such result is present.
  *
  * File URIs are relative to their repo. With one repo the base is
- * `%SRCROOT%`; with several, each repo name is its own `uriBaseId` (declared
- * in `originalUriBaseIds`), so results from different repos stay apart.
+ * `%SRCROOT%`; with several, each repo name is its own `uriBaseId`, so results
+ * from different repos stay apart. Every base used is declared in
+ * `originalUriBaseIds`; the anchor file is always under `%SRCROOT%`.
  */
-export function toSarif(report: AuditReport): SarifLog {
+export function toSarif(report: AuditReport, options: SarifOptions = {}): SarifLog {
   const { findings, generatedAt } = parseReport(report);
   const repos = [...new Set(findings.flatMap((f) => f.evidence.calls?.map((c) => c.repo) ?? []))].sort();
   const baseOf = (repo: string) => (repos.length > 1 ? repo : SOURCE_ROOT);
+  const anchor = options.anchorFile ? anchorLocation(options.anchorFile) : undefined;
+  const results = findings.map((f) => result(f, baseOf, anchor));
+
+  const bases = new Set(results.flatMap((r) => r.locations?.map((l) => l.physicalLocation.artifactLocation.uriBaseId) ?? []));
+  const originalUriBaseIds = Object.fromEntries(
+    [...bases].sort().map((base) => [
+      base,
+      { description: { text: base === SOURCE_ROOT ? "Root of the repository the audit ran in." : `Root of the "${base}" repository in the audit config.` } },
+    ]),
+  );
 
   return {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
@@ -87,21 +109,16 @@ export function toSarif(report: AuditReport): SarifLog {
           },
         },
         invocations: [{ executionSuccessful: true, endTimeUtc: utc(generatedAt) }],
-        ...(repos.length > 1
-          ? {
-              originalUriBaseIds: Object.fromEntries(
-                repos.map((repo) => [repo, { description: { text: `Root of the "${repo}" repository in the audit config.` } }]),
-              ),
-            }
-          : {}),
-        results: findings.map((f) => result(f, baseOf)),
+        ...(bases.size ? { originalUriBaseIds } : {}),
+        results,
       },
     ],
   };
 }
 
-function result(f: Finding, baseOf: (repo: string) => string): SarifResult {
-  const locations = (f.evidence.calls ?? []).map((c) => location(c, baseOf(c.repo)));
+function result(f: Finding, baseOf: (repo: string) => string, anchor: SarifLocation | undefined): SarifResult {
+  const calls = f.evidence.calls ?? [];
+  const locations = calls.length ? calls.map((c) => location(c, baseOf(c.repo))) : anchor ? [anchor] : [];
   const properties = {
     ...(f.event !== undefined ? { event: f.event } : {}),
     ...(f.property !== undefined ? { property: f.property } : {}),
@@ -121,12 +138,21 @@ function result(f: Finding, baseOf: (repo: string) => string): SarifResult {
 function location(c: SourceLocation, uriBaseId: string): SarifLocation {
   return {
     physicalLocation: {
-      // Percent-encode each segment so paths with spaces or `#` stay valid URI references.
-      artifactLocation: { uri: c.file.split("/").map(encodeURIComponent).join("/"), uriBaseId },
+      artifactLocation: { uri: uriOf(c.file), uriBaseId },
       // SARIF columns are 1-based; a 0 column would make the log invalid, so it is left out.
       region: { startLine: c.line, ...(c.column >= 1 ? { startColumn: c.column } : {}) },
     },
   };
+}
+
+function anchorLocation(file: string): SarifLocation {
+  const path = file.replace(/\\/g, "/").replace(/^(\.\/)+/, "");
+  return { physicalLocation: { artifactLocation: { uri: uriOf(path), uriBaseId: SOURCE_ROOT }, region: { startLine: 1 } } };
+}
+
+/** Percent-encode each segment so paths with spaces or `#` stay valid URI references. */
+function uriOf(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
 }
 
 /** SARIF timestamps are UTC; `generatedAt` may carry an offset. */

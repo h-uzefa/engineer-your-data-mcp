@@ -30,7 +30,7 @@ export const RULES: Record<FindingRule, RuleInfo> = {
     severity: "warning",
     title: "Event not in the tracking plan",
     description:
-      "Code sends an event the tracking plan does not define, or one the plan marks as deprecated. Template names count as planned when their pattern matches a planned name.",
+      "Code sends an event the tracking plan does not define, or one the plan marks as deprecated. Template names count as planned when their pattern matches a planned name. Vendor events such as $pageview are ignored unless the plan defines them.",
   },
   planned_not_in_code: {
     severity: "warning",

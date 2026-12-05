@@ -1,7 +1,7 @@
-import type { Finding, FindingRule, ObservedEvent, PlannedEvent, SourceLocation, TrackingCall } from "../types.js";
+import type { Finding, FindingRule, ObservedEvent, ObservedProperty, PlannedEvent, SourceLocation, TrackingCall, ValueKind } from "../types.js";
 import { RULE_ORDER, RULES, SEVERITY_ORDER } from "./catalog.js";
 import type { ParsedInput, RulesConfig } from "./input.js";
-import { patternMatcher } from "./names.js";
+import { patternMatcher, type NameMatcher } from "./names.js";
 
 /** Call sites listed per finding; the message always states the full count. */
 export const MAX_EVIDENCE_CALLS = 20;
@@ -9,7 +9,7 @@ export const MAX_EVIDENCE_CALLS = 20;
 export interface TemplateCall {
   call: TrackingCall;
   pattern: string;
-  matcher: RegExp;
+  matcher: NameMatcher;
 }
 
 /** Inputs indexed once and shared by every rule. */
@@ -27,6 +27,7 @@ export interface Context {
   unresolved: TrackingCall[];
   /** Plan by event name; the first entry wins when a name repeats. */
   plan?: Map<string, PlannedEvent>;
+  /** Observed events, one per destination and name. */
   observed?: ObservedEvent[];
 }
 
@@ -59,8 +60,43 @@ export function buildContext(input: ParsedInput): Context {
     templates,
     unresolved,
     ...(plan ? { plan } : {}),
-    ...(input.observed ? { observed: input.observed } : {}),
+    ...(input.observed ? { observed: mergeObserved(input.observed) } : {}),
   };
+}
+
+/**
+ * One row per destination and event. Several exports of one destination (web
+ * and server files, say) can each report an event; reported separately, every
+ * finding would repeat and drift split across them could go unnoticed. Counts
+ * and property types add up, and a property a row lacks was missing in all of
+ * that row's events.
+ */
+function mergeObserved(events: readonly ObservedEvent[]): ObservedEvent[] {
+  return [...groupBy(events, (e) => `${e.destination}\u0000${e.name}`).values()].map((rows) => {
+    if (rows.length === 1) return rows[0]!;
+    const total = rows.reduce((sum, r) => sum + r.count, 0);
+    const names = new Set(rows.flatMap((r) => r.properties.map((p) => p.name)));
+    const properties = [...names].map((name): ObservedProperty => {
+      const types: ObservedProperty["types"] = {};
+      // Whole events, so the sum does not depend on the order of the rows.
+      let missing = 0;
+      for (const row of rows) {
+        const p = row.properties.find((q) => q.name === name);
+        missing += p ? Math.round(p.missingRate * row.count) : row.count;
+        for (const [kind, n] of Object.entries(p?.types ?? {}) as [ValueKind, number][]) types[kind] = (types[kind] ?? 0) + n;
+      }
+      return { name, types, missingRate: total ? Math.min(1, missing / total) : 0 };
+    });
+    const times = (pick: (e: ObservedEvent) => string) => rows.map(pick).filter(Boolean).sort(compareText);
+    return {
+      name: rows[0]!.name,
+      destination: rows[0]!.destination,
+      count: total,
+      firstSeen: times((e) => e.firstSeen)[0] ?? "",
+      lastSeen: times((e) => e.lastSeen).at(-1) ?? "",
+      properties,
+    };
+  });
 }
 
 /** The event name when it is known exactly. */

@@ -96,11 +96,17 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
       if (observedNames.has(name)) continue;
       const calls = callsOf(name);
       const renamed = name !== event.name ? ` (looked for ${code(name)} after its transforms)` : "";
+      // Calls with no known destinations may reach any of them.
+      const elsewhere = calls.some((c) => !c.destinations.length || c.destinations.includes(destination))
+        ? []
+        : [...new Set(calls.flatMap((c) => c.destinations))].sort(compareText);
       const inCode = !ctx.hasCode
         ? ""
-        : calls.length
-          ? ` It is sent from ${count(calls.length, "call site")}.`
-          : " No audited call site sends it either.";
+        : !calls.length
+          ? " No audited call site sends it either."
+          : elsewhere.length
+            ? ` It is sent from ${count(calls.length, "call site")}, but only to ${list(elsewhere.map(code))}.`
+            : ` It is sent from ${count(calls.length, "call site")}.`;
       findings.push(
         finding("planned_not_observed", {
           event: event.name,
@@ -108,7 +114,9 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
           fix:
             ctx.hasCode && !calls.length
               ? `Instrument ${code(event.name)} first, or mark it deprecated in the plan.`
-              : `Check that the event reaches ${dest} (destination filters, consent, ad blockers), or remove ${dest} from its planned destinations.`,
+              : elsewhere.length
+                ? `Send ${code(event.name)} to ${dest} from these calls as well, or remove ${dest} from its planned destinations.`
+                : `Check that the event reaches ${dest} (destination filters, consent, ad blockers), or remove ${dest} from its planned destinations.`,
           calls,
           plan: event,
           // The name looked for at this destination; nothing arrived, so no count or last-seen time.

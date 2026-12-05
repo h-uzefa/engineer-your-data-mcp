@@ -3,7 +3,7 @@ import { UserError } from "../../src/engine/workspace.js";
 import { storedName } from "../../src/tracking/rules/data.js";
 import { MAX_NEAR_DUPLICATE_GROUPS } from "../../src/tracking/rules/hygiene.js";
 import { MAX_EVIDENCE_CALLS, RULES, runAudit, type AuditInput } from "../../src/tracking/rules/index.js";
-import { NameIndex, similarity, stylesOf, toStyle } from "../../src/tracking/rules/names.js";
+import { NameIndex, patternMatcher, similarity, stylesOf, toStyle } from "../../src/tracking/rules/names.js";
 import type { Finding, FindingRule, NamingStyle } from "../../src/tracking/types.js";
 import { call, config, dynamic, input, observed, planned, ref, template, type CallOptions } from "./fixtures/rules/factory.js";
 import { scenario } from "./fixtures/rules/scenario.js";
@@ -35,7 +35,13 @@ describe("unplanned_event", () => {
     { name: "accepts a template matching a planned name", parts: { plan, calls: [call(template("`${x} Opened`", "* Opened"))] }, expected: [] },
     { name: "reports a template matching nothing", parts: { plan, calls: [call(template("`${x} Closed`", "* Closed"))] }, expected: ["* Closed"] },
     { name: "needs a plan", parts: { calls: [call("Logged In")] }, expected: [] },
+    { name: "ignores vendor events sent by hand, e.g. SPA page views", parts: { plan, calls: [call("$pageview"), call("$identify")] }, expected: [] },
   ]);
+
+  it("still checks vendor events the plan defines", () => {
+    const found = findingsOf({ plan: [planned("$pageview", { path: "string!" })], calls: [call("$pageview")] }, "property_missing");
+    expect(found.map(subject)).toEqual(["$pageview.path"]);
+  });
 
   it("groups call sites and suggests the planned lookalike", () => {
     const [f] = findingsOf({ plan, calls: [call("Signed up", { line: 3 }), call("Signed up", { line: 1 })] }, "unplanned_event");
@@ -189,6 +195,19 @@ describe("planned_not_observed", () => {
     expect(f!.evidence.observed).toEqual({ name: "Checkout Started", destination: "mixpanel", count: 0, lastSeen: "" });
     expect(f!.evidence.calls).toHaveLength(1);
   });
+
+  it("says when the calls that send it are wired to other destinations only", () => {
+    const plan = [planned("Checkout Started", {}, { destinations: ["mixpanel"] })];
+    const elsewhere = (destinations: string[][]) =>
+      findingsOf({ plan, observed: data, calls: destinations.map((d) => call("Checkout Started", { destinations: d })) }, "planned_not_observed")[0]!;
+
+    const f = elsewhere([["segment"], ["segment", "amplitude"]]);
+    expect(f.message).toContain("It is sent from 2 call sites, but only to `amplitude` and `segment`.");
+    expect(f.fix).toBe("Send `Checkout Started` to `mixpanel` from these calls as well, or remove `mixpanel` from its planned destinations.");
+    // A call with no known destinations may reach any of them.
+    expect(elsewhere([["segment"], []]).message).toContain("It is sent from 2 call sites.");
+    expect(elsewhere([["segment", "mixpanel"]]).message).toContain("It is sent from 1 call site.");
+  });
 });
 
 describe("observed_not_in_code", () => {
@@ -280,6 +299,33 @@ describe("observed_property_type_drift", () => {
   });
 });
 
+describe("observed rows for one event and destination", () => {
+  // Several export files of one destination (e.g. web and server) can each report the same event.
+  const rows = [
+    observed("Old Step", "mixpanel", 30),
+    observed("Old Step", "mixpanel", 40),
+    observed("Signed Up", "mixpanel", 600, { plan: { types: { string: 600 } }, x: { types: { string: 990 } } }),
+    observed("Signed Up", "mixpanel", 400, { x: { types: { number: 20 } } }),
+  ];
+  const report = () => runAudit(input({ calls: [call("Signed Up")], plan: [planned("Signed Up", { plan: "string!", x: "any" })], observed: rows }));
+
+  it("are reported once, with their counts added up", () => {
+    const found = report().findings.filter((f) => f.rule === "observed_not_in_code");
+    expect(found.map((f) => f.message)).toEqual([
+      "`Old Step` arrived at `mixpanel` (70 events, last seen 2026-11-30) but no audited call site sends it.",
+    ]);
+    expect(found[0]!.evidence.observed).toMatchObject({ count: 70 });
+  });
+
+  it("are checked for drift and missing properties together", () => {
+    const found = report().findings.filter((f) => f.rule === "observed_property_type_drift");
+    expect(found.map((f) => f.message)).toEqual([
+      "`plan` is required on `Signed Up` but is missing or null in 40% of its events at `mixpanel` (400 of 1,000).",
+      "`x` on `Signed Up` arrives at `mixpanel` as string in 990 events (98%) and number in 20 events (2%).",
+    ]);
+  });
+});
+
 describe("storedName", () => {
   it.each([
     [[], "Signed Up"],
@@ -368,6 +414,39 @@ describe("name matching", () => {
     expect(index.closest("Order Complete")).toBe("Order Completed");
     expect(index.closest("Checkout Startex")).toBe("Checkout Started");
     expect(index.closest("Invite Sent")).toBeUndefined();
+  });
+
+  it.each<[string, string, boolean]>([
+    ["* Opened", "Editor Opened", true],
+    ["* Opened", " Opened", true],
+    ["* Opened", "Opened", false],
+    ["Report *", "Report Downloaded", true],
+    ["a*a", "a", false],
+    ["a*a", "aa", true],
+    ["x*y*z", "xzyz", true],
+    ["*_x_*", "a_x_b", true],
+    ["*_x_*", "a_y_b", false],
+    ["a.*", "abc", false],
+    ["Opened (*)", "Opened (x)", true],
+    ["Opened [*]+", "Opened [x]+", true],
+    ["Opened [*]+", "Opened [x]", false],
+    ["*x*", "x", true],
+  ])("pattern %s on %s is %s", (pattern, name, expected) => {
+    expect(patternMatcher(pattern)!.test(name)).toBe(expected);
+  });
+
+  it("has no catch-all matcher for patterns without letters or digits", () => {
+    expect(patternMatcher("*")).toBeUndefined();
+    expect(patternMatcher("*_*")).toBeUndefined();
+  });
+
+  it("matches patterns in linear time, even on long names that do not match", () => {
+    // A `.*` regular expression backtracks for seconds here, once per template and observed event.
+    const matcher = patternMatcher("* * * * * * * clicked")!;
+    const start = performance.now();
+    expect(matcher.test(`${"a ".repeat(60)}b`)).toBe(false);
+    expect(matcher.test(`${"a ".repeat(2000)}clicked`)).toBe(true);
+    expect(performance.now() - start).toBeLessThan(100);
   });
 });
 

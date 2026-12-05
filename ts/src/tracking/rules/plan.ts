@@ -1,6 +1,6 @@
 import type { Finding, FindingRule, PlannedEvent, PlannedProperty, PropertyRef, TrackingCall } from "../types.js";
 import { compareText, count, finding, groupBy, list, unresolvedNote, type Context } from "./context.js";
-import { NameIndex, code } from "./names.js";
+import { NameIndex, code, isReserved } from "./names.js";
 
 /**
  * Code ↔ plan: unplanned_event, planned_not_in_code, property_unplanned,
@@ -23,6 +23,8 @@ export function planRules(ctx: Context): Finding[] {
   for (const [name, calls] of ctx.byName) {
     const planned = plan.get(name);
     if (!planned) {
+      // Vendor events sent by hand (a manual `$pageview` in a single-page app) belong to the SDK, not the plan.
+      if (isReserved(name)) continue;
       findings.push(unplanned(name, code(name), calls, planIndex.closest(name)));
       continue;
     }

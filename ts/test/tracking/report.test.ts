@@ -165,10 +165,26 @@ describe("toSarif", () => {
     const single = toSarif(
       makeReport([{ rule: "unplanned_event", severity: "warning", event: "A", message: "m", evidence: { calls: [at("web", "src/my page#2.ts", 7, 0)] } }]),
     );
-    expect(single.runs[0]!.originalUriBaseIds).toBeUndefined();
+    // Declared too: GitHub's SARIF reference says relative URIs need it to be valid SARIF.
+    expect(single.runs[0]!.originalUriBaseIds).toEqual({ "%SRCROOT%": { description: { text: "Root of the repository the audit ran in." } } });
     expect(single.runs[0]!.results[0]!.locations).toEqual([
       { physicalLocation: { artifactLocation: { uri: "src/my%20page%232.ts", uriBaseId: "%SRCROOT%" }, region: { startLine: 7 } } },
     ]);
+  });
+
+  it("places results without call sites at an anchor file, since GitHub rejects an upload with any unlocated result", () => {
+    const anchored = toSarif(report, { anchorFile: "./tracking/plan.yml" }).runs[0]!;
+    expect(anchored.results.every((r) => r.locations?.length)).toBe(true);
+    const unlocated = report.findings.flatMap((f, i) => (f.evidence.calls?.length ? [] : [anchored.results[i]!]));
+    expect(unlocated.length).toBeGreaterThan(0);
+    for (const r of unlocated) {
+      expect(r.locations).toEqual([
+        { physicalLocation: { artifactLocation: { uri: "tracking/plan.yml", uriBaseId: "%SRCROOT%" }, region: { startLine: 1 } } },
+      ]);
+    }
+    // Results at call sites keep their own locations.
+    expect(anchored.results.filter((r) => !unlocated.includes(r))).toEqual(run.results.filter((r) => r.locations));
+    expect(anchored.originalUriBaseIds).toHaveProperty("%SRCROOT%");
   });
 
   it("carries the event, property and data evidence as properties", () => {

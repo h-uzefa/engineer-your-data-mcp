@@ -237,14 +237,42 @@ function deletions(key: string): Set<string> {
   return out;
 }
 
+export interface NameMatcher {
+  test(name: string): boolean;
+}
+
 /**
  * Wildcard matcher for a template pattern (`* opened`), or undefined when the
  * pattern has no letters or digits outside the wildcards and would match any name.
+ *
+ * Not a `.*` regular expression: on long names that do not match, those
+ * backtrack for seconds per pattern with a few wildcards, and they run once per
+ * template and observed event.
  */
-export function patternMatcher(pattern: string): RegExp | undefined {
+export function patternMatcher(pattern: string): NameMatcher | undefined {
   const parts = pattern.split("*");
   if (!/[\p{L}\p{N}]/u.test(parts.join(""))) return undefined;
-  return new RegExp(`^${parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "su");
+  return { test: (name) => wildcardMatch(parts, name) };
+}
+
+/**
+ * Whether `name` matches a pattern split at its wildcards. The first part must
+ * start it and the last end it; the parts between are found left to right,
+ * since the leftmost match leaves the most room for the rest.
+ */
+function wildcardMatch(parts: readonly string[], name: string): boolean {
+  const first = parts[0]!;
+  if (parts.length === 1) return name === first;
+  const last = parts.at(-1)!;
+  const end = name.length - last.length;
+  if (end < first.length || !name.startsWith(first) || !name.endsWith(last)) return false;
+  let at = first.length;
+  for (const part of parts.slice(1, -1)) {
+    const found = name.indexOf(part, at);
+    if (found < 0 || found + part.length > end) return false;
+    at = found + part.length;
+  }
+  return true;
 }
 
 /** Wrap text in a Markdown code span that survives backticks inside it. */
