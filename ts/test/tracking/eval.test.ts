@@ -6,8 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { GOLDEN_DIR, auditConfig, loadGoldens, parseGolden, verifyCorpus } from "../../eval/golden.mjs";
-import { checkExtracted, evaluateRepo, resolvedName, total } from "../../eval/metrics.mjs";
+import { GOLDEN_DIR, auditConfig, corpusOf, corpusRoots, loadGoldens, locateRepo, parseGolden, verifyCorpus } from "../../eval/golden.mjs";
+import { checkExtracted, evaluateRepo, resolvedName, total, totalsByCorpus } from "../../eval/metrics.mjs";
+import { formatTable, percent } from "../../eval/table.mjs";
 import type { EventNameRef, TrackingCall } from "../../src/tracking/types.js";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/eval", import.meta.url));
@@ -81,10 +82,17 @@ describe("parseGolden", () => {
     ["a zero line", (g: any) => (g.files[0].calls[0].line = 0), "line must be a positive integer"],
     ["duplicate properties", (g: any) => (g.files[0].calls[1].properties = ["total", "total"]), "duplicates"],
     ["a wrapper without an event index", (g: any) => (g.wrappers[0].event = {}), "wrappers[0].event.arg"],
+    ["a corpus that is a path", (g: any) => (g.corpus = "../heldout"), "corpus must be a plain name"],
+    ["the default corpus spelt out", (g: any) => (g.corpus = "original"), "leave it out for the original set"],
   ])("rejects %s", (_label, mutate, message) => {
     const g = golden();
     mutate(g);
     expect(() => parseGolden(g, "demo.json")).toThrow(message);
+  });
+
+  it("puts a golden set in the original corpus unless it names another", () => {
+    expect(corpusOf(parseGolden(golden(), "demo.json"))).toBe("original");
+    expect(corpusOf(parseGolden({ ...golden(), corpus: "heldout" }, "demo.json"))).toBe("heldout");
   });
 
   it("names the source and path in errors", () => {
@@ -261,6 +269,62 @@ describe("total", () => {
     expect(metrics.recall).toBe(0.5);
     expect(metrics.precision).toBe(1);
   });
+
+  it("totals each corpus set apart and all of them together", () => {
+    const g = parseGolden(golden(), "demo.json");
+    const full = evaluateRepo(g, [call("src/a.ts", 10, literal("Signed Up")), call("src/a.ts", 20, literal("Order Placed"))]);
+    const empty = evaluateRepo(g, []);
+    const { sets, all } = totalsByCorpus([
+      { corpus: "original", counts: full.counts },
+      { corpus: "heldout", counts: empty.counts },
+      { corpus: "original", counts: empty.counts },
+    ]);
+    expect(sets.map((s) => [s.corpus, s.counts.golden, s.counts.matched])).toEqual([
+      ["original", 8, 2],
+      ["heldout", 4, 0],
+    ]);
+    expect(sets[0]!.metrics.recall).toBe(0.25);
+    expect(sets[1]!.metrics.recall).toBe(0);
+    expect(all.counts).toMatchObject({ golden: 12, matched: 2 });
+  });
+});
+
+describe("corpus roots", () => {
+  it("splits EYD_CORPUS like PATH, resolving and de-duplicating entries", () => {
+    expect(corpusRoots(undefined)).toEqual([]);
+    expect(corpusRoots("")).toEqual([]);
+    const a = path.resolve("corpus-a");
+    expect(corpusRoots(`corpus-a${path.delimiter}${path.delimiter}${a}${path.delimiter}/b`)).toEqual([a, path.resolve("/b")]);
+    expect(corpusRoots("/x;/y", ";")).toEqual([path.resolve("/x"), path.resolve("/y")]);
+  });
+
+  it("finds a repo in exactly one root", async () => {
+    const one = await tempDir();
+    const two = await tempDir();
+    await mkdir(path.join(one, "demo"));
+    await mkdir(path.join(two, "held"));
+    await writeFile(path.join(two, "file-not-dir"), "");
+    expect(await locateRepo("demo", [one, two])).toEqual({ dir: path.join(one, "demo") });
+    expect(await locateRepo("held", [one, two])).toEqual({ dir: path.join(two, "held") });
+    expect(await locateRepo("file-not-dir", [one, two])).toEqual({ problem: `file-not-dir: no checkout in ${one}, ${two}` });
+    await mkdir(path.join(two, "demo"));
+    const twice = await locateRepo("demo", [one, two]);
+    expect("problem" in twice && twice.problem).toContain("demo: checked out in more than one corpus root");
+  });
+});
+
+describe("formatTable", () => {
+  it("aligns text left and numbers right, with separators", () => {
+    const text = formatTable(["repo", "mode", "recall"], [["a", "first-run", percent(0.5)], ["", "declared", percent(null)], null, ["TOTAL", "first-run", percent(1)]], { left: 2 });
+    expect(text.split("\n")).toEqual([
+      "repo   mode       recall",
+      "-----  ---------  ------",
+      "a      first-run   50.0%",
+      "       declared        -",
+      "-----  ---------  ------",
+      "TOTAL  first-run  100.0%",
+    ]);
+  });
 });
 
 describe("verifyCorpus", () => {
@@ -365,8 +429,21 @@ describe("auditConfig", () => {
 describe("golden labels", () => {
   it("are all valid and named after their repo", async () => {
     const goldens = await loadGoldens(GOLDEN_DIR);
-    expect(goldens.map((g) => g.repo)).toEqual(["appsmith", "chatwoot", "documenso", "hoppscotch", "infisical", "langfuse", "n8n"]);
-    for (const g of goldens) expect(g.files.some((f) => f.calls.length === 0), `${g.repo} has look-alike files`).toBe(true);
+    expect(goldens.map((g) => [g.repo, corpusOf(g)])).toEqual([
+      ["appsmith", "original"],
+      ["budibase", "heldout"],
+      ["cal.diy", "heldout"],
+      ["chatwoot", "original"],
+      ["documenso", "original"],
+      ["formbricks", "heldout"],
+      ["hoppscotch", "original"],
+      ["infisical", "original"],
+      ["langfuse", "original"],
+      ["n8n", "original"],
+    ]);
+    for (const g of goldens) {
+      expect(g.files.filter((f) => f.calls.length === 0).length, `${g.repo} has look-alike files`).toBeGreaterThanOrEqual(5);
+    }
   });
 
   it("rejects an unknown repo name", async () => {

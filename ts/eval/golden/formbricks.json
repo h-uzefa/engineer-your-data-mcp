@@ -1,0 +1,240 @@
+{
+  "repo": "formbricks",
+  "url": "https://github.com/formbricks/formbricks",
+  "sha": "03865b2ff3f2108164d294c9013cccb337015850",
+  "coverage": "sample",
+  "corpus": "heldout",
+  "wrappers": [
+    { "callee": "capturePostHogEvent", "event": { "arg": 1 }, "properties": { "arg": 2 } },
+    { "callee": "capturePostHogClientEvent", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "capturePostHogClientEventWhenReady", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "trackWorkflowEvent", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "trackWorkflowEventWhenReady", "event": { "arg": 0 }, "properties": { "arg": 1 } }
+  ],
+  "files": [
+    {
+      "file": "apps/web/app/api/internal/surveys/[surveyId]/lib/edit-events.ts",
+      "note": "a local closure `capture` forwards to capturePostHogEvent and is passed to helpers as a callback parameter typed with a function type alias; it adds organization_id, workspace_id and survey_id",
+      "calls": [
+        { "line": 20, "callee": "capture", "kind": "literal", "name": "hidden_field_added", "properties": ["field_count"] },
+        { "line": 34, "callee": "capture", "kind": "literal", "name": "conditional_logic_added", "properties": ["question_id"] },
+        { "line": 44, "callee": "capture", "kind": "literal", "name": "variable_created", "properties": ["variable_type"] },
+        { "line": 55, "callee": "capture", "kind": "dynamic", "name": null, "properties": ["language_code", "existing_language_count"], "note": "name destructured from a function result in a loop" },
+        { "line": 64, "callee": "capture", "kind": "literal", "name": "follow_up_added", "properties": ["follow_up_id"] }
+      ]
+    },
+    {
+      "file": "apps/web/app/api/internal/surveys/[surveyId]/lib/operations.ts",
+      "calls": [
+        { "line": 207, "callee": "capturePostHogEvent", "kind": "literal", "name": "survey_published", "properties": [], "note": "properties are a local object" },
+        { "line": 209, "callee": "capturePostHogEvent", "kind": "literal", "name": "survey_updated", "properties": [] }
+      ]
+    },
+    {
+      "file": "apps/web/app/api/v3/workflows/lib/analytics.ts",
+      "calls": [
+        { "line": 72, "callee": "capturePostHogEvent", "kind": "dynamic", "name": null, "properties": [], "note": "computed member of a Record keyed by the operation; properties from a function" }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/workflows/lib/analytics/run-failure.ts",
+      "calls": [
+        { "line": 32, "callee": "capturePostHogEvent", "kind": "reference", "name": "workflow_run_failed", "properties": ["workflow_id", "workspace_id", "organization_id", "run_id", "trigger_type", "failed_step_type", "error_kind", "attempt"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/workflows/lib/analytics/usage-snapshot.ts",
+      "calls": [
+        { "line": 293, "callee": "capturePostHogEvent", "kind": "reference", "name": "workflow_usage_snapshot", "properties": ["organization_id", "plan", "has_workflows_entitlement", "workflows_total", "workflows_draft", "workflows_enabled", "workflows_disabled", "workflows_archived", "workspaces_with_workflows", "runs_24h_total", "runs_24h_completed", "runs_24h_failed"] },
+        { "line": 315, "callee": "capturePostHogEvent", "kind": "reference", "name": "workflow_node_type_snapshot", "properties": ["organization_id", "plan", "node_kind", "node_type", "workflows_total", "workflows_enabled"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/billing/lib/organization-billing.ts",
+      "calls": [
+        { "line": 2159, "callee": "capturePostHogEvent", "kind": "literal", "name": "subscription_updated", "properties": ["previous_plan", "plan", "interval", "organization_id"] },
+        { "line": 2173, "callee": "capturePostHogEvent", "kind": "dynamic", "name": null, "properties": ["plan", "interval", "organization_id"], "note": "ternary of two literals" }
+      ]
+    },
+    {
+      "file": "apps/web/modules/response-pipeline/lib/posthog.ts",
+      "note": "helper with the name fixed inside it",
+      "calls": [
+        { "line": 29, "callee": "capturePostHogEvent", "kind": "literal", "name": "survey_response_received", "properties": ["survey_id", "survey_type", "organization_id", "workspace_id", "response_count", "is_first_response", "milestone"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/auth/lib/sign-in-tracking.ts",
+      "calls": [
+        { "line": 67, "callee": "capturePostHogEvent", "kind": "literal", "name": "user_signed_in", "properties": ["auth_provider", "organization_count", "is_first_login_today"], "note": "plus a spread" }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/sso/lib/sso-provisioning.ts",
+      "calls": [
+        { "line": 526, "callee": "capturePostHogEvent", "kind": "literal", "name": "user_signed_up", "properties": ["auth_provider", "email_domain", "signup_source", "invite_organization_id"], "note": "plus a spread" }
+      ]
+    },
+    {
+      "file": "apps/web/modules/auth/signup/lib/sign-up.ts",
+      "calls": [
+        { "line": 296, "callee": "capturePostHogEvent", "kind": "literal", "name": "organization_created", "properties": ["organization_id", "is_first_org"] },
+        { "line": 306, "callee": "capturePostHogEvent", "kind": "literal", "name": "workspace_created", "properties": ["organization_id", "workspace_id", "name"] },
+        { "line": 523, "callee": "capturePostHogEvent", "kind": "literal", "name": "user_signed_up", "properties": ["auth_provider", "email_domain", "signup_source", "invite_organization_id"], "note": "plus a spread" }
+      ]
+    },
+    {
+      "file": "apps/web/modules/auth/lib/better-auth-email-verification.ts",
+      "calls": [
+        { "line": 19, "callee": "capturePostHogEvent", "kind": "literal", "name": "user_email_confirmed", "properties": [] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/account/lib/better-auth-account-deletion.ts",
+      "calls": [
+        { "line": 138, "callee": "capturePostHogEvent", "kind": "literal", "name": "delete_account", "properties": [] }
+      ]
+    },
+    {
+      "file": "apps/web/app/api/google-sheet/callback/route.ts",
+      "calls": [
+        { "line": 64, "callee": "capturePostHogEvent", "kind": "literal", "name": "integration_connected", "properties": ["integration_type", "organization_id"] },
+        { "line": 68, "callee": "capturePostHogEvent", "kind": "literal", "name": "integration_connected", "properties": ["integration_type", "organization_id", "workspace_id"] }
+      ]
+    },
+    {
+      "file": "apps/web/app/api/internal/organizations/[organizationId]/billing/lib/plan-operations.ts",
+      "calls": [
+        { "line": 94, "callee": "capturePostHogEvent", "kind": "literal", "name": "stayed_on_hobby_plan", "properties": ["organization_id"] },
+        { "line": 133, "callee": "capturePostHogEvent", "kind": "literal", "name": "free_trial_started", "properties": ["plan", "organization_id", "trial_duration_days"] },
+        { "line": 139, "callee": "capturePostHogEvent", "kind": "literal", "name": "reverse_trial_started", "properties": ["organization_id", "trial_end", "trial_duration_days"] }
+      ]
+    },
+    {
+      "file": "apps/web/app/api/internal/invites/lib/create.ts",
+      "calls": [
+        { "line": 283, "callee": "capturePostHogEvent", "kind": "literal", "name": "team_member_invited", "properties": ["organization_id", "invitee_role"] },
+        { "line": 404, "callee": "capturePostHogEvent", "kind": "literal", "name": "team_members_bulk_invited", "properties": ["organization_id", "invited_count", "total_count"] }
+      ]
+    },
+    {
+      "file": "apps/web/app/api/v1/client/[workspaceId]/environment/lib/environmentState.ts",
+      "calls": [
+        { "line": 110, "callee": "capturePostHogEvent", "kind": "literal", "name": "app_connected", "properties": ["num_surveys", "num_code_actions", "num_no_code_actions", "organization_id", "workspace_id"] }
+      ]
+    },
+    {
+      "file": "apps/web/app/api/internal/contact-attribute-keys/lib/operations.ts",
+      "calls": [
+        { "line": 125, "callee": "capturePostHogEvent", "kind": "literal", "name": "contact_attribute_key_created", "properties": ["organization_id", "workspace_id", "key"] }
+      ]
+    },
+    {
+      "file": "apps/web/app/api/(internal)/surveys/[surveyId]/export/lib/handle-export.ts",
+      "calls": [
+        { "line": 224, "callee": "capturePostHogEvent", "kind": "literal", "name": "responses_exported", "properties": ["survey_id", "format", "export_kind", "display", "spss_syntax", "filter_applied", "organization_id", "workspace_id"] }
+      ]
+    },
+    {
+      "file": "apps/web/app/api/v3/surveys/lib/operations.ts",
+      "calls": [
+        { "line": 714, "callee": "capturePostHogEvent", "kind": "literal", "name": "survey_created", "properties": ["survey_id", "survey_type", "organization_id", "workspace_id", "question_count", "created_from"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ui/components/upgrade-prompt/index.tsx",
+      "calls": [
+        { "line": 30, "callee": "capturePostHogClientEventWhenReady", "kind": "literal", "name": "upgrade_prompt_viewed", "properties": ["feature"] },
+        { "line": 34, "callee": "capturePostHogClientEvent", "kind": "literal", "name": "upgrade_cta_clicked", "properties": ["feature"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/billing/components/trial-response-warning-modal.tsx",
+      "calls": [
+        { "line": 30, "callee": "posthog.capture", "kind": "literal", "name": "trial_response_warning_shown", "properties": ["threshold", "response_count"] },
+        { "line": 70, "callee": "posthog.capture", "kind": "literal", "name": "trial_response_warning_cta_clicked", "properties": ["threshold", "cta"] },
+        { "line": 81, "callee": "posthog.capture", "kind": "literal", "name": "trial_response_warning_cta_clicked", "properties": ["threshold", "cta"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/billing/components/trial-ending-warning-modal.tsx",
+      "calls": [
+        { "line": 31, "callee": "posthog.capture", "kind": "literal", "name": "trial_ending_warning_shown", "properties": ["days_remaining"] },
+        { "line": 98, "callee": "posthog.capture", "kind": "literal", "name": "trial_ending_warning_cta_clicked", "properties": ["days_remaining", "cta"] },
+        { "line": 110, "callee": "posthog.capture", "kind": "literal", "name": "trial_ending_warning_cta_clicked", "properties": ["days_remaining", "cta"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/billing/components/select-plan-card.tsx",
+      "calls": [
+        { "line": 183, "callee": "posthog.capture", "kind": "literal", "name": "billing_onboarding_hobby_confirm_cta_clicked", "properties": ["cta"] },
+        { "line": 190, "callee": "posthog.capture", "kind": "literal", "name": "billing_onboarding_hobby_confirm_cta_clicked", "properties": ["cta"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/billing/components/pricing-table.tsx",
+      "note": "formbricks.track(event) here fires a survey-trigger action, not product analytics",
+      "calls": [
+        { "line": 875, "callee": "posthog.capture", "kind": "literal", "name": "billing_pricing_cta_clicked", "properties": ["plan", "interval", "cta"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/survey/list/components/featured-templates.tsx",
+      "calls": [
+        { "line": 115, "callee": "posthog.capture", "kind": "literal", "name": "featured_templates_hidden", "properties": [] },
+        { "line": 132, "callee": "posthog.capture", "kind": "literal", "name": "featured_template_used", "properties": ["template_id", "role_filter", "survey_type", "source"] }
+      ]
+    },
+    {
+      "file": "apps/web/app/(app)/(onboarding)/organizations/[organizationId]/workspaces/new/survey/components/create-first-survey.tsx",
+      "calls": [
+        { "line": 39, "callee": "posthog.capture", "kind": "literal", "name": "onboarding_survey_path_selected", "properties": ["path", "organization_id", "workspace_id"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/workflows/hooks/use-track-workflow-surface.ts",
+      "calls": [
+        { "line": 32, "callee": "trackWorkflowEventWhenReady", "kind": "reference", "name": "workflow_surface_viewed", "properties": ["surface", "workflow_id", "workflow_status", "is_read_only"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/workflows/components/workflow-header-cta.tsx",
+      "calls": [
+        { "line": 105, "callee": "trackWorkflowEvent", "kind": "reference", "name": "workflow_enable_blocked", "properties": [], "note": "properties from a function" }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/workflows/components/canvas/workflow-add-step-menu.tsx",
+      "calls": [
+        { "line": 125, "callee": "trackWorkflowEvent", "kind": "reference", "name": "workflow_action_added", "properties": ["action_type", "after_node_type"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/workflows/hooks/use-workflow-builder.ts",
+      "calls": [
+        { "line": 297, "callee": "trackWorkflowEvent", "kind": "reference", "name": "workflow_autosave_failed", "properties": ["error_kind", "silent"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/workflows/components/runs/workflow-runs-table.tsx",
+      "calls": [
+        { "line": 183, "callee": "trackWorkflowEvent", "kind": "reference", "name": "workflow_run_detail_opened", "properties": ["run_id", "workflow_id", "run_status", "scope"] }
+      ]
+    },
+    {
+      "file": "apps/web/modules/ee/workflows/hooks/use-track-workflow-list-filters.ts",
+      "calls": [
+        { "line": 34, "callee": "trackWorkflowEvent", "kind": "reference", "name": "workflow_list_filtered", "properties": ["has_search", "status_filter", "sort_by", "includes_archived"] }
+      ]
+    },
+    { "file": "apps/web/lib/posthog/capture.ts", "note": "capturePostHogEvent body: forwards its eventName parameter; identify and group calls", "calls": [] },
+    { "file": "apps/web/lib/posthog/client.ts", "note": "client wrapper bodies: forward their event parameter", "calls": [] },
+    { "file": "apps/web/modules/ee/workflows/lib/analytics.ts", "note": "trackWorkflowEvent bodies: forward their event parameter", "calls": [] },
+    { "file": "packages/js-core/src/index.ts", "note": "the product's own SDK: track(code) queues a survey-trigger action", "calls": [] },
+    { "file": "apps/web/app/posthog/PostHogIdentify.tsx", "note": "init, identify and reset only", "calls": [] },
+    { "file": "apps/web/app/posthog/PostHogGroupIdentify.tsx", "note": "group identify only", "calls": [] },
+    { "file": "apps/web/lib/posthog/ai-tracing.ts", "note": "LLM tracing wrapper, no named events", "calls": [] },
+    { "file": "apps/web/lib/posthog/mcp-tracing.ts", "note": "MCP server instrumentation, no named events", "calls": [] },
+    { "file": "packages/surveys/src/lib/block-submit.ts", "note": "a method named capture that collects answers", "calls": [] }
+  ]
+}

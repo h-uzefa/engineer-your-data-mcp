@@ -1,0 +1,734 @@
+{
+  "repos": [
+    {
+      "repo": "appsmith",
+      "sha": "c15a27bc4f65be1d86e4af8186fcf9618a0ad058"
+    },
+    {
+      "repo": "chatwoot",
+      "sha": "c9204f1e8481c1b4268f26751048e1e8c897b675"
+    },
+    {
+      "repo": "documenso",
+      "sha": "c1ab97e729916bab8794be59ac16c0e0598ae0a8"
+    },
+    {
+      "repo": "hoppscotch",
+      "sha": "f690151d3f262c97305f87ddf141c6c39699b21e"
+    },
+    {
+      "repo": "infisical",
+      "sha": "bcaa9eb00f7635c55750b44591fcea2faa40797f"
+    },
+    {
+      "repo": "langfuse",
+      "sha": "3f5a1bec99be5aadb5b46d95e91bd380faf77052"
+    },
+    {
+      "repo": "n8n",
+      "sha": "51b3b102b0b00638ad73c1b46c15c649f0475489"
+    }
+  ],
+  "labels": [
+    {
+      "rule": "inconsistent_properties",
+      "event": "COPY_ENTITY_TO_APP",
+      "property": "error",
+      "path": "appsmith/app/client/src/ce/sagas/CopyToAppSagas.ts",
+      "label": "debatable",
+      "note": "error is only sent from the failure branch"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Assigned priority to a conversation",
+      "property": "oldValue",
+      "path": "chatwoot/app/javascript/dashboard/routes/dashboard/conversation/ConversationAction.vue",
+      "label": "real",
+      "note": "oldValue is known at the list's priority change too but not sent"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "App: Embed Session Started",
+      "path": "documenso/apps/remix/app/routes/embed+/v1+/authoring+/_layout.tsx",
+      "label": "debatable",
+      "note": "each embed type sends the identifiers it has"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Agent Vault Session Revoked",
+      "path": "infisical/backend/src/ee/routes/v1/agent-vault-routers/agent-vault-session-router.ts",
+      "label": "false",
+      "note": "emitAgentVaultTelemetry adds orgId, channel and actorType, so both sites send the same keys"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "ai_gateway:setup_step_completed",
+      "path": "langfuse/web/src/features/ai-gateway/components/GatewaySetupPage/components/ConnectedGatewaySetupGuide.tsx",
+      "label": "debatable",
+      "note": "step-specific fields (provider, ingestionMode, isSkipped)"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Builder credits claimed",
+      "path": "n8n/packages/cli/src/modules/instance-ai/instance-ai-credit.service.ts",
+      "label": "debatable",
+      "note": "success and failure paths carry different details"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "CREATE_DATA_SOURCE_CLICK",
+      "path": "appsmith/app/client/src/pages/Editor/IntegrationEditor/APIOrSaasPlugins.tsx",
+      "label": "real",
+      "note": "some sites send source, others pluginName/pluginPackageName: two schemas for one event"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Downloaded a report",
+      "property": "businessHours",
+      "path": "chatwoot/app/javascript/dashboard/store/modules/csat.js",
+      "label": "debatable",
+      "note": "CSAT reports have no business-hours option"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Cert Manager Member Updated",
+      "property": "role",
+      "path": "infisical/backend/src/server/routes/v1/cert-manager-access-routers/identities-router.ts",
+      "label": "real",
+      "note": "the users and groups routes have the roles but do not send role"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "cmd_k_menu:navigated",
+      "path": "langfuse/web/src/features/command-k-menu/CommandMenu.tsx",
+      "label": "real",
+      "note": "two navigations send only type although title and url are at hand"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Builder generation stalled",
+      "property": "runtime",
+      "path": "n8n/packages/frontend/editor-ui/src/features/ai/instanceAi/instanceAi.threadRuntime.ts",
+      "label": "real",
+      "note": "runtime is missing from one of the two runtimes' stall events"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "CUSTOM_WIDGET_BUILDER_SRCDOC_UPDATE",
+      "property": "trigger",
+      "path": "appsmith/app/client/src/pages/Editor/CustomWidgetBuilder/useCustomBuilder.tsx",
+      "label": "real",
+      "note": "trigger is only set by the AI assistant; the editor's updates leave it out"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Used filters in the reports",
+      "path": "chatwoot/app/javascript/dashboard/routes/dashboard/settings/reports/CsatResponses.vue",
+      "label": "real",
+      "note": "filterValue at two sites, filterType at the third"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "PAM Product Member Added",
+      "property": "orgId",
+      "path": "infisical/backend/src/server/routes/v1/invite-org-router.ts",
+      "label": "false",
+      "note": "emitTelemetry adds orgId, so every site sends orgId"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "dashboard:block_interaction",
+      "property": "count",
+      "path": "langfuse/web/src/features/dashboard-blocks/multi-query/MultiQueryEditor.tsx",
+      "label": "debatable",
+      "note": "count only applies to some actions (optional parameter)"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Instance AI opened from editor",
+      "property": "agent_id",
+      "path": "n8n/packages/frontend/editor-ui/src/features/agents/views/AgentBuilderView.vue",
+      "label": "debatable",
+      "note": "agent_id only exists on the agent builder page"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "DATASOURCE_AUTH_COMPLETE",
+      "path": "appsmith/app/client/src/pages/Editor/gitSync/ReconnectDatasourceModal.tsx",
+      "label": "real",
+      "note": "one site omits environmentId and environmentName that the others send"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Paywall Upgrade Clicked",
+      "path": "infisical/frontend/src/components/license/UpgradeGate/UpgradeGate.tsx",
+      "label": "false",
+      "note": "trackPaywall adds the same five keys the direct call writes"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "dashboard:clone_dashboard",
+      "path": "langfuse/web/src/features/dashboard/DashboardDetailPage.tsx",
+      "label": "real",
+      "note": "the detail page's clone sends only source, without dashboardId and owner"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Instance FE emitted error",
+      "property": "error_description",
+      "path": "n8n/packages/frontend/@n8n/composables/src/useToast.ts",
+      "label": "debatable",
+      "note": "error_description only exists for showError"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "EDIT_ACTION_CLICK",
+      "property": "from",
+      "path": "appsmith/app/client/src/components/editorComponents/CodeEditor/index.tsx",
+      "label": "real",
+      "note": "from is only set by the code editor's navigation"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Paywall Viewed",
+      "path": "infisical/frontend/src/components/license/UpgradeGate/UpgradeGate.tsx",
+      "label": "false",
+      "note": "trackPaywall adds the same five keys the direct calls write"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "dashboard:new_widget_form_open",
+      "path": "langfuse/web/src/features/widgets/WidgetsPage.tsx",
+      "label": "real",
+      "note": "kind (button props) versus widgetKind (dialog) for the same thing"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "EXECUTE_ACTION",
+      "path": "appsmith/app/client/src/sagas/ActionExecution/PluginActionSaga.ts",
+      "label": "real",
+      "note": "the editor and the page-load paths send different schemas"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Secret Folder Created",
+      "path": "infisical/backend/src/ee/routes/v1/pit-router.ts",
+      "label": "real",
+      "note": "folderName at one site, folderPath and folderId at the other"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "dashboard:widget_added",
+      "path": "langfuse/web/src/features/widgets/components/SelectWidgetDialog.tsx",
+      "label": "debatable",
+      "note": "widget_id versus preset_id by widget kind"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "GENERATE_QUERY_FOR_WIDGET",
+      "path": "appsmith/app/client/src/components/editorComponents/WidgetQueryGeneratorForm/CommonControls/DatasourceDropdown/useSource/useDatasourceOptions.tsx",
+      "label": "real",
+      "note": "isSampleDb at one site, fromMock at the other"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Signer Updated",
+      "property": "status",
+      "path": "infisical/backend/src/server/routes/v1/signer-routers/lifecycle-router.ts",
+      "label": "debatable",
+      "note": "status only on the status route"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "dashboard:widget_copied_to_clipboard",
+      "path": "langfuse/web/src/features/widgets/components/PresetDashboardWidget.tsx",
+      "label": "debatable",
+      "note": "no dashboard_id outside a dashboard; preset_id for presets"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Node credential assigned",
+      "path": "n8n/packages/@n8n/instance-ai/src/tools/workflows/setup-workflow.service.ts",
+      "label": "real",
+      "note": "the MCP auto-assign path leaves out credential_id"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "GS_COMMIT_AND_PUSH_BUTTON_CLICK",
+      "path": "appsmith/app/client/src/git/components/OpsModal/TabDeploy/TabDeployView.tsx",
+      "label": "real",
+      "note": "the new deploy tab drops isAutoUpdate and isManualUpdate"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "dashboard:widget_duplicated",
+      "path": "langfuse/web/src/features/dashboard/DashboardDetailPage.tsx",
+      "label": "debatable",
+      "note": "kind-specific fields; no dashboard_id in the widget table"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "Preference write rejected",
+      "property": "user_id",
+      "path": "n8n/packages/frontend/editor-ui/src/features/settings/context/components/PreferenceModal.vue",
+      "label": "debatable",
+      "note": "the browser's events are already tied to the user"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "INSTALL_LIBRARY",
+      "path": "appsmith/app/client/src/sagas/JSLibrarySaga.ts",
+      "label": "real",
+      "note": "applicationid versus applicationId: a casing bug"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "dashboard:widget_json_downloaded",
+      "property": "dashboard_id",
+      "path": "langfuse/web/src/features/widgets/components/WidgetTable/ConnectedDashboardWidgetTable.tsx",
+      "label": "debatable",
+      "note": "no dashboard_id in the widget table"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "User claimed OpenAI credits",
+      "path": "n8n/packages/cli/src/modules/agents/builder/agents-builder-tools.service.ts",
+      "label": "real",
+      "note": "one site sends no source at all"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "User clicked credential modal docs link",
+      "property": "credential_type",
+      "path": "n8n/packages/frontend/editor-ui/src/features/ndv/parameters/components/ParameterInputExpanded.vue",
+      "label": "real",
+      "note": "the docs link of a credential field omits the credential type the modal header link sends"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "User clicked dependency pill item",
+      "property": "dependency_count",
+      "path": "n8n/packages/frontend/editor-ui/src/app/components/MainHeader/ActionsDropdownMenu.vue",
+      "label": "debatable",
+      "note": "the count shown on the pill; the workflow menu shows none"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "OPEN_OMNIBAR",
+      "property": "category",
+      "path": "appsmith/app/client/src/components/editorComponents/GlobalSearch/HelpBar.tsx",
+      "label": "debatable",
+      "note": "category only applies when a hotkey opens a category"
+    },
+    {
+      "rule": "inconsistent_properties",
+      "event": "dashboard:widget_pasted",
+      "path": "langfuse/web/src/features/dashboard/DashboardDetailPage.tsx",
+      "label": "debatable",
+      "note": "kind-specific fields"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "1_CLICK_BINDING_SUCCESS",
+      "path": "appsmith/app/client/src/sagas/OneClickBindingSaga.ts",
+      "label": "false",
+      "note": "upper-case words joined by underscores; only the leading digit differs and no rename is offered"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "telemetry_selfhoster_heartbeat",
+      "path": "documenso/packages/lib/server-only/telemetry/telemetry-client.ts",
+      "label": "debatable",
+      "note": "self-hoster telemetry through a separate client, not the product events the style is inferred from"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "admin initialization",
+      "path": "infisical/backend/src/server/routes/v1/admin-router.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "ai.focusedNodes.added",
+      "path": "n8n/packages/frontend/editor-ui/src/features/ai/assistant/focusedNodes.store.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "fork_APPLICATIONTEMPLATE",
+      "path": "appsmith/app/client/src/pages/Templates/TemplatesModal/PageSelection.tsx",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "telemetry_selfhoster_startup",
+      "path": "documenso/packages/lib/server-only/telemetry/telemetry-client.ts",
+      "label": "debatable",
+      "note": "self-hoster telemetry through a separate client, not the product events the style is inferred from"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "secrets added",
+      "path": "infisical/backend/src/server/routes/v3/deprecated-secret-router.ts",
+      "label": "real",
+      "note": "legacy lower-case name among Title Case events"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "ai.focusedNodes.chatSent",
+      "path": "n8n/packages/frontend/editor-ui/src/features/ai/assistant/builder.store.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "secrets deleted",
+      "path": "infisical/backend/src/server/routes/v3/deprecated-secret-router.ts",
+      "label": "real",
+      "note": "legacy lower-case name among Title Case events"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "ai.focusedNodes.removed",
+      "path": "n8n/packages/frontend/editor-ui/src/features/ai/assistant/focusedNodes.store.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "secrets modified",
+      "path": "infisical/backend/src/server/routes/v3/deprecated-secret-router.ts",
+      "label": "real",
+      "note": "legacy lower-case name among Title Case events"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "cnr package deleted",
+      "path": "n8n/packages/cli/src/events/relays/telemetry.event-relay.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "secrets pulled",
+      "path": "infisical/backend/src/server/routes/v1/dashboard-router.ts",
+      "label": "real",
+      "note": "legacy lower-case name among Title Case events"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "cnr package install finished",
+      "path": "n8n/packages/cli/src/events/relays/telemetry.event-relay.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "cnr package updated",
+      "path": "n8n/packages/cli/src/events/relays/telemetry.event-relay.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "instance_ai_agent_build_route",
+      "path": "n8n/packages/@n8n/instance-ai/src/tools/orchestration/select-agent.tool.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "instance_ai_app_change_committed",
+      "path": "n8n/packages/@n8n/instance-ai/src/tools/apps/apps.tool.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "instance_ai_gateway_available",
+      "path": "n8n/packages/cli/src/modules/instance-ai/instance-ai.adapter.service.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "instance_ai_gateway_verifier_failure",
+      "path": "n8n/packages/@n8n/instance-ai/src/tools/workflows/validate-workflow.service.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "instance_ai_run_finished",
+      "path": "n8n/packages/cli/src/modules/instance-ai/assistant-agent/assistant-agent.provider.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "instance_ai_terminal_outcome_persistence_failure",
+      "path": "n8n/packages/cli/src/modules/instance-ai/instance-ai-terminal-outcome.service.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "instance_ai_terminal_response_decision",
+      "path": "n8n/packages/cli/src/modules/instance-ai/instance-ai-terminal-outcome.service.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "instance_ai_wait_gate_verification_plan",
+      "path": "n8n/packages/@n8n/instance-ai/src/tools/workflows/workflow-build-telemetry.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "instance_ai_workflow_source_build",
+      "path": "n8n/packages/@n8n/instance-ai/src/tools/workflows/workflow-build-telemetry.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "instance_ai_workflow_verification_obligation",
+      "path": "n8n/packages/cli/src/modules/instance-ai/assistant-agent/assistant-workflow-setup-route.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "pulse",
+      "path": "n8n/packages/cli/src/telemetry/index.ts",
+      "label": "debatable",
+      "note": "the instance heartbeat, a one-word system event"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user clicked cnr browse button",
+      "path": "n8n/packages/frontend/editor-ui/src/features/settings/communityNodes/components/CommunityPackageInstallModal.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user clicked cnr docs link",
+      "path": "n8n/packages/frontend/editor-ui/src/features/ndv/settings/components/NodeSettingsInvalidNodeWarning.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user clicked cnr install button",
+      "path": "n8n/packages/frontend/editor-ui/src/features/ndv/settings/components/NodeSettingsInvalidNodeWarning.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user clicked ignore suggested action",
+      "path": "n8n/packages/frontend/editor-ui/src/app/components/WorkflowProductionChecklist.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user clicked ignore suggested actions for all workflows",
+      "path": "n8n/packages/frontend/editor-ui/src/app/components/WorkflowProductionChecklist.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user clicked to browse the cnr package documentation",
+      "path": "n8n/packages/frontend/editor-ui/src/features/settings/communityNodes/components/CommunityPackageCard.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user opened suggested actions checklist",
+      "path": "n8n/packages/frontend/editor-ui/src/app/components/WorkflowProductionChecklist.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user started cnr package deletion",
+      "path": "n8n/packages/frontend/editor-ui/src/features/settings/communityNodes/components/CommunityPackageManageConfirmModal.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user started cnr package install",
+      "path": "n8n/packages/frontend/editor-ui/src/features/settings/communityNodes/composables/useInstallNode.ts",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user started cnr package update",
+      "path": "n8n/packages/frontend/editor-ui/src/features/settings/communityNodes/components/CommunityPackageManageConfirmModal.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user viewed cnr settings page",
+      "path": "n8n/packages/frontend/editor-ui/src/features/settings/communityNodes/views/SettingsCommunityNodesView.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user_clicks_compare_workflows",
+      "path": "n8n/packages/frontend/editor-ui/src/features/workflows/workflowDiff/WorkflowDiffModal.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user_clicks_node_in_diff_changes_list",
+      "path": "n8n/packages/frontend/editor-ui/src/features/workflows/workflowDiff/WorkflowDiffView.vue",
+      "label": "real"
+    },
+    {
+      "rule": "naming_convention",
+      "event": "user_opens_diff_changes_list",
+      "path": "n8n/packages/frontend/editor-ui/src/features/workflows/workflowDiff/WorkflowDiffView.vue",
+      "label": "real"
+    },
+    {
+      "rule": "near_duplicate_names",
+      "event": "User clicks compare workflows",
+      "path": "n8n/packages/frontend/editor-ui/src/features/workflows/workflowDiff/WorkflowDiffModal.vue",
+      "label": "real",
+      "note": "the same action is sent as Sentence case and snake_case"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "event AnalyticsUtil.logEvent",
+      "path": "appsmith/app/client/src/sagas/ReplaySaga.ts",
+      "label": "real",
+      "note": "name comes from a worker response"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "CAPTAIN_EVENTS[eventKey] useTrack",
+      "path": "chatwoot/app/javascript/dashboard/composables/useCopilotReply.js",
+      "label": "real",
+      "note": "computed key built from a template"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "{ ...telemetryEvent, distinctId: getTelemetryDistinctId(req), organizationId: req.actor.orgId } server.services.telemetry.sendPostHogEvents",
+      "path": "infisical/backend/src/server/routes/v1/alert-router.ts",
+      "label": "real",
+      "note": "the event object is spread from a function result; the message shows the whole object as the name"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "capture `${props.scope}_settings:api_key_create` *_settings:api_key_create",
+      "path": "langfuse/web/src/features/public-api/components/CreateApiKeyButton.tsx",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "action === 'viewed' ? TELEMETRY_EVENT.MCP.DISCOVERY_ENTRY_VIEWED : TELEMETRY_EVENT.MCP.DISCOVERY_ENTRY_CLICKED telemetry.track",
+      "path": "n8n/packages/frontend/editor-ui/src/experiments/surfaceMcpToClaudeTrialUsers/mcpDiscovery.store.ts",
+      "label": "false",
+      "note": "a ternary of two registry constants; both names are known statically"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "eventName AnalyticsUtil.logEvent",
+      "path": "appsmith/app/client/src/pages/UserAuth/ThirdPartyAuth.tsx",
+      "label": "debatable",
+      "note": "a let assigned one of two literals"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "event_map[type] useTrack",
+      "path": "chatwoot/app/javascript/dashboard/components/widgets/WootWriter/Editor.vue",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "NOTICE_EVENT[crossing.threshold] telemetryService.sendPostHogEvents",
+      "path": "infisical/backend/src/ee/services/agent-vault-free-usage-notice/agent-vault-free-usage-notice-service.ts",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "capture `${scope}_settings:api_key_delete` *_settings:api_key_delete",
+      "path": "langfuse/web/src/features/public-api/components/ApiKeySettingsTable/ConnectedApiKeySettingsTable.tsx",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "event this.telemetry.track",
+      "path": "n8n/packages/cli/src/controllers/page-hide-telemetry.controller.ts",
+      "label": "real",
+      "note": "relays an event name from the request body"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "postHog.capture `${eventType} aggregated` * aggregated",
+      "path": "infisical/backend/src/services/telemetry/telemetry-service.ts",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "capture `score:${kind}` score:*",
+      "path": "langfuse/web/src/features/scores/lib/annotationAnalytics.ts",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "telemetry.track `User ${focusPanelStore.focusPanelActive ? 'opened' : 'closed'} focus panel` User * focus panel",
+      "path": "n8n/packages/frontend/editor-ui/src/app/views/NodeView.vue",
+      "label": "debatable",
+      "note": "the template interpolates a ternary of two literals, so the name is one of two"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "telemetry sendTelemetry",
+      "path": "infisical/backend/src/server/routes/v1/approval-policy-routers/approval-policy-endpoints.ts",
+      "label": "debatable",
+      "note": "a whole event object built by a service; its names are fixed there, not at this call"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "telemetry.track `User changed sorting in ${props.resourceKey} list` User changed sorting in * list",
+      "path": "n8n/packages/frontend/editor-ui/src/app/components/layouts/ResourcesListLayout.vue",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "telemetry.track `User clicked ${summaryTitles.value[insightType]}` User clicked *",
+      "path": "n8n/packages/modules/insights/frontend/src/components/InsightsSummary.vue",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "telemetry.track `User clicked to move a ${props.data.resourceType}` User clicked to move a *",
+      "path": "n8n/packages/frontend/editor-ui/src/features/collaboration/projects/components/ProjectMoveResourceModal.vue",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "telemetry.track `User hit ${type}` User hit *",
+      "path": "n8n/packages/frontend/editor-ui/src/app/composables/useHistoryHelper.ts",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "telemetry.track `User opened workflow from onboarding template with ID ${workflowData.meta.onboardingId}` User opened workflow from onboarding template with ID *",
+      "path": "n8n/packages/frontend/editor-ui/src/app/composables/useWorkflowInitialization.ts",
+      "label": "real",
+      "note": "an id interpolated into the event name"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "telemetry.track `User set filters in ${props.resourceKey} list` User set filters in * list",
+      "path": "n8n/packages/frontend/editor-ui/src/app/components/layouts/ResourcesListLayout.vue",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "telemetry.track `User successfully moved ${props.data.resourceType}` User successfully moved *",
+      "path": "n8n/packages/frontend/editor-ui/src/features/collaboration/projects/components/ProjectMoveResourceModal.vue",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "TRIAL_INTRO_INTERACTION_EVENTS[action] telemetry.track",
+      "path": "n8n/packages/frontend/editor-ui/src/experiments/trialIntroModal/stores/trialIntroModal.store.ts",
+      "label": "real"
+    },
+    {
+      "rule": "unresolved_event_name",
+      "subject": "version === 'v2' ? TELEMETRY_EVENT.PROMOTIONS.USER_SWITCHED_TO_ENVIRONMENTS_V2 : TELEMETRY_EVENT.PROMOTIONS.USER_SWITCHED_BACK_TO_ENVIRONMENTS_V1 this.telemetry.track",
+      "path": "n8n/packages/cli/src/events/relays/telemetry.event-relay.ts",
+      "label": "false",
+      "note": "a ternary of two registry constants; both names are known statically"
+    }
+  ]
+}
