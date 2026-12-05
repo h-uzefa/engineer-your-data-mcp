@@ -1,0 +1,5 @@
+event,ts,plan,source,amount
+Order Placed,2024-05-01T10:00:00Z,pro,web,12.5
+Order Placed,2024-05-01 11:00:00,free,ios,0
+Order Placed,2024-05-02T09:30:00Z,,web,99
+Plan Changed,2024-05-03T08:00:00Z,team,,

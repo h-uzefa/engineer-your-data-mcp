@@ -106,6 +106,39 @@ describe("loadConfig: rule settings, ignores and the other keys of this version"
     expect(message).toMatch(/repos\[0\]\.naming: Invalid option: expected one of [^\n]*"off"\n/);
   });
 
+  it("checks that wrappers[].repos name repos of the config, by the names repos end up with", async () => {
+    const dir = await p.create({
+      "ok.yaml": [
+        "repos: [{ path: app }, { path: app/web, name: web }]",
+        "wrappers:",
+        "  - { callee: track, event: { arg: 0 }, repos: [web] }",
+        // A repo without a name is named after its folder.
+        "  - { callee: logEvent, event: { arg: 0 }, repos: [app, web] }",
+        "  - { callee: capture, event: { arg: 0 } }",
+      ].join("\n"),
+      "bad.yaml": [
+        "repos: [{ path: app }, { path: app/web, name: web }]",
+        "wrappers:",
+        "  - { callee: track, event: { arg: 0 }, repos: [app, wbe, mobile] }",
+        "plan: { file: missing.yaml }",
+      ].join("\n"),
+      "empty.yaml": "repos: [{ path: app }]\nwrappers: [{ callee: track, event: { arg: 0 }, repos: [] }]\n",
+      "app/web/x.ts": "",
+    });
+    const config = await loadConfig(path.join(dir, "ok.yaml"));
+    expect(config.wrappers.map((w) => w.repos)).toEqual([["web"], ["app", "web"], undefined]);
+
+    // Reported with the other problems of the config at once.
+    const message = await configError(path.join(dir, "bad.yaml"));
+    expect(message).toContain("wrappers[0].repos[1]: 'wbe' is not the name of a repo in this config (app, web); did you mean 'web'?");
+    expect(message).toContain("wrappers[0].repos[2]: 'mobile' is not the name of a repo in this config (app, web)\n");
+    expect(message).toContain("plan.file: file not found");
+    expect(message).not.toContain("wrappers[0].repos[0]");
+    expect(await configError(path.join(dir, "empty.yaml"))).toContain(
+      "wrappers[0].repos: list at least one repo name, or leave repos out to apply the wrapper to every repo",
+    );
+  });
+
   it("validates ignore entries and package names by field", async () => {
     const dir = await p.create({
       "bad.yaml": [

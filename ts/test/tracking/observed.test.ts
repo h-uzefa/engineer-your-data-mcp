@@ -166,7 +166,11 @@ describe("generic sources", () => {
       columns: { event: "name", timestamp: "ts", properties: "props" },
     });
 
-    expect(warnings).toEqual([]);
+    // The record's other key is named, so a property kept in a column of its own isn't lost unnoticed.
+    expect(warnings).toEqual([
+      "'fixtures/generic.ndjson' (warehouse): columns.properties is 'props', so 1 other column is not read: 'user'. " +
+        "To read every column besides 'name' and 'ts' as a property, leave columns.properties out.",
+    ]);
     expect(events).toEqual([
       {
         name: "invite_sent",
@@ -244,14 +248,158 @@ describe("generic sources", () => {
     ).rejects.toThrow(/The properties field 'sent_at' has type BIGINT; expected a JSON object/);
   });
 
-  it("works without a properties column", async () => {
-    const { events } = await load({
+  it("without columns.properties, reads every other key of a JSON record as a property, keeping its JSON type", async () => {
+    const { events, warnings } = await load({
       destination: "warehouse",
       format: "generic",
       source: "fixtures/generic.ndjson",
       columns: { event: "name", timestamp: "ts" },
     });
-    expect(events).toMatchObject([{ name: "invite_sent", count: 3, properties: [] }]);
+    expect(warnings).toEqual([]);
+    expect(events).toEqual([
+      {
+        name: "invite_sent",
+        destination: "warehouse",
+        count: 3,
+        firstSeen: "2024-03-01T10:00:00.000Z",
+        lastSeen: "2024-03-03T10:00:00.000Z",
+        // A JSON null is sent as null, not missing; the name and time are not properties.
+        properties: [
+          { name: "props", types: { string: 2, null: 1 }, missingRate: 1 / 3 },
+          { name: "user", types: { string: 3 }, missingRate: 0 },
+        ],
+      },
+    ]);
+  });
+
+  it("without columns.properties, reads every other column of a warehouse CSV as a property, typed by its column", async () => {
+    const { events, warnings } = await load({
+      destination: "warehouse",
+      format: "generic",
+      source: "fixtures/warehouse.csv",
+      columns: { event: "event", timestamp: "ts" },
+    });
+    expect(warnings).toEqual([]);
+    expect(events).toEqual([
+      {
+        name: "Order Placed",
+        destination: "warehouse",
+        count: 3,
+        firstSeen: "2024-05-01T10:00:00.000Z",
+        lastSeen: "2024-05-02T09:30:00.000Z",
+        properties: [
+          { name: "amount", types: { number: 3 }, missingRate: 0 },
+          // An empty cell is a property not sent.
+          { name: "plan", types: { string: 2 }, missingRate: 1 / 3 },
+          { name: "source", types: { string: 3 }, missingRate: 0 },
+        ],
+      },
+      {
+        name: "Plan Changed",
+        destination: "warehouse",
+        count: 1,
+        firstSeen: "2024-05-03T08:00:00.000Z",
+        lastSeen: "2024-05-03T08:00:00.000Z",
+        properties: [{ name: "plan", types: { string: 1 }, missingRate: 0 }],
+      },
+    ]);
+  });
+
+  it("types a CSV column as a whole, so text that sometimes looks like a number is not reported as drift", async () => {
+    await writeFile(
+      path.join(dir, "exports/typed.csv"),
+      [
+        "event,ts,zip,coupon,amount,trial,meta,version",
+        'Order Placed,2024-05-01T10:00:00Z,02134,SAVE10,12.5,true,"{""a"": 1}",1.2.0',
+        'Order Placed,2024-05-02T10:00:00Z,10001,2024,N/A,false,"[1, 2]",2',
+        "Order Placed,2024-05-03T10:00:00Z,94105,,,,,3",
+        "",
+      ].join("\n"),
+    );
+    const { events, warnings } = await load({
+      destination: "warehouse",
+      format: "generic",
+      source: "exports/typed.csv",
+      columns: { event: "event", timestamp: "ts" },
+    });
+    expect(warnings).toEqual([]);
+    expect(events).toMatchObject([
+      {
+        name: "Order Placed",
+        count: 3,
+        properties: [
+          // A column with any text that isn't a JSON value is text, as a warehouse column of text would be.
+          { name: "amount", types: { string: 2 }, missingRate: 1 / 3 },
+          { name: "coupon", types: { string: 2 }, missingRate: 1 / 3 },
+          // Every value in it is JSON, so each keeps its JSON type.
+          { name: "meta", types: { object: 1, array: 1 }, missingRate: 1 / 3 },
+          { name: "trial", types: { boolean: 2 }, missingRate: 1 / 3 },
+          { name: "version", types: { string: 3 }, missingRate: 0 },
+          { name: "zip", types: { string: 3 }, missingRate: 0 },
+        ],
+      },
+    ]);
+  });
+
+  it("without columns.properties, types the other columns of a table or Parquet file by their DuckDB types", async () => {
+    await engine.exec(`
+      CREATE OR REPLACE TABLE orders AS
+      SELECT * FROM (VALUES
+        ('Order Placed', TIMESTAMP '2024-05-01 10:00:00', 'pro', '02134', 12.50::DECIMAL(10, 2), 3, true, {'coupon': 'X'}, ['a', 'b'], DATE '2024-05-01'),
+        ('Order Placed', TIMESTAMP '2024-05-02 10:00:00', NULL, '10001', 0.00::DECIMAL(10, 2), NULL, false, NULL, [], DATE '2024-05-02')
+      ) AS t(event, ts, plan, zip, amount, seats, trial, meta, tags, day)`);
+    await engine.exec(`COPY orders TO '${path.join(dir, "exports/orders.parquet")}' (FORMAT parquet)`);
+    const expected = [
+      { name: "amount", types: { number: 2 }, missingRate: 0 },
+      { name: "day", types: { string: 2 }, missingRate: 0 },
+      { name: "meta", types: { object: 1 }, missingRate: 0.5 },
+      { name: "plan", types: { string: 1 }, missingRate: 0.5 },
+      { name: "seats", types: { number: 1 }, missingRate: 0.5 },
+      { name: "tags", types: { array: 2 }, missingRate: 0 },
+      { name: "trial", types: { boolean: 2 }, missingRate: 0 },
+      // Text in a text column stays a string, digits or not.
+      { name: "zip", types: { string: 2 }, missingRate: 0 },
+    ];
+    for (const source of ["orders", "exports/orders.parquet"]) {
+      const { events, warnings } = await load({ destination: "warehouse", format: "generic", source, columns: { event: "event", timestamp: "ts" } });
+      expect(warnings, source).toEqual([]);
+      expect(events, source).toMatchObject([{ name: "Order Placed", count: 2, properties: expected }]);
+    }
+
+    await engine.exec("CREATE OR REPLACE TABLE bare AS SELECT 'Order Placed' AS event, TIMESTAMP '2024-05-01 10:00:00' AS ts");
+    const bare = await load({ destination: "warehouse", format: "generic", source: "bare", columns: { event: "event", timestamp: "ts" } });
+    expect(bare.events).toMatchObject([{ name: "Order Placed", count: 1, properties: [] }]);
+    expect(bare.warnings).toEqual(["'bare' (warehouse): has no columns besides 'event' and 'ts', so no properties are reported."]);
+  });
+
+  it("with columns.properties, names the other columns it doesn't read", async () => {
+    await writeFile(
+      path.join(dir, "exports/with-props.csv"),
+      ['event,ts,props,user_id,app_version', 'Order Placed,2024-05-01T10:00:00Z,"{""plan"": ""pro""}",u1,1.2.0', ""].join("\n"),
+    );
+    const { events, warnings } = await load({
+      destination: "warehouse",
+      format: "generic",
+      source: "exports/with-props.csv",
+      columns: { event: "event", timestamp: "ts", properties: "props" },
+    });
+    expect(events).toMatchObject([{ name: "Order Placed", properties: [{ name: "plan", types: { string: 1 } }] }]);
+    expect(warnings).toEqual([
+      "'exports/with-props.csv' (warehouse): columns.properties is 'props', so 2 other columns are not read: 'user_id', 'app_version'. " +
+        "To read every column besides 'event' and 'ts' as a property, leave columns.properties out.",
+    ]);
+
+    // JSON records are not all read for this: the keys of the first 1,000 are listed, and the warning says so.
+    const lines = Array.from({ length: 1001 }, (_, i) => JSON.stringify({ e: "x", t: i, p: {}, ...(i === 1000 ? { late: 1 } : { early: 1 }) }));
+    await writeFile(path.join(dir, "exports/many.jsonl"), `${lines.join("\n")}\n`);
+    const many = await load({ destination: "warehouse", format: "generic", source: "exports/many.jsonl", columns: { event: "e", timestamp: "t", properties: "p" } });
+    expect(many.warnings).toContain(
+      "'exports/many.jsonl' (warehouse): columns.properties is 'p', so 1 other column is not read (seen in the first 1,000 records): 'early'. " +
+        "To read every column besides 'e' and 't' as a property, leave columns.properties out.",
+    );
+
+    // Vendor layouts read their own fields; other top-level fields are not properties and are not listed.
+    expect((await load({ destination: "posthog", format: "posthog", source: "fixtures/posthog.csv" })).warnings.join("\n")).not.toContain("not read");
   });
 });
 
@@ -436,6 +584,8 @@ describe("errors and warnings", () => {
     });
     expect(events).toMatchObject([{ name: "invite_sent", count: 3, properties: [] }]);
     expect(warnings).toEqual([
+      "'fixtures/generic.ndjson' (warehouse): columns.properties is 'properties', so 2 other columns are not read: 'props', 'user'. " +
+        "To read every column besides 'name' and 'ts' as a property, leave columns.properties out.",
       "'fixtures/generic.ndjson' (warehouse): no event has a value in 'properties', so no properties are reported. Check that the field name and format match the export.",
     ]);
   });

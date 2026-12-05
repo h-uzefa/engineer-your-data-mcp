@@ -1,0 +1,77 @@
+name: action-dogfood
+
+# Runs the GitHub Action of this commit (uses: ./) with the CLI built from this commit against a small
+# fixture project whose findings are known, the way users run it: SARIF upload, pull request comment and
+# baseline included. It passes on pushes (every finding reported) and on pull requests (only new ones).
+on:
+  push:
+    paths: ["action.yml", "ts/**", ".github/workflows/action-dogfood.yml"]
+  pull_request:
+    paths: ["action.yml", "ts/**", ".github/workflows/action-dogfood.yml"]
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+
+jobs:
+  dogfood:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - name: Build the CLI
+        working-directory: ts
+        run: |
+          npm ci
+          npm run build
+      - name: Run the action
+        id: audit
+        uses: ./
+        with:
+          config: ts/test/tracking/fixtures/action-dogfood/tracking.config.yaml
+          cli-path: ts/dist/cli.js
+          fail-on: error
+          upload-sarif: auto
+          comment: true
+      - name: Check the reports
+        env:
+          EXIT_CODE: ${{ steps.audit.outputs.exit-code }}
+          MARKDOWN: ${{ steps.audit.outputs.markdown-file }}
+          SARIF: ${{ steps.audit.outputs.sarif-file }}
+          JSON: ${{ steps.audit.outputs.json-file }}
+        run: |
+          # The fixture's findings are warnings, so the audit passes with fail-on: error.
+          if [ "$EXIT_CODE" != 0 ]; then
+            echo "::error::The action's audit exited with code '$EXIT_CODE', expected 0."
+            exit 1
+          fi
+          for report in "$MARKDOWN" "$SARIF" "$JSON"; do
+            if [ ! -s "$report" ]; then
+              echo "::error::The action wrote no report at '$report'."
+              exit 1
+            fi
+          done
+          node - "$JSON" "$SARIF" <<'JS'
+          const fs = require("node:fs");
+          const [json, sarif] = process.argv.slice(2);
+          const expected = ["property_unplanned:Report Exported", "unplanned_event:Report Shared"];
+          // Code scanning gets every finding. The JSON report has them all on a push, and on a pull request only
+          // those it adds (none, unless it changes the fixture), with the base branch's audit as the baseline.
+          const uploaded = JSON.parse(fs.readFileSync(sarif, "utf8")).runs[0].results.map((r) => r.ruleId).sort();
+          const reported = JSON.parse(fs.readFileSync(json, "utf8")).findings.map((f) => `${f.rule}:${f.event}`).sort();
+          const problems = [];
+          const want = expected.map((e) => e.split(":")[0]).sort();
+          if (JSON.stringify(uploaded) !== JSON.stringify(want)) problems.push(`SARIF results ${JSON.stringify(uploaded)}, expected ${JSON.stringify(want)}`);
+          const unexpected = reported.filter((f) => !expected.includes(f));
+          if (unexpected.length) problems.push(`unexpected findings ${JSON.stringify(unexpected)}`);
+          if (process.env.GITHUB_EVENT_NAME === "push" && JSON.stringify(reported) !== JSON.stringify(expected)) {
+            problems.push(`findings ${JSON.stringify(reported)}, expected ${JSON.stringify(expected)}`);
+          }
+          for (const problem of problems) console.log(`::error::The dogfood audit reported ${problem}.`);
+          process.exit(problems.length ? 1 : 0);
+          JS

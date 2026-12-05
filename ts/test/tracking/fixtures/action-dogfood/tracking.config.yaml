@@ -1,0 +1,8 @@
+# The project .github/workflows/action-dogfood.yml audits with the GitHub Action
+# (uses: ./) and the CLI built from the same commit. Its findings are known and
+# are all warnings, so the action passes with fail-on: error; the workflow checks
+# that they are the ones reported.
+repos:
+  - path: app
+plan:
+  file: tracking-plan.yaml

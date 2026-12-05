@@ -679,9 +679,127 @@ describe("MCP tracking tools", () => {
       expect(where(await find({ event: "signed up", file: "signup" }))).toEqual(["web/src/auth/signup.ts:3", "web/src/auth/signup.ts:9"]);
 
       const limited = await find({ limit: 2 });
-      expect(limited).toMatchObject({ matched: 6, returned: 2, truncated: true });
-      expect(limited.note).toMatch(/Showing 2 of 6 matching calls/);
+      expect(limited).toMatchObject({ total_calls: 6, matched: 6, offset: 0, returned: 2, truncated: true, next_offset: 2 });
+      expect(limited.note).toMatch(/Showing matching calls 1-2 of 6\. Call again with offset 2 for the next ones, with compact/);
       expect(limited.calls[0]).toEqual(calls[5]);
+    } finally {
+      await tools.close();
+    }
+  });
+
+  it("pages through the matching calls with offset, and says where the next page starts", async () => {
+    await writeConfig("tracking.config.yaml", "repos: [{ path: app }]\n");
+    const calls = Array.from({ length: 7 }, (_, i) => trackingCall(`src/f${i}.ts`, i + 1, { kind: "literal", name: `Event ${i}` }));
+    const tools = await connect(fakeDeps([], calls).deps);
+    const find = async (args: Record<string, unknown>) => (await tools.call("find_tracking_calls", args)).json;
+    try {
+      const seen: string[] = [];
+      let offset: number | undefined = 0;
+      let pages = 0;
+      while (offset !== undefined) {
+        const page = await find({ limit: 3, offset });
+        expect(page).toMatchObject({ total_calls: 7, matched: 7, offset, returned: page.calls.length });
+        seen.push(...page.calls.map((c: TrackingCall) => c.location.file));
+        expect(page.truncated).toBe(page.next_offset !== undefined);
+        offset = page.next_offset;
+        pages++;
+      }
+      expect(pages).toBe(3);
+      expect(seen).toEqual(calls.map((c) => c.location.file));
+
+      const last = await find({ limit: 3, offset: 6 });
+      expect(last).toMatchObject({ returned: 1, truncated: false });
+      expect(last.next_offset).toBeUndefined();
+      expect(last.note).toBeUndefined();
+
+      const past = await find({ offset: 10 });
+      expect(past).toMatchObject({ matched: 7, returned: 0, calls: [], truncated: false });
+      expect(past.note).toBe("offset 10 is past the last of the 7 matching calls.");
+      // Paging applies to the filtered list.
+      expect((await find({ event: "Event 5", offset: 0 })).calls.map((c: TrackingCall) => c.location.file)).toEqual(["src/f5.ts"]);
+    } finally {
+      await tools.close();
+    }
+  });
+
+  it("lists a large repo's calls in a few compact pages: event, kind and location only", async () => {
+    await writeConfig("tracking.config.yaml", "repos: [{ path: app }]\n");
+    const few = [
+      trackingCall("src/a.ts", 3, { kind: "literal", name: "Signed Up" }),
+      trackingCall("src/a.ts", 9, { kind: "reference", expression: "EVENTS.GONE" }),
+      trackingCall("src/b.ts", 1, { kind: "template", expression: "`${x} opened`", pattern: "* opened" }),
+      trackingCall("src/b.ts", 5, { kind: "dynamic", expression: "isNew ? A : B", alternatives: ["Item Created", "Item Updated"] }),
+    ];
+    // About the size of n8n: 1,100 call sites, each with a few properties.
+    const many = Array.from({ length: 1100 }, (_, i) => ({
+      ...trackingCall(`packages/editor-ui/src/components/feature-${i % 40}/Component${i}.vue`, 100 + i, { kind: "literal", name: `Feature ${i} Used` }),
+      properties: ["plan", "source", "workflow_id", "node_type"].map((name) => ({ name, valueKind: "unknown" as const })),
+    }));
+    let tools = await connect(fakeDeps([], few).deps);
+    const find = async (args: Record<string, unknown>) => (await tools.call("find_tracking_calls", args)).json;
+    try {
+      expect((await find({ compact: true })).calls).toEqual([
+        { event: "Signed Up", kind: "exact", at: "web/src/a.ts:3" },
+        { event: "EVENTS.GONE", kind: "unresolved", at: "web/src/a.ts:9" },
+        { event: "* opened", kind: "template", at: "web/src/b.ts:1" },
+        { event: "Item Created | Item Updated", kind: "exact", at: "web/src/b.ts:5" },
+      ]);
+    } finally {
+      await tools.close();
+    }
+
+    tools = await connect(fakeDeps([], many).deps);
+    try {
+      // In full detail, the default page is 100 calls and fewer fit.
+      const detailed = await find({});
+      expect(detailed.returned).toBeLessThanOrEqual(100);
+      expect(detailed.next_offset).toBe(detailed.returned);
+
+      const listed: string[] = [];
+      let offset: number | undefined = 0;
+      let pages = 0;
+      while (offset !== undefined) {
+        const { text, json } = await tools.call("find_tracking_calls", { compact: true, offset });
+        expect(text.length).toBeLessThanOrEqual(MAX_RESULT_CHARS);
+        expect(json.matched).toBe(1100);
+        listed.push(...json.calls.map((c: { at: string }) => c.at));
+        offset = json.next_offset;
+        pages++;
+      }
+      expect(pages).toBeLessThanOrEqual(3);
+      expect(new Set(listed).size).toBe(1100);
+    } finally {
+      await tools.close();
+    }
+  });
+
+  it("lists a call too large for a result compact, so paging always moves on", async () => {
+    await writeConfig("tracking.config.yaml", "repos: [{ path: app }]\n");
+    // Generated code: one call with thousands of properties, more than a whole result holds.
+    const huge = {
+      ...trackingCall("src/generated.ts", 1, { kind: "literal", name: "Form Submitted" }),
+      properties: Array.from({ length: 3000 }, (_, i) => ({ name: `field_${i}_of_the_generated_form`, valueKind: "string" as const })),
+    };
+    const tools = await connect(fakeDeps([], [huge, trackingCall("src/z.ts", 2, { kind: "literal", name: "Signed Up" })]).deps);
+    try {
+      const { text, json } = await tools.call("find_tracking_calls", {});
+      expect(text.length).toBeLessThanOrEqual(MAX_RESULT_CHARS);
+      expect(json).toMatchObject({ matched: 2, returned: 2, truncated: false, compact: true });
+      expect(json.calls[0]).toEqual({ event: "Form Submitted", kind: "exact", at: "web/src/generated.ts:1" });
+      expect(json.note).toMatch(/too large to list in full/);
+      expect(json.next_offset).toBeUndefined();
+    } finally {
+      await tools.close();
+    }
+  });
+
+  it("rejects a negative offset and a limit outside 1-1000", async () => {
+    await writeConfig("tracking.config.yaml", "repos: [{ path: app }]\n");
+    const tools = await connect(fakeDeps([], []).deps);
+    try {
+      await expect(tools.call("find_tracking_calls", { offset: -1 })).rejects.toThrow(/offset/);
+      await expect(tools.call("find_tracking_calls", { limit: 1001 })).rejects.toThrow(/limit/);
+      await expect(tools.call("find_tracking_calls", { limit: 0 })).rejects.toThrow(/limit/);
     } finally {
       await tools.close();
     }

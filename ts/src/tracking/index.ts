@@ -379,9 +379,13 @@ export interface CallInventory {
   warnings: string[];
 }
 
-type NameRef = { name: string; kind: InventoryEvent["kind"] };
+export type NameRef = { name: string; kind: InventoryEvent["kind"] };
 
-function namesOf(call: TrackingCall): NameRef[] {
+/**
+ * The names a call sends, as the inventory lists it: its exact name, a template's pattern, every name
+ * of a conditional whose branches are known, or the expression (kind "unresolved") when the name is unknown.
+ */
+export function namesOf(call: TrackingCall): NameRef[] {
   const { event } = call;
   switch (event.kind) {
     case "literal":
