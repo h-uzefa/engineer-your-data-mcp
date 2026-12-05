@@ -227,15 +227,42 @@ export function plannedProperty(p: {
   enum?: EnumValue[];
   description?: string | null;
 }): PlannedProperty {
-  // Allowed values only constrain scalars; call-site checks never see array or object literals.
-  const scalar = p.type !== "array" && p.type !== "object";
+  const allowed = p.enum?.length ? enumOfType(p.enum, p.type) : undefined;
   return {
     name: p.name,
     ...(p.type ? { type: p.type } : {}),
     required: p.required,
-    ...(scalar && p.enum?.length ? { enum: p.enum } : {}),
+    ...(allowed ? { enum: allowed } : {}),
     ...(p.description?.trim() ? { description: p.description.trim() } : {}),
   };
+}
+
+/**
+ * Allowed values as the property's type, so a check of a literal against the
+ * enum agrees with its check against the type. CSV exports hold every value
+ * as text ("1", "TRUE"). Undefined when the values don't all fit the type, or
+ * the type is an array or object: call-site checks never see those literals.
+ */
+function enumOfType(values: EnumValue[], type: PlannedType | undefined): EnumValue[] | undefined {
+  const convert = (v: EnumValue): EnumValue | undefined => {
+    switch (type) {
+      case undefined:
+        return v;
+      case "string":
+        return String(v);
+      case "number": {
+        const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+        return typeof n === "number" && Number.isFinite(n) ? n : undefined;
+      }
+      case "boolean":
+        if (typeof v === "boolean") return v;
+        return /^true$/i.test(String(v)) ? true : /^false$/i.test(String(v)) ? false : undefined;
+      default:
+        return undefined;
+    }
+  };
+  const converted = values.map(convert);
+  return converted.every((v) => v !== undefined) ? unique(converted) : undefined;
 }
 
 export function plannedEvent(e: {
@@ -267,13 +294,17 @@ export const jsonSchemaProperty = z.looseObject({
 });
 export type JsonSchemaProperty = z.output<typeof jsonSchemaProperty>;
 
-/** Planned properties from a JSON Schema `properties` map and its `required` list. */
+/**
+ * Planned properties from a JSON Schema `properties` map and its `required`
+ * list. A required name without a definition must still be sent, so it is
+ * kept, with its type unchecked.
+ */
 export function jsonSchemaProperties(
   properties: Record<string, JsonSchemaProperty>,
   required: readonly string[],
 ): PlannedProperty[] {
   const requiredSet = new Set(required);
-  return Object.entries(properties).map(([name, schema]) =>
+  const described = Object.entries(properties).map(([name, schema]) =>
     plannedProperty({
       name,
       type: jsonSchemaKind(schema.type),
@@ -282,6 +313,10 @@ export function jsonSchemaProperties(
       description: schema.description,
     }),
   );
+  const undescribed = [...requiredSet]
+    .filter((name) => !Object.hasOwn(properties, name))
+    .map((name) => plannedProperty({ name, required: true }));
+  return [...described, ...undescribed];
 }
 
 /** Vendor destination names, lower-cased to compare with config keys such as `segment`. */

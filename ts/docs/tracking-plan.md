@@ -113,8 +113,8 @@ YAML anchors and aliases work. The same structure written as JSON (`{"events": [
 Vendor exports are read as they come, without editing. All of them are normalised the same way:
 
 - **Types** map onto `string`, `number`, `boolean`, `object` and `array`: integers and floats are `number`, lists are `array`, dates are `string`. A nullable type such as `["string", "null"]` is `string`. `any`, real unions (`["string", "integer"]`) and unknown types are left unchecked rather than guessed.
-- **`required`** is `false` unless the export says otherwise.
-- **Enums** are kept for scalar properties; `null` entries (nullable enums) are dropped.
+- **`required`** is `false` unless the export says otherwise. A name in a JSON Schema `required` list that has no definition under `properties` is kept as a required property with an unchecked type.
+- **Enums** are kept for scalar properties; `null` entries (nullable enums) are dropped. Values are converted to the property's type (`"1"` → `1` for a `number`); an enum with a value that doesn't fit the type is dropped rather than contradicting it.
 - **Destination names** from the export are lower-cased (`Segment` → `segment`) to match config keys. Exports that don't say where an event goes give `[]` (all destinations).
 - **Several entries with one name** (Avo event variants) are merged into one event that accepts what any of them sends: a property is required only if every entry requires it; its type and enum are kept only where the entries agree (enums are combined).
 
@@ -164,8 +164,8 @@ Export the tracking plan as CSV from **Data → Events** (download the event sch
 | `Property Group Names` on an event row, and `Property Group` objects in the same file | the group's properties are added to the event |
 
 - A property row belongs to the event (or property group) above it. Rows repeating the object name are read as more properties of the same object.
-- Rows with `Action` = `Remove` are left out.
-- Enum and const values are kept as strings.
+- Rows with `Action` = `Ignore` or `Remove` are left out; when such a row is an event or property group, its property rows go with it. In a downloaded file, `Ignore` marks events and properties that are unexpected (seen in the data but never planned), blocked or deleted; they are not part of the plan, so the audit reports them as unplanned when the code sends them.
+- Values of `enum` and `const` properties are kept as strings (their type is unchecked). `Enum Values` on a `number` or `boolean` property are converted to that type; when one doesn't fit, the enum is dropped.
 
 ### Mixpanel Lexicon
 
@@ -194,4 +194,6 @@ If none match, the error lists the supported formats; pass the format explicitly
 
 ## Files and encodings
 
-Plans must be UTF-8. A byte-order mark (which spreadsheet apps add to CSV files) is ignored, and Windows (CRLF) line endings work in every format. UTF-16 and other encodings are rejected with a message asking to re-save as UTF-8, rather than read as garbled names. CSV fields may be quoted and contain commas, quotes and line breaks.
+Plans must be UTF-8. A byte-order mark (which spreadsheet apps add to CSV files) is ignored, and Windows (CRLF) line endings work in every format. UTF-16 (with or without a byte-order mark) and other encodings are rejected with a message asking to re-save as UTF-8, rather than read as garbled names. CSV fields may be quoted and contain commas, quotes and line breaks.
+
+The plan must be a regular file: named pipes and devices are refused rather than read. `loadPlan` reads the path it is given and does no sandboxing of its own; a surface that takes the path from a user or a model (the MCP tools) resolves it through the workspace first.

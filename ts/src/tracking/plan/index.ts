@@ -1,9 +1,9 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { UserError } from "../../engine/workspace.js";
 import type { PlannedEvent } from "../types.js";
 import { importAmplitude } from "./amplitude.js";
-import { importAvo } from "./avo.js";
+import { AVO_PAYLOAD_HINT, importAvo, isAvoSnowplowPayload } from "./avo.js";
 import { FORMAT_LABELS, PLAN_FORMATS, isPlanFormat, isRecord, parseJson, type PlanFormat, type PlanText } from "./common.js";
 import { csvHeaderKeys } from "./csv.js";
 import { importMixpanelCsv, importMixpanelSchemas } from "./mixpanel.js";
@@ -12,7 +12,11 @@ import { parseYamlPlan } from "./yaml.js";
 
 export { PLAN_FORMATS, type PlanFormat };
 
-/** Load a tracking plan file. The format is detected from the content when omitted. */
+/**
+ * Load a tracking plan file. The format is detected from the content when omitted.
+ * The path is read as given, with no sandboxing: callers taking paths from a
+ * model or a user (MCP tools) must resolve them with `Workspace.resolve` first.
+ */
 export async function loadPlan(file: string, format?: PlanFormat): Promise<PlannedEvent[]> {
   if (typeof file !== "string" || file.trim() === "") throw new UserError("loadPlan: `file` must be a non-empty path");
   checkFormat(format);
@@ -34,7 +38,8 @@ export function parsePlan(text: string, options: { format?: PlanFormat; file?: s
     case "yaml":
       return parseYamlPlan(source);
     case "avo":
-      return importAvo(json(), source);
+      // Avo's NDJSON payload isn't one JSON document; its first line is enough for importAvo to explain.
+      return importAvo(("json" in detected ? undefined : firstNdjsonRecord(source.text)) ?? json(), source);
     case "segment-protocols":
       return importSegment(json(), source);
     case "amplitude":
@@ -60,6 +65,8 @@ function detect(source: PlanText): Detected {
     try {
       json = JSON.parse(source.text);
     } catch (err) {
+      const hint = jsonHint(firstNdjsonRecord(source.text));
+      if (hint) throw detectionError(source.file, hint);
       // `{` can also open a YAML flow mapping; only a .json file must be JSON.
       if (ext === ".json") throw new UserError(`${source.file} is not valid JSON (${err instanceof Error ? err.message : String(err)})`);
     }
@@ -107,10 +114,18 @@ function jsonFormat(json: unknown): PlanFormat | undefined {
 }
 
 function jsonHint(json: unknown): string | undefined {
-  if (isRecord(json) && ("eventSchemas" in json || "schema" in json)) {
-    return "This looks like Avo's Snowplow/NDJSON export; export with the default payloadFormat=jsonSchema instead.";
+  return isAvoSnowplowPayload(json) ? `This looks like Avo's Snowplow/NDJSON export; ${AVO_PAYLOAD_HINT}.` : undefined;
+}
+
+/** The first record of newline-delimited JSON (two or more lines), or undefined when the text isn't NDJSON. */
+function firstNdjsonRecord(text: string): unknown {
+  const lines = text.trim().split(/\r?\n/, 2);
+  if (lines.length < 2) return undefined;
+  try {
+    return JSON.parse(lines[0]!);
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 function detectionError(file: string, hint?: string): UserError {
@@ -148,21 +163,30 @@ function checkFormat(format: unknown): asserts format is PlanFormat | undefined 
 async function readText(file: string): Promise<string> {
   let bytes: Buffer;
   try {
+    // Reading a named pipe would wait for a writer forever, and a device like /dev/zero never ends.
+    const info = await stat(file);
+    if (info.isDirectory()) throw new UserError(`Tracking plan path is a directory: ${file}`);
+    if (!info.isFile()) throw new UserError(`Tracking plan is not a regular file: ${file}`);
     bytes = await readFile(file);
   } catch (err) {
+    if (err instanceof UserError) throw err;
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") throw new UserError(`Tracking plan not found: ${file}`);
-    if (code === "EISDIR") throw new UserError(`Tracking plan path is a directory: ${file}`);
+    if (code === "ENOENT" || code === "ENOTDIR") throw new UserError(`Tracking plan not found: ${file}`);
     if (code === "EACCES" || code === "EPERM") throw new UserError(`Permission denied reading tracking plan: ${file}`);
     throw new Error(`Cannot read tracking plan ${file}`, { cause: err });
   }
   if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)) {
     throw new UserError(`${file} is UTF-16 encoded; save it as UTF-8 and try again.`);
   }
+  let text: string;
   try {
     // Strips a UTF-8 BOM, which spreadsheet apps add when saving CSV.
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     throw new UserError(`${file} is not valid UTF-8; save it as UTF-8 (spreadsheet apps call this "CSV UTF-8") and try again.`);
   }
+  if (text.includes("\0")) {
+    throw new UserError(`${file} contains NUL bytes: it is UTF-16 without a byte-order mark, or not a text file; save it as UTF-8 and try again.`);
+  }
+  return text;
 }

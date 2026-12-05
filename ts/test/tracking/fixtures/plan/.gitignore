@@ -1,0 +1,4 @@
+# The repository ignores *.csv and *.json as local data files; these are test fixtures.
+!*.csv
+!*.json
+!.gitignore

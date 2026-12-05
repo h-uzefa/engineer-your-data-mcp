@@ -1,0 +1,146 @@
+{
+  "data": {
+    "rules": [
+      {
+        "type": "COMMON",
+        "key": "",
+        "version": 1,
+        "jsonSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "context": {
+              "type": "object",
+              "properties": { "app": { "type": "object" } },
+              "required": []
+            }
+          }
+        },
+        "createdAt": "2025-02-03T10:00:00.000Z",
+        "updatedAt": "2025-02-03T10:00:00.000Z"
+      },
+      {
+        "type": "TRACK",
+        "key": "Order Completed",
+        "version": 1,
+        "jsonSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "description": "First version, kept for old mobile clients",
+          "properties": {
+            "context": {},
+            "traits": {},
+            "properties": {
+              "type": "object",
+              "properties": {
+                "order_id": { "description": "", "type": ["string"] },
+                "total": { "description": "", "type": ["number"] }
+              },
+              "required": ["order_id"]
+            }
+          },
+          "required": ["properties"]
+        },
+        "createdAt": "2025-02-03T10:00:00.000Z",
+        "updatedAt": "2025-02-03T10:00:00.000Z"
+      },
+      {
+        "type": "TRACK",
+        "key": "Order Completed",
+        "version": 2,
+        "jsonSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "description": "A customer completed an order",
+          "properties": {
+            "context": {},
+            "traits": {},
+            "properties": {
+              "type": "object",
+              "properties": {
+                "order_id": { "description": "Order identifier", "type": ["string"] },
+                "revenue": { "description": "Order total in USD", "type": ["number"] },
+                "currency": { "description": "ISO 4217 code", "type": ["string"], "enum": ["USD", "EUR", "GBP"] },
+                "products": { "description": "Line items", "type": ["array"], "items": { "type": "object" } },
+                "coupon": { "description": "Coupon code, if any", "type": ["string", "null"] }
+              },
+              "required": ["order_id", "revenue", "currency"]
+            }
+          },
+          "required": ["properties"]
+        },
+        "createdAt": "2025-06-11T08:30:00.000Z",
+        "updatedAt": "2025-06-11T08:30:00.000Z"
+      },
+      {
+        "type": "TRACK",
+        "key": "Product Viewed",
+        "version": 1,
+        "jsonSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "context": {},
+            "traits": {},
+            "properties": {
+              "type": "object",
+              "properties": {
+                "product_id": { "description": "Catalog id", "type": ["string", "integer"] },
+                "price": { "description": "Unit price", "type": ["integer", "number"] },
+                "in_stock": { "description": "", "type": ["boolean"] },
+                "source": { "description": "Where the view started", "enum": ["search", "category", "recommendation", null] }
+              },
+              "required": ["product_id"]
+            }
+          },
+          "required": ["properties"]
+        },
+        "createdAt": "2025-02-03T10:00:00.000Z",
+        "updatedAt": "2025-02-03T10:00:00.000Z",
+        "deprecatedAt": null
+      },
+      {
+        "type": "TRACK",
+        "key": "Coupon Applied",
+        "version": 1,
+        "jsonSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "description": "Superseded by Order Completed.coupon",
+          "properties": {
+            "context": {},
+            "traits": {},
+            "properties": {
+              "type": "object",
+              "properties": { "coupon": { "type": ["string"] } },
+              "required": ["coupon"]
+            }
+          },
+          "required": ["properties"]
+        },
+        "createdAt": "2025-02-03T10:00:00.000Z",
+        "updatedAt": "2025-05-01T12:00:00.000Z",
+        "deprecatedAt": "2025-05-01T12:00:00.000Z"
+      },
+      {
+        "type": "IDENTIFY",
+        "key": "",
+        "version": 1,
+        "jsonSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "traits": {
+              "type": "object",
+              "properties": { "email": { "type": ["string"] } },
+              "required": ["email"]
+            }
+          }
+        },
+        "createdAt": "2025-02-03T10:00:00.000Z",
+        "updatedAt": "2025-02-03T10:00:00.000Z"
+      }
+    ],
+    "pagination": { "current": "MA==", "totalEntries": 6 }
+  }
+}

@@ -49,14 +49,19 @@ const avoExport = z.looseObject({
   destinations: z.record(z.string(), z.looseObject({ name: z.string() })).default({}),
 });
 
+/**
+ * Avo's other payload formats: `snowplowSchemas` is `{"eventSchemas": [...]}`,
+ * `ndjson` is one `{"schema": "iglu:...", "data": {...}}` envelope per line.
+ */
+export function isAvoSnowplowPayload(data: unknown): boolean {
+  return isRecord(data) && ("eventSchemas" in data || (typeof data.schema === "string" && data.schema.startsWith("iglu:")));
+}
+
+export const AVO_PAYLOAD_HINT = "export with the default payloadFormat=jsonSchema instead";
+
 export function importAvo(data: unknown, source: PlanText): PlannedEvent[] {
-  if (isRecord(data) && ("eventSchemas" in data || "schema" in data)) {
-    throw planError(source.file, "avo", [
-      {
-        message:
-          "this is Avo's Snowplow/NDJSON export; export with the default payloadFormat=jsonSchema instead",
-      },
-    ]);
+  if (isAvoSnowplowPayload(data)) {
+    throw planError(source.file, "avo", [{ message: `this is Avo's Snowplow/NDJSON export; ${AVO_PAYLOAD_HINT}` }]);
   }
   const parsed = avoExport.safeParse(data);
   if (!parsed.success) {
@@ -64,6 +69,7 @@ export function importAvo(data: unknown, source: PlanText): PlannedEvent[] {
   }
 
   const destinations = parsed.data.destinations;
+  const destinationLabel = (id: string) => destinationName(Object.hasOwn(destinations, id) ? destinations[id]!.name : id);
   const events = parsed.data.events.map((event) => {
     const schema = event.rules?.properties?.properties;
     const properties = schema?.properties ?? {};
@@ -76,9 +82,7 @@ export function importAvo(data: unknown, source: PlanText): PlannedEvent[] {
       description: event.description,
       status: "active", // archived events are not exported
       properties: jsonSchemaProperties(properties, required),
-      destinations: unique(
-        event.sources.flatMap((s) => s.destinations.map((d) => destinationName(destinations[d.id]?.name ?? d.id))),
-      ),
+      destinations: unique(event.sources.flatMap((s) => s.destinations.map((d) => destinationLabel(d.id)))),
       source: "avo",
     });
   });

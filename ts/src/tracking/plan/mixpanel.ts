@@ -64,15 +64,18 @@ export function importMixpanelSchemas(data: unknown, source: PlanText): PlannedE
     .map((entry) => {
       const meta = entry.schemaJson.metadata?.["com.mixpanel"];
       // Dropped properties are discarded at ingestion, so sending them is drift, not intent.
-      const kept = Object.fromEntries(
-        Object.entries(entry.schemaJson.properties).filter(([, p]) => p.metadata?.["com.mixpanel"]?.dropped !== true),
+      const dropped = new Set(
+        Object.entries(entry.schemaJson.properties)
+          .filter(([, p]) => p.metadata?.["com.mixpanel"]?.dropped === true)
+          .map(([name]) => name),
       );
+      const kept = Object.fromEntries(Object.entries(entry.schemaJson.properties).filter(([name]) => !dropped.has(name)));
       return plannedEvent({
         name: entry.name,
         description: entry.schemaJson.description,
         owner: [...(meta?.contacts ?? []), ...(meta?.teamContacts ?? [])].join(", "),
         status: meta?.dropped ? "deprecated" : "active",
-        properties: jsonSchemaProperties(kept, entry.schemaJson.required),
+        properties: jsonSchemaProperties(kept, entry.schemaJson.required.filter((name) => !dropped.has(name))),
         destinations: [],
         source: "mixpanel-lexicon",
       });

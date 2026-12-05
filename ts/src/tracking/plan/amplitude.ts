@@ -28,8 +28,11 @@ export function importAmplitude(source: PlanText): PlannedEvent[] {
   for (const row of table.rows) {
     const objectType = table.get(row, "Object Type").trim().toLowerCase();
     const objectName = table.get(row, "Object Name");
-    // "Remove" marks an entity for deletion on re-import: it is no longer part of the plan.
-    const removed = table.get(row, "Action").trim().toLowerCase() === "remove";
+    // Neither is part of the plan. In an export, "Ignore" marks an entity that is
+    // unexpected (seen in data, never planned), blocked or deleted; "Remove"
+    // takes an entity out of the plan on re-import.
+    const action = table.get(row, "Action").trim().toLowerCase();
+    const removed = action === "ignore" || action === "remove";
 
     if (objectType !== "" || objectName.trim() !== "") {
       if (objectName.trim() === "") {

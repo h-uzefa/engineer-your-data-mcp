@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -186,6 +187,12 @@ describe("YAML plan-as-code", () => {
     expect(message).toContain("plan.yaml:1: events: missing (expected array)");
   });
 
+  it("reports alias bombs as a plan error", () => {
+    const lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"];
+    for (let i = 1; i < 8; i++) lines.push(`a${i}: &a${i} [${Array(10).fill(`*a${i - 1}`).join(", ")}]`);
+    expect(yamlError([...lines, "events: []"].join("\n"))).toMatch(/plan\.yaml is not a valid YAML tracking plan:\n.*alias/i);
+  });
+
   it("accepts an empty plan", () => {
     expect(parsePlan("events: []\n", { format: "yaml" })).toEqual([]);
   });
@@ -264,6 +271,24 @@ describe("Avo export", () => {
     const text = JSON.stringify({ eventSchemas: [], contextSchemas: [] });
     expect(errorOf(() => parsePlan(text, { file: "avo.json" }))).toMatch(/Avo's Snowplow\/NDJSON export.*payloadFormat=jsonSchema/);
     expect(errorOf(() => parsePlan(text, { file: "avo.json", format: "avo" }))).toMatch(/payloadFormat=jsonSchema/);
+  });
+
+  it("points at the right payload format for NDJSON exports", () => {
+    const line = (name: string) =>
+      JSON.stringify({ schema: `iglu:app.avo/${name}/jsonschema/1-0-0`, data: { self: { vendor: "app.avo", name } } });
+    const text = `${line("page_viewed")}\n${line("signup_completed")}\n`;
+    for (const file of ["avo.json", "avo.ndjson"]) {
+      expect(errorOf(() => parsePlan(text, { file }))).toMatch(/Avo's Snowplow\/NDJSON export.*payloadFormat=jsonSchema/);
+    }
+    expect(errorOf(() => parsePlan(text, { file: "avo.ndjson", format: "avo" }))).toMatch(/payloadFormat=jsonSchema/);
+  });
+
+  it("resolves destination ids that look like built-in object keys", () => {
+    const text = JSON.stringify({
+      events: [{ name: "e", sources: [{ destinations: [{ id: "constructor" }, { id: "toString" }] }] }],
+      destinations: {},
+    });
+    expect(parsePlan(text, { format: "avo" })[0]!.destinations).toEqual(["constructor", "tostring"]);
   });
 
   it("reports shape errors with the line and path", () => {
@@ -362,6 +387,21 @@ describe("Segment Protocols", () => {
     ]);
   });
 
+  it("keeps properties that are required but not described", () => {
+    const rules = [
+      {
+        type: "TRACK",
+        key: "Order Refunded",
+        version: 1,
+        jsonSchema: { properties: { properties: { properties: { reason: { type: "string" } }, required: ["order_id", "reason"] } } },
+      },
+    ];
+    expect(parsePlan(JSON.stringify({ rules }))[0]!.properties).toEqual([
+      { name: "reason", type: "string", required: true },
+      { name: "order_id", required: true },
+    ]);
+  });
+
   it("rejects TRACK rules without an event name", () => {
     const text = JSON.stringify({ data: { rules: [{ type: "TRACK", version: 1, jsonSchema: {} }] } }, null, 2);
     expect(errorOf(() => parsePlan(text, { file: "rules.json" }))).toContain(
@@ -378,6 +418,8 @@ describe("Segment Protocols", () => {
 
 describe("Amplitude Data CSV", () => {
   it("reads events, their properties and property groups", async () => {
+    // Left out: the `Remove` event, and the `Ignore` rows (unexpected in the data, so not planned):
+    // the event debug_button_clicked and Signup Completed's utm_campaign.
     expect(await loadPlan(fixture("amplitude-events.csv"))).toEqual([
       {
         name: "Signup Completed",
@@ -438,6 +480,21 @@ describe("Amplitude Data CSV", () => {
           { name: "title", type: "string", required: false },
         ],
       },
+    ]);
+  });
+
+  it("gives enum values the property's type", () => {
+    const csv = [
+      "Object Type,Object Name,Event Property Name,Property Value Type,Enum Values",
+      'Event,Level Up,level,number,"1, 2, 3"',
+      ",,beta,boolean,\"TRUE, false\"",
+      ",,size,number,\"1, large\"",
+    ].join("\n");
+    expect(parsePlan(csv, { file: "events.csv" })[0]!.properties).toEqual([
+      { name: "level", type: "number", required: false, enum: [1, 2, 3] },
+      { name: "beta", type: "boolean", required: false, enum: [true, false] },
+      // Values that don't fit the type can't be checked against it, so the enum is dropped.
+      { name: "size", type: "number", required: false },
     ]);
   });
 
@@ -521,6 +578,18 @@ describe("Mixpanel Lexicon", () => {
     expect(parsePlan(JSON.stringify(results))).toEqual(schemasExpected);
   });
 
+  it("does not bring back a dropped property through `required`", () => {
+    const entry = {
+      entityType: "event",
+      name: "Item Purchased",
+      schemaJson: {
+        required: ["sku"],
+        properties: { sku: { type: "string", metadata: { "com.mixpanel": { dropped: true } } } },
+      },
+    };
+    expect(parsePlan(JSON.stringify({ results: [entry] }))[0]!.properties).toEqual([]);
+  });
+
   it("reports schema entries that don't match the API shape", () => {
     const text = JSON.stringify({ results: [{ entityType: "event", name: "Item Purchased" }] }, null, 2);
     expect(errorOf(() => parsePlan(text, { file: "schemas.json" }))).toContain(
@@ -591,10 +660,22 @@ describe("reading plan files", () => {
     await expect(loadPlan(" ")).rejects.toThrow(/non-empty path/);
   });
 
+  it.skipIf(process.platform === "win32")("refuses named pipes and devices instead of waiting on them", async () => {
+    const fifo = path.join(tmp, "plan.fifo");
+    execFileSync("mkfifo", [fifo]);
+    await expect(loadPlan(fifo)).rejects.toThrow(/not a regular file/);
+    await expect(loadPlan("/dev/zero")).rejects.toThrow(/not a regular file/);
+  });
+
   it("asks for UTF-8 instead of misreading other encodings", async () => {
     const utf16 = path.join(tmp, "utf16.csv");
     await writeFile(utf16, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Object Type,Object Name\n", "utf16le")]));
     await expect(loadPlan(utf16)).rejects.toThrow(/UTF-16 encoded; save it as UTF-8/);
+
+    // Without a byte-order mark, UTF-16 text is valid UTF-8 full of NUL bytes.
+    const noBom = path.join(tmp, "utf16-no-bom.csv");
+    await writeFile(noBom, Buffer.from("Object Type,Object Name,Event Property Name\nEvent,Signup,\n", "utf16le"));
+    await expect(loadPlan(noBom)).rejects.toThrow(/NUL bytes.*save it as UTF-8/);
 
     const latin1 = path.join(tmp, "latin1.csv");
     await writeFile(latin1, Buffer.from("Object Type,Object Name,Event Property Name\nEvent,Café Opened,\n", "latin1"));

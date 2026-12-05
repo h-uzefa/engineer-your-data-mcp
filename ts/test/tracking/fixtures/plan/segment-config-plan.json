@@ -1,0 +1,47 @@
+{
+  "name": "workspaces/demo/tracking-plans/rs_2ab3Cd4Ef5",
+  "display_name": "Web App",
+  "rules": {
+    "global": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {}
+    },
+    "events": [
+      {
+        "name": "Signup Completed",
+        "description": "A user finished signup",
+        "version": 1,
+        "rules": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "context": {},
+            "traits": {},
+            "properties": {
+              "type": "object",
+              "properties": {
+                "plan": { "description": "Plan chosen", "type": "string", "enum": ["free", "pro"] },
+                "seats": { "description": "Seats bought", "type": "integer" }
+              },
+              "required": ["plan"]
+            }
+          },
+          "required": ["properties"]
+        }
+      }
+    ],
+    "identify": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": { "traits": { "type": "object", "properties": {} } }
+    },
+    "group": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": { "traits": { "type": "object", "properties": {} } }
+    }
+  },
+  "create_time": "2024-09-01T09:00:00Z",
+  "update_time": "2025-01-15T16:20:00Z"
+}

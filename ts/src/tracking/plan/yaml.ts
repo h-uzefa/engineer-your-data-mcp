@@ -90,7 +90,13 @@ export function parseYamlPlan(source: PlanText): PlannedEvent[] {
       })),
     );
   }
-  const data: unknown = doc.toJS();
+  let data: unknown;
+  try {
+    data = doc.toJS();
+  } catch (err) {
+    // The library refuses to expand aliases past a limit (a "billion laughs" file).
+    throw planError(source.file, "yaml", [{ message: err instanceof Error ? err.message : String(err) }]);
+  }
   if (data === null || data === undefined) {
     throw planError(source.file, "yaml", [{ message: "the file is empty; expected a top-level `events:` list" }]);
   }
