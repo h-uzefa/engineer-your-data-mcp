@@ -107,6 +107,15 @@ describe("resolvedName", () => {
 describe("evaluateRepo", () => {
   const g = parseGolden(golden(), "demo.json");
 
+  it("counts a conditional with all its alternatives as bounded, not as resolved", () => {
+    const result = evaluateRepo(g, [
+      call("src/a.ts", 10, literal("Signed Up")),
+      call("src/a.ts", 31, { kind: "dynamic", expression: "a ? 'X' : 'Y'", alternatives: ["X", "Y"] }),
+    ]);
+    expect(result.counts).toMatchObject({ matched: 2, resolved: 1, bounded: 2, guessed: 0 });
+    expect(result.metrics.bounded_rate).toBe(1);
+  });
+
   it("scores recall, precision, names, kinds and properties on sampled files only", () => {
     const result = evaluateRepo(g, [
       call("src/a.ts", 11, literal("Signed Up"), ["plan", "source"]), // one line off: still a match
@@ -122,6 +131,7 @@ describe("evaluateRepo", () => {
     expect(result.metrics.precision).toBe(4 / 5);
     expect(result.metrics.name_accuracy).toBe(1);
     expect(result.metrics.resolution_rate).toBe(2 / 4);
+    expect(result.metrics.bounded_rate).toBe(2 / 4);
     expect(result.metrics.kind_accuracy).toBe(3 / 4);
     // golden keys: plan, total, currency; extracted: plan, source, total
     expect(result.metrics.property_recall).toBe(2 / 3);

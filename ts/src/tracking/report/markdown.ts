@@ -43,7 +43,7 @@ function render(report: AuditReport, limit: number): string {
   lines.push(`**${counts}** · ${scope.join(" · ")}`, "");
 
   if (!findings.length) {
-    lines.push("No findings.", "", footer(report));
+    lines.push("No findings.", "", ...warningLines(report, limit), footer(report));
     return lines.join("\n");
   }
 
@@ -78,8 +78,20 @@ function render(report: AuditReport, limit: number): string {
     }
     if (collapsed) lines.push("</details>", "");
   }
-  lines.push(footer(report));
+  lines.push(...warningLines(report, limit), footer(report));
   return lines.join("\n");
+}
+
+/** Problems reading the inputs, which may hide findings; collapsed, after the findings. */
+function warningLines(report: AuditReport, limit: number): string[] {
+  const { warnings } = report;
+  if (!warnings.length) return [];
+  const shown = warnings.slice(0, Math.max(limit, 2));
+  const lines = [`<details><summary><b>Input warnings (${num(warnings.length)})</b></summary>`, ""];
+  for (const w of shown) lines.push(`- ${oneLine(w)}`);
+  if (warnings.length > shown.length) lines.push(`- _…and ${plural(warnings.length - shown.length, "more warning")} (see the JSON output)._`);
+  lines.push("", "</details>", "");
+  return lines;
 }
 
 function item(f: Finding, multiRepo: boolean): string {

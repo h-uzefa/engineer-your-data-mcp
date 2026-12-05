@@ -1,0 +1,14 @@
+{
+  // Emits the package (src/ only) to dist/. Type checking of everything is tsconfig.json.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "noEmit": false,
+    "allowJs": false,
+    "declaration": true,
+    "sourceMap": true
+  },
+  "include": ["src"],
+  "exclude": []
+}

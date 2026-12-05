@@ -24,6 +24,7 @@ export const LINE_TOLERANCE = 1;
  * @property {number} named Matched calls whose golden name is known.
  * @property {number} namesCorrect Of those, how many resolved to that exact name.
  * @property {number} resolved Matched calls the extractor gave a name.
+ * @property {number} bounded Matched calls with a name or, for a conditional, the full list of names it can send.
  * @property {number} guessed Matched calls with a name although the golden name is unknowable.
  * @property {number} kindsCorrect Matched calls with the golden event kind.
  * @property {number} goldenProperties Property keys on matched golden calls.
@@ -37,6 +38,7 @@ export const LINE_TOLERANCE = 1;
  * @property {number | null} precision Extracted calls in sampled files that match a golden call.
  * @property {number | null} name_accuracy Resolved name equals the golden name, among matched calls with a known name.
  * @property {number | null} resolution_rate Matched calls with a resolved name.
+ * @property {number | null} bounded_rate Matched calls with a resolved name or a complete list of alternatives.
  * @property {number | null} kind_accuracy Matched calls with the golden event kind.
  * @property {number | null} property_recall
  * @property {number | null} property_precision
@@ -122,6 +124,7 @@ const zeroCounts = () => ({
   named: 0,
   namesCorrect: 0,
   resolved: 0,
+  bounded: 0,
   guessed: 0,
   kindsCorrect: 0,
   goldenProperties: 0,
@@ -242,6 +245,7 @@ export function evaluateRepo(golden, calls) {
       const name = resolvedName(a.event);
       counts.matched++;
       if (name !== null) counts.resolved++;
+      if (name !== null || (a.event.kind === "dynamic" && a.event.alternatives?.length)) counts.bounded++;
       if (g.name !== null) {
         counts.named++;
         if (name === g.name) counts.namesCorrect++;
@@ -293,6 +297,7 @@ export function ratios(c) {
     precision: ratio(c.matched, c.extracted),
     name_accuracy: ratio(c.namesCorrect, c.named),
     resolution_rate: ratio(c.resolved, c.matched),
+    bounded_rate: ratio(c.bounded, c.matched),
     kind_accuracy: ratio(c.kindsCorrect, c.matched),
     property_recall: ratio(c.propertiesCorrect, c.goldenProperties),
     property_precision: ratio(c.propertiesCorrect, c.extractedProperties),

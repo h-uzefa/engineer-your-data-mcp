@@ -15,6 +15,8 @@ export interface AuditInput {
   config: AuditConfig;
   /** ISO timestamp, passed in so reports are reproducible. */
   generatedAt: string;
+  /** Problems reading the inputs, carried into the report as they are. */
+  warnings?: string[];
 }
 
 /**
@@ -50,5 +52,6 @@ export function runAudit(input: AuditInput): AuditReport {
       findings: bySeverity,
     },
     findings,
+    warnings: [...(parsed.warnings ?? [])],
   };
 }

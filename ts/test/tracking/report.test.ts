@@ -5,6 +5,7 @@ import { RULES, runAudit } from "../../src/tracking/rules/index.js";
 import type { AuditReport, Finding } from "../../src/tracking/types.js";
 import { call, input, planned } from "./fixtures/rules/factory.js";
 import { scenario } from "./fixtures/rules/scenario.js";
+import { sarifProblems } from "./fixtures/report/sarif-check.js";
 
 const report = runAudit(scenario());
 
@@ -21,6 +22,7 @@ function makeReport(findings: Finding[]): AuditReport {
       findings: { error: count("error"), warning: count("warning"), info: count("info") },
     },
     findings,
+    warnings: [],
   };
 }
 
@@ -92,7 +94,7 @@ describe("toMarkdown", () => {
     expect(md.length).toBeLessThanOrEqual(MAX_MARKDOWN_CHARS);
     expect(md).toMatch(/_…and \d+ more findings \(see the JSON or SARIF output\)\._/);
     // Every rule still appears in the table with its full count.
-    for (const rule of rules) expect(md).toContain(`(\`${rule}\`) | 250 |`);
+    for (const rule of rules) expect(md).toContain(`(\`${rule}\`) | ${findings.filter((f) => f.rule === rule).length} |`);
   });
 
   it("rejects something that is not a report", () => {
@@ -208,7 +210,72 @@ describe("toSarif", () => {
 
   it("carries the event, property and data evidence as properties", () => {
     const drift = run.results.find((r) => r.ruleId === "observed_property_type_drift")!;
-    expect(drift.properties).toMatchObject({ event: expect.any(String), property: expect.any(String), observed: { destination: "mixpanel" } });
+    expect(drift.properties).toMatchObject({
+      event: expect.any(String),
+      property: expect.any(String),
+      destination: "mixpanel",
+      observed: { destination: "mixpanel" },
+    });
+  });
+
+  it("passes the structural SARIF checks, and with an anchor every result is located as code scanning requires", () => {
+    expect(sarifProblems(sarif)).toEqual([]);
+    const placed = toSarif(
+      { ...report, warnings: ["1 file could not be parsed"] },
+      { anchorFile: "ci/tracking.config.yaml", repoRoots: { web: "apps/web" }, repoUris: { api: "file:///srv/api" } },
+    );
+    expect(sarifProblems(placed, { requireLocations: true })).toEqual([]);
+    expect(sarifProblems(toSarif(report), { requireLocations: true }).length).toBeGreaterThan(0);
+  });
+
+  it("writes repos in repoUris with absolute file URIs and no base", () => {
+    const log = toSarif(
+      makeReport([
+        { rule: "unplanned_event", severity: "warning", event: "A", message: "m", evidence: { calls: [at("web", "src/a b.ts", 3)] } },
+        { rule: "unplanned_event", severity: "warning", event: "B", message: "m", evidence: { calls: [at("api", "lib/b.ts", 4)] } },
+      ]),
+      { repoRoots: { web: "" }, repoUris: { api: "file:///private/tmp/corpus/api/" } },
+    ).runs[0]!;
+    expect(log.results.map((r) => r.locations![0]!.physicalLocation.artifactLocation)).toEqual([
+      { uri: "src/a%20b.ts", uriBaseId: "%SRCROOT%" },
+      { uri: "file:///private/tmp/corpus/api/lib/b.ts" },
+    ]);
+    expect(Object.keys(log.originalUriBaseIds ?? {})).toEqual(["%SRCROOT%"]);
+  });
+
+  it("points results about a planned event at its line in the plan, and data results at their destination in the config", () => {
+    const log = toSarif(report, {
+      anchorFile: "tracking.config.yaml",
+      anchorLines: { mixpanel: 12 },
+      planFile: { path: "plans/tracking-plan.yaml" },
+      planLines: { "Report Downloaded": 40 },
+    }).runs[0]!;
+    const unlocated = report.findings.flatMap((f, i) => (f.evidence.calls?.length ? [] : [{ f, r: log.results[i]! }]));
+    const where = (r: (typeof log.results)[number]) => {
+      const p = r.locations![0]!.physicalLocation;
+      return `${p.artifactLocation.uri}:${p.region.startLine}`;
+    };
+    const byRule = unlocated.map(({ f, r }) => `${f.rule} ${f.event ?? ""} -> ${where(r)}`);
+    expect(byRule).toContain("planned_not_in_code Report Downloaded -> plans/tracking-plan.yaml:40");
+    expect(byRule).toContain("planned_not_observed Report Downloaded -> plans/tracking-plan.yaml:40");
+    expect(byRule).toContain("observed_not_in_code Old Onboarding Step -> tracking.config.yaml:12");
+    // A plan entry without a known line falls back to the top of the plan; an absolute plan URI is kept as is.
+    const elsewhere = toSarif(
+      makeReport([{ rule: "planned_not_in_code", severity: "warning", event: "X", message: "m", evidence: { plan: { name: "X", source: "yaml" } } }]),
+      { anchorFile: "c.yaml", planFile: { uri: "file:///plans/plan.yaml" } },
+    ).runs[0]!;
+    expect(elsewhere.results[0]!.locations).toEqual([
+      { physicalLocation: { artifactLocation: { uri: "file:///plans/plan.yaml" }, region: { startLine: 1 } } },
+    ]);
+    expect(sarifProblems({ ...toSarif(makeReport([])), runs: [elsewhere] }, { requireLocations: true })).toEqual([]);
+  });
+
+  it("reports the input warnings as tool execution notifications", () => {
+    const log = toSarif({ ...makeReport([]), warnings: ["2 files could not be parsed and were skipped"] }).runs[0]!;
+    expect(log.invocations[0]!.toolExecutionNotifications).toEqual([
+      { level: "warning", message: { text: "2 files could not be parsed and were skipped" } },
+    ]);
+    expect(run.invocations[0]!.toolExecutionNotifications).toBeUndefined();
   });
 
   it("converts offsets in generatedAt to UTC", () => {

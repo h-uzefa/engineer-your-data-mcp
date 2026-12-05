@@ -138,9 +138,9 @@ function finish(event: Merged): ObservedEvent {
     name: event.name,
     destination: event.destination,
     count: event.count,
-    // The contract requires strings; empty when no event had a readable timestamp (a warning says so).
-    firstSeen: event.firstSeen ?? "",
-    lastSeen: event.lastSeen ?? "",
+    // Absent when no event had a readable timestamp (a warning says so).
+    ...(event.firstSeen ? { firstSeen: event.firstSeen } : {}),
+    ...(event.lastSeen ? { lastSeen: event.lastSeen } : {}),
     properties: properties
       .sort((a, b) => compare(a.name, b.name))
       .map((p) => ({ name: p.name, types: p.types, missingRate: (event.count - (p.seen - (p.types.null ?? 0))) / event.count })),

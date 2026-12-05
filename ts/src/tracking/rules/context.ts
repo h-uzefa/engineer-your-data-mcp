@@ -1,6 +1,16 @@
-import type { Finding, FindingRule, ObservedEvent, ObservedProperty, PlannedEvent, SourceLocation, TrackingCall, ValueKind } from "../types.js";
+import type {
+  Finding,
+  FindingRule,
+  ObservedEvent,
+  ObservedProperty,
+  PlannedEvent,
+  SourceLocation,
+  Thresholds,
+  TrackingCall,
+  ValueKind,
+} from "../types.js";
 import { RULE_ORDER, RULES, SEVERITY_ORDER } from "./catalog.js";
-import type { ParsedInput, RulesConfig } from "./input.js";
+import { DEFAULT_THRESHOLDS, type ParsedInput, type RulesConfig } from "./input.js";
 import { patternMatcher, type NameMatcher } from "./names.js";
 
 /** Call sites listed per finding; the message always states the full count. */
@@ -15,15 +25,21 @@ export interface TemplateCall {
 /** Inputs indexed once and shared by every rule. */
 export interface Context {
   config: RulesConfig;
+  thresholds: Thresholds;
+  /** The repo group a call's repo belongs to (`repos[].group`, "" for none): hygiene rules compare within one. */
+  groupOf: (repo: string) => string;
   /** Calls in scope: test calls are dropped unless `includeTests`. */
   calls: TrackingCall[];
   /** Whether code was audited at all. Without it every planned or observed event would be "not in code". */
   hasCode: boolean;
-  /** Calls by exact event name (literals and resolved references), names sorted. */
+  /**
+   * Calls by exact event name (literals and resolved references), names sorted. A call with a
+   * conditional name (`alternatives`) is listed under each of its names.
+   */
   byName: Map<string, TrackingCall[]>;
   /** Template names with a usable wildcard pattern. */
   templates: TemplateCall[];
-  /** Calls whose event name is unknown: dynamic, unresolved references, and templates that match anything. */
+  /** Calls whose event name is unknown: dynamic (without alternatives), unresolved references, and templates that match anything. */
   unresolved: TrackingCall[];
   /** Plan by event name; the first entry wins when a name repeats. */
   plan?: Map<string, PlannedEvent>;
@@ -33,12 +49,13 @@ export interface Context {
 
 export function buildContext(input: ParsedInput): Context {
   const calls = input.config.includeTests ? input.calls : input.calls.filter((c) => !c.isTest);
-  const named: TrackingCall[] = [];
+  const named: [string, TrackingCall][] = [];
   const templates: TemplateCall[] = [];
   const unresolved: TrackingCall[] = [];
   for (const call of calls) {
-    if (exactName(call) !== undefined) {
-      named.push(call);
+    const names = eventNames(call);
+    if (names.length) {
+      for (const name of names) named.push([name, call]);
       continue;
     }
     const matcher = call.event.kind === "template" ? patternMatcher(call.event.pattern) : undefined;
@@ -52,11 +69,20 @@ export function buildContext(input: ParsedInput): Context {
     for (const event of input.plan) if (!plan.has(event.name)) plan.set(event.name, event);
   }
 
+  const groups = new Map(input.config.repos.map((r) => [r.name, r.group ?? ""]));
+  const byName = new Map<string, TrackingCall[]>();
+  for (const [name, call] of named) {
+    const list = byName.get(name);
+    if (list) list.push(call);
+    else byName.set(name, [call]);
+  }
   return {
     config: input.config,
+    thresholds: { ...DEFAULT_THRESHOLDS, ...input.config.thresholds },
+    groupOf: (repo) => groups.get(repo) ?? "",
     calls,
     hasCode: input.config.repos.length > 0 || calls.length > 0,
-    byName: new Map([...groupBy(named, (c) => exactName(c)!)].sort(([a], [b]) => compareText(a, b))),
+    byName: new Map([...byName].sort(([a], [b]) => compareText(a, b))),
     templates,
     unresolved,
     ...(plan ? { plan } : {}),
@@ -87,13 +113,16 @@ function mergeObserved(events: readonly ObservedEvent[]): ObservedEvent[] {
       }
       return { name, types, missingRate: total ? Math.min(1, missing / total) : 0 };
     });
-    const times = (pick: (e: ObservedEvent) => string) => rows.map(pick).filter(Boolean).sort(compareText);
+    const times = (pick: (e: ObservedEvent) => string | undefined) =>
+      rows.flatMap((r) => (pick(r) ? [pick(r)!] : [])).sort(compareText);
+    const firstSeen = times((e) => e.firstSeen)[0];
+    const lastSeen = times((e) => e.lastSeen).at(-1);
     return {
       name: rows[0]!.name,
       destination: rows[0]!.destination,
       count: total,
-      firstSeen: times((e) => e.firstSeen)[0] ?? "",
-      lastSeen: times((e) => e.lastSeen).at(-1) ?? "",
+      ...(firstSeen ? { firstSeen } : {}),
+      ...(lastSeen ? { lastSeen } : {}),
       properties,
     };
   });
@@ -104,6 +133,13 @@ export function exactName(call: TrackingCall): string | undefined {
   if (call.event.kind === "literal") return call.event.name;
   if (call.event.kind === "reference") return call.event.name;
   return undefined;
+}
+
+/** Every name a call can send: its exact name, or each alternative of a conditional; empty when unknown. */
+export function eventNames(call: TrackingCall): string[] {
+  const exact = exactName(call);
+  if (exact !== undefined) return [exact];
+  return call.event.kind === "dynamic" ? [...new Set(call.event.alternatives ?? [])] : [];
 }
 
 /** Locale-independent comparison, so output does not depend on the machine. */
@@ -134,7 +170,12 @@ export function finding(rule: FindingRule, fields: FindingFields): Finding {
   if (calls?.length) evidence.calls = locations(calls);
   if (plan) evidence.plan = { name: plan.name, source: plan.source };
   if (observed) {
-    evidence.observed = { name: observed.name, destination: observed.destination, count: observed.count, lastSeen: observed.lastSeen };
+    evidence.observed = {
+      name: observed.name,
+      destination: observed.destination,
+      count: observed.count,
+      ...(observed.lastSeen ? { lastSeen: observed.lastSeen } : {}),
+    };
   }
   return { rule, severity: RULES[rule].severity, ...rest, evidence };
 }
@@ -149,7 +190,7 @@ export function compareFindings(a: Finding, b: Finding): number {
     RULE_ORDER.indexOf(a.rule) - RULE_ORDER.indexOf(b.rule) ||
     compareText(a.event ?? "", b.event ?? "") ||
     compareText(a.property ?? "", b.property ?? "") ||
-    compareText(a.evidence.observed?.destination ?? "", b.evidence.observed?.destination ?? "") ||
+    compareText(a.destination ?? "", b.destination ?? "") ||
     (ca && cb ? compareLocation(ca, cb) : ca ? -1 : cb ? 1 : 0) ||
     compareText(a.message, b.message)
   );

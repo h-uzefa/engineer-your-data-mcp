@@ -1,48 +1,76 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { DataEngine } from "../engine/engine.js";
 import { UserError, Workspace, pathExists } from "../engine/workspace.js";
 import { log } from "../log.js";
 import { DEFAULT_CONFIG_FILE, invalidConfig, loadConfig, writeStarterConfig } from "./config.js";
-import { extractCalls, extractCallsWithDiagnostics } from "./extract/index.js";
-import { loadObserved } from "./observed/index.js";
+import { isTestPath } from "./extract/files.js";
+import { extractCallsWithDiagnostics } from "./extract/index.js";
+import { loadObservedWithWarnings } from "./observed/index.js";
 import { loadPlan } from "./plan/index.js";
 import { toMarkdown, toSarif, type SarifOptions } from "./report/index.js";
 import { runAudit } from "./rules/index.js";
 import type { AuditConfig, AuditReport, Finding, ObservedEvent, ObservedSource, TrackingCall } from "./types.js";
 
-/** The pipeline stages, injectable so every surface can be tested without the real extractors or DuckDB. */
+/**
+ * The pipeline stages, injectable so every surface can be tested without the
+ * real extractors or DuckDB. Stages that read inputs push what the user can
+ * act on to `warnings`, which the report carries.
+ */
 export interface AuditDeps {
-  extractCalls: typeof extractCalls;
+  extractCalls: (config: AuditConfig, warnings?: string[]) => Promise<TrackingCall[]>;
   loadPlan: typeof loadPlan;
-  loadObserved: typeof loadObserved;
+  loadObserved: (engine: DataEngine, sources: ObservedSource[], warnings?: string[]) => Promise<ObservedEvent[]>;
   runAudit: typeof runAudit;
   /** Open an engine sandboxed to `dir` for reading event exports; the pipeline closes it. */
   openEngine: (dir: string) => Promise<DataEngine>;
 }
 
+const LISTED = 5;
+
 /**
- * Extract calls and say on stderr what the user can act on: declared
- * wrappers that matched nothing (usually a misspelt callee) and files that
- * could not be parsed. Observed-event warnings are logged by loadObserved.
+ * Extract calls and collect what the user can act on: declared wrappers that
+ * matched nothing (usually a misspelt callee), files that could not be parsed
+ * or were skipped, and resolver problems. Also logged to stderr for the CLI.
  */
-async function extractAndReport(config: AuditConfig): Promise<TrackingCall[]> {
+async function extractAndReport(config: AuditConfig, warnings: string[] = []): Promise<TrackingCall[]> {
   const { calls, diagnostics } = await extractCallsWithDiagnostics(config);
-  for (const w of diagnostics.unresolvedWrappers) if (!w.location) log.info(`tracking calls: wrapper '${w.callee}': ${w.reason}`);
-  const { failures } = diagnostics;
+  const found: string[] = [];
+  for (const w of diagnostics.unresolvedWrappers)
+    if (!w.location) found.push(`Declared wrapper '${w.callee}' matched no call site; check that its callee is written as at the call sites.`);
+  const { failures, skipped } = diagnostics;
   if (failures.length) {
-    const first = failures[0]!;
-    const more = failures.length > 1 ? ` and ${failures.length - 1} more` : "";
-    log.info(`tracking calls: skipped files that could not be parsed: ${first.repo}/${first.file} (${first.message})${more}`);
+    const shown = failures.slice(0, LISTED).map((f) => `${f.repo}/${f.file} (${f.message})`);
+    found.push(
+      `${failures.length === 1 ? "1 file" : `${failures.length} files`} could not be parsed and ${failures.length === 1 ? "was" : "were"} skipped, ` +
+        `so calls in ${failures.length === 1 ? "it are" : "them are"} missing: ${shown.join("; ")}${failures.length > LISTED ? ` and ${failures.length - LISTED} more` : ""}.`,
+    );
   }
+  // Minified bundles are not first-party code, and skipped tests are only worth a word when tests are audited.
+  const notMinified = skipped.filter((f) => f.reason !== "minified" && (config.includeTests || !isTestPath(f.file)));
+  if (notMinified.length) {
+    const shown = notMinified.slice(0, LISTED).map((f) => `${f.repo}/${f.file} (${f.reason})`);
+    found.push(`${notMinified.length === 1 ? "1 file was" : `${notMinified.length} files were`} skipped: ${shown.join("; ")}${notMinified.length > LISTED ? ` and ${notMinified.length - LISTED} more` : ""}.`);
+  }
+  found.push(...diagnostics.warnings);
+  for (const w of found) log.info(`tracking calls: ${w}`);
+  warnings.push(...found);
   return calls;
+}
+
+async function loadObservedAndReport(engine: DataEngine, sources: ObservedSource[], warnings: string[] = []): Promise<ObservedEvent[]> {
+  const loaded = await loadObservedWithWarnings(engine, sources);
+  for (const w of loaded.warnings) log.info(`observed events: ${w}`);
+  warnings.push(...loaded.warnings);
+  return loaded.events;
 }
 
 const DEFAULT_DEPS: AuditDeps = {
   extractCalls: extractAndReport,
   loadPlan,
-  loadObserved,
+  loadObserved: loadObservedAndReport,
   runAudit,
   openEngine: async (dir) => DataEngine.create(await Workspace.open(dir)),
 };
@@ -69,10 +97,10 @@ async function auditConfigFile(options: TrackingAuditOptions): Promise<{ config:
   const config = await loadConfig(options.configFile);
   const dir = path.dirname(path.resolve(options.configFile));
   checkObservedInside(options.configFile, dir, config.observed ?? []);
-  const report = await pipeline(config, options.generatedAt, deps, async (sources) => {
+  const report = await pipeline(config, options.generatedAt, deps, async (sources, warnings) => {
     const engine = await deps.openEngine(dir);
     try {
-      return await deps.loadObserved(engine, sources);
+      return await deps.loadObserved(engine, sources, warnings);
     } finally {
       await engine.close();
     }
@@ -107,9 +135,9 @@ export async function runConfiguredAudit(
   options: { engine?: DataEngine; generatedAt?: string; deps?: Partial<AuditDeps> } = {},
 ): Promise<AuditReport> {
   const deps = { ...DEFAULT_DEPS, ...options.deps };
-  return pipeline(config, options.generatedAt, deps, async (sources) => {
+  return pipeline(config, options.generatedAt, deps, async (sources, warnings) => {
     if (!options.engine) throw new Error("runConfiguredAudit: the config has observed sources, so an engine is required");
-    return deps.loadObserved(options.engine, sources);
+    return deps.loadObserved(options.engine, sources, warnings);
   });
 }
 
@@ -117,15 +145,16 @@ async function pipeline(
   config: AuditConfig,
   generatedAt: string | undefined,
   deps: AuditDeps,
-  readObserved: (sources: ObservedSource[]) => Promise<ObservedEvent[]>,
+  readObserved: (sources: ObservedSource[], warnings: string[]) => Promise<ObservedEvent[]>,
 ): Promise<AuditReport> {
   if (generatedAt !== undefined && Number.isNaN(Date.parse(generatedAt))) {
     throw new UserError(`generatedAt is not an ISO timestamp: ${generatedAt}`);
   }
-  const calls = await deps.extractCalls(config);
+  const warnings: string[] = [];
+  const calls = await deps.extractCalls(config, warnings);
   const plan = config.plan ? await deps.loadPlan(config.plan.file, config.plan.format) : undefined;
-  const observed = config.observed?.length ? await readObserved(config.observed) : undefined;
-  return deps.runAudit({ calls, plan, observed, config, generatedAt: generatedAt ?? new Date().toISOString() });
+  const observed = config.observed?.length ? await readObserved(config.observed, warnings) : undefined;
+  return deps.runAudit({ calls, plan, observed, config, generatedAt: generatedAt ?? new Date().toISOString(), warnings });
 }
 
 // ── CLI: engineer-your-data audit ─────────────────────────────────────────
@@ -140,6 +169,8 @@ Options:
   --out <file>        Write the report to a file instead of stdout. Repeat to write several formats,
                       e.g. --out audit.sarif --out audit.md
   --fail-on <level>   Exit 1 when a finding is at least this severe: error, warning or never (default: error)
+  --sarif-root <dir>  The checkout GitHub code scanning resolves SARIF paths against
+                      (default: the git repository around the working directory, else the working directory)
   --help              Show this help
 
 Exit codes: 0 passed, 1 findings at or above --fail-on, 2 the audit could not run (usage, config or input error).
@@ -158,6 +189,8 @@ export type AuditArgs =
       format: ReportFormat;
       out: { file: string; format: ReportFormat }[];
       failOn: FailOn;
+      /** Root for SARIF paths; default: the git checkout around the working directory. */
+      sarifRoot?: string;
     };
 
 const FORMATS: readonly ReportFormat[] = ["markdown", "json", "sarif"];
@@ -176,6 +209,7 @@ export function parseAuditArgs(argv: string[]): AuditArgs {
         format: { type: "string" },
         out: { type: "string", multiple: true },
         "fail-on": { type: "string" },
+        "sarif-root": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -190,7 +224,7 @@ export function parseAuditArgs(argv: string[]): AuditArgs {
 
   if (positionals[0] === "init") {
     if (positionals.length > 1) throw usage(`Unexpected argument: ${positionals[1]}`);
-    if (values.format || values.out || values["fail-on"]) throw usage("audit init only takes --config");
+    if (values.format || values.out || values["fail-on"] || values["sarif-root"]) throw usage("audit init only takes --config");
     return { command: "init", config };
   }
   if (positionals.length) throw usage(`Unknown subcommand or argument: ${positionals[0]}`);
@@ -204,7 +238,7 @@ export function parseAuditArgs(argv: string[]): AuditArgs {
     if (!fileFormat) throw usage(`Can't tell the report format of ${file} from its extension; pass --format or use .md, .json or .sarif`);
     return { file, format: fileFormat };
   });
-  return { command: "run", config, format: format ?? "markdown", out, failOn };
+  return { command: "run", config, format: format ?? "markdown", out, failOn, ...(values["sarif-root"] && { sarifRoot: values["sarif-root"] }) };
 }
 
 export interface CommandIO {
@@ -237,9 +271,15 @@ export async function runAuditCommand(argv: string[], io: CommandIO, deps: Parti
     }
 
     const { config, report } = await auditConfigFile({ configFile, deps });
+    const wantsSarif = args.format === "sarif" && !args.out.length ? true : args.out.some((o) => o.format === "sarif");
+    let placement: SarifOptions | undefined;
+    if (wantsSarif) {
+      const root = args.sarifRoot ? path.resolve(io.cwd, args.sarifRoot) : ((await gitRoot(io.cwd)) ?? io.cwd);
+      placement = await sarifPlacement(root, configFile, config, report);
+    }
     const text = (format: ReportFormat): string => {
       if (format === "markdown") return ensureNewline(render.toMarkdown(report));
-      return `${JSON.stringify(format === "json" ? report : render.toSarif(report, sarifPlacement(io.cwd, configFile, config)), null, 2)}\n`;
+      return `${JSON.stringify(format === "json" ? report : render.toSarif(report, placement), null, 2)}\n`;
     };
     if (!args.out.length) io.stdout(text(args.format));
     for (const { file, format } of args.out) {
@@ -270,25 +310,90 @@ export async function runAuditCommand(argv: string[], io: CommandIO, deps: Parti
 }
 
 /**
- * SARIF paths relative to the directory the audit runs in, which in the
- * GitHub Action is the checkout that code scanning resolves `%SRCROOT%`
- * against. Repos below it are annotated in place, and results without call
- * sites are anchored to the config file, because code scanning rejects an
- * upload with any result that has no location.
+ * Where SARIF results go, relative to `root`, the checkout GitHub code
+ * scanning resolves `%SRCROOT%` against (in the Action, the working
+ * directory). Repos below it are annotated in place; repos outside it get
+ * absolute `file:` URIs. Results without call sites point at the planned
+ * event's line in the plan, or else at the config file (the line naming the
+ * destination, for data findings), because code scanning rejects an upload
+ * with any result that has no location.
  */
-export function sarifPlacement(root: string, configFile: string, config: Pick<AuditConfig, "repos">): SarifOptions {
-  const below = (target: string): string | undefined => {
-    const rel = path.relative(path.resolve(root), path.resolve(target));
+export async function sarifPlacement(
+  root: string,
+  configFile: string,
+  config: Pick<AuditConfig, "repos" | "plan" | "observed">,
+  report?: Pick<AuditReport, "findings">,
+): Promise<SarifOptions> {
+  // Through symlinks: the runner's workspace path and the working directory node reports can differ
+  // (`/var` and `/private/var` on macOS), and would otherwise put every repo "outside" the checkout.
+  const real = async (p: string) => realpath(path.resolve(p)).catch(() => path.resolve(p));
+  const base = await real(root);
+  const below = async (target: string): Promise<string | undefined> => {
+    const rel = path.relative(base, await real(target));
     if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return undefined;
     return rel.split(path.sep).join("/");
   };
   const repoRoots: Record<string, string> = {};
+  const repoUris: Record<string, string> = {};
   for (const repo of config.repos) {
-    const rel = below(repo.path);
+    const rel = await below(repo.path);
     if (rel !== undefined) repoRoots[repo.name] = rel;
+    else repoUris[repo.name] = pathToFileURL(path.resolve(repo.path)).href;
   }
-  const anchorFile = below(configFile);
-  return { ...(anchorFile ? { anchorFile } : {}), repoRoots };
+  const fileOf = async (file: string) => {
+    const rel = await below(file);
+    return rel !== undefined ? { path: rel } : { uri: pathToFileURL(path.resolve(file)).href };
+  };
+  const anchor = await fileOf(configFile);
+  const options: SarifOptions = { anchorFile: "path" in anchor ? anchor.path : anchor, repoRoots };
+  if (Object.keys(repoUris).length) options.repoUris = repoUris;
+
+  const destinations = [...new Set((config.observed ?? []).map((o) => o.destination))];
+  const anchorLines = linesOf(await readFile(configFile, "utf8").catch(() => ""), destinations, (name) => [
+    new RegExp(`^\\s*-?\\s*destination:\\s*["']?${escapeRegExp(name)}["']?\\s*(#.*)?$`),
+  ]);
+  if (Object.keys(anchorLines).length) options.anchorLines = anchorLines;
+
+  if (config.plan) {
+    options.planFile = await fileOf(config.plan.file);
+    const planned = [...new Set((report?.findings ?? []).flatMap((f) => (f.evidence.plan && !f.evidence.calls?.length ? [f.evidence.plan.name] : [])))];
+    const planLines = linesOf(await readFile(config.plan.file, "utf8").catch(() => ""), planned, (name) => {
+      const n = escapeRegExp(name);
+      // A key or a name field in YAML or JSON, then the name as a quoted value or CSV cell, then anywhere.
+      return [new RegExp(`(^|\\s|["'])${n}["']?\\s*:`), new RegExp(`name["']?\\s*[:=]\\s*["']?${n}["']?\\s*[,}]?\\s*$`), new RegExp(`(^|[\\s,"'])${n}($|[\\s,"'])`)];
+    });
+    if (Object.keys(planLines).length) options.planLines = planLines;
+  }
+  return options;
+}
+
+/** 1-based line of each name in `text`: the first line matching its first pattern, else its next one. */
+function linesOf(text: string, names: readonly string[], patterns: (name: string) => RegExp[]): Record<string, number> {
+  if (!text || !names.length) return {};
+  const lines = text.split(/\r?\n/);
+  const out: Record<string, number> = {};
+  for (const name of names) {
+    for (const re of patterns(name)) {
+      const i = lines.findIndex((line) => re.test(line));
+      if (i >= 0) {
+        out[name] = i + 1;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The nearest directory at or above `dir` holding `.git` (a folder, or a file in worktrees and submodules). */
+export async function gitRoot(dir: string): Promise<string | undefined> {
+  for (let current = path.resolve(dir); ; current = path.dirname(current)) {
+    if (await stat(path.join(current, ".git")).then(() => true, () => false)) return current;
+    if (path.dirname(current) === current) return undefined;
+  }
 }
 
 function formatFromExtension(file: string): ReportFormat | undefined {

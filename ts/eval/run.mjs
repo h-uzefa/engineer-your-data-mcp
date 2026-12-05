@@ -103,6 +103,7 @@ function table(rows) {
     ["precision", (r) => percent(r.metrics.precision)],
     ["names", (r) => percent(r.metrics.name_accuracy)],
     ["resolved", (r) => percent(r.metrics.resolution_rate)],
+    ["bounded", (r) => percent(r.metrics.bounded_rate)],
     ["kinds", (r) => percent(r.metrics.kind_accuracy)],
     ["props R", (r) => percent(r.metrics.property_recall)],
     ["props P", (r) => percent(r.metrics.property_precision)],

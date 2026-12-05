@@ -43,8 +43,13 @@ export type EventNameRef =
    * `*` is fully resolved.
    */
   | { kind: "template"; expression: string; pattern: string }
-  /** Anything else (a variable, a function result, a conditional `a ? X : Y`). Reported, never guessed. */
-  | { kind: "dynamic"; expression: string };
+  /**
+   * Anything else (a variable, a function result, a conditional `a ? X : Y`). Reported, never guessed.
+   * `alternatives` lists every name a conditional can send when each of its branches is a string or a
+   * constant (`isNew ? "Created" : "Updated"`); it is absent when any branch is unknown, never partial.
+   * The rules treat such a call as a call site of each alternative.
+   */
+  | { kind: "dynamic"; expression: string; alternatives?: string[] };
 
 export type ValueKind = "string" | "number" | "boolean" | "null" | "object" | "array" | "unknown";
 
@@ -111,9 +116,9 @@ export interface ObservedEvent {
   /** Destination the export came from, e.g. "mixpanel". */
   destination: string;
   count: number;
-  /** ISO timestamps of the earliest and latest event; "" when no event of this name had a readable timestamp. */
-  firstSeen: string;
-  lastSeen: string;
+  /** ISO timestamps of the earliest and latest event; absent when no event of this name had a readable timestamp. */
+  firstSeen?: string;
+  lastSeen?: string;
   properties: ObservedProperty[];
 }
 
@@ -159,8 +164,14 @@ export interface ObservedSource {
 }
 
 export interface AuditConfig {
-  /** Repo paths are absolute after `loadConfig` (written relative to the config file). */
-  repos: { name: string; path: string; include?: string[]; exclude?: string[] }[];
+  /**
+   * Repo paths are absolute after `loadConfig` (written relative to the config file).
+   * `group` names the product a repo belongs to: the naming, near-duplicate and
+   * property-consistency checks compare event names only within a group. Repos
+   * without one form a single group, as for one product split over several repos;
+   * give unrelated repos audited together different groups.
+   */
+  repos: { name: string; path: string; include?: string[]; exclude?: string[]; group?: string }[];
   /** Tracking plan file (absolute after `loadConfig`); format auto-detected when omitted. */
   plan?: { file: string; format?: "yaml" | "avo" | "segment-protocols" | "amplitude" | "mixpanel-lexicon" };
   observed?: ObservedSource[];
@@ -175,8 +186,12 @@ export interface AuditConfig {
      * Callee as written at call sites, e.g. "trackEvent" or "AnalyticsUtil.logEvent".
      * Matches exactly or as a dot-suffix ("telemetry.track" matches `this.telemetry.track`),
      * ignoring `?.` and `!`. A suffix match yields to an SDK or discovered wrapper the call is
-     * bound to through imports or types, and a call whose name argument is an object literal
-     * (without `event.property`) is not taken as a call of this wrapper.
+     * bound to through imports or types, which then says where the name and properties are
+     * (declared `destinations` still apply). A one-word callee (`capture`) names a function: on a
+     * method call (`client.capture`) it only applies when discovery finds nothing, and a call
+     * bound to a function the audit can read that sends nothing is left out when other functions
+     * of that name do send events (`returnedBy` pins it down further). A call whose name argument
+     * is an object literal (without `event.property`) is not taken as a call of this wrapper.
      */
     callee: string;
     /** Argument index holding the event name, or the property holding it in an object argument. */
@@ -189,15 +204,41 @@ export interface AuditConfig {
     properties?: { arg: number; property?: string };
     /** Destinations its events reach; default: whatever discovery found for the call, else none (any destination). */
     destinations?: string[];
+    /**
+     * Only calls of the function this factory returns, for one-word callees that unrelated code also
+     * uses: `{ callee: capture, returnedBy: usePostHogCapture }` matches `const capture = usePostHogCapture()`,
+     * `const { capture } = usePostHogCapture()` and parameters typed `ReturnType<typeof usePostHogCapture>`
+     * (directly or through a type alias or object type in the same file), and no other `capture(...)`.
+     */
+    returnedBy?: string;
   }[];
   /**
    * Destination names are compared case-insensitively across code, plan, config and observed data.
    * SDKs recognised in code report posthog, segment, rudderstack, mixpanel, amplitude, ga4 and heap.
+   * `ignoreEvents` lists events the destination's SDK sends by itself (beyond the built-in list for
+   * each vendor, see `autoEvents`), which the data rules then never report as not sent by code.
    */
-  destinations: Record<string, { transforms: DestinationTransform[] }>;
+  destinations: Record<string, { transforms: DestinationTransform[]; ignoreEvents?: string[] }>;
   /** Expected naming style; when omitted, the dominant style in the code is inferred and outliers reported. */
   naming?: NamingStyle;
   includeTests: boolean;
+  /** Limits the rules use; defaults in `DEFAULT_THRESHOLDS`. */
+  thresholds?: Partial<Thresholds>;
+}
+
+export interface Thresholds {
+  /**
+   * observed_property_type_drift: a minority type, or a required property arriving missing or null,
+   * is reported once it reaches this share of an event's arrivals (0-1) ...
+   */
+  driftMinShare: number;
+  /** ... and this many events. */
+  driftMinEvents: number;
+  /**
+   * near_duplicate_names and the rename suggestions: names one edit apart count as the same event
+   * only when both are at least this long (after removing case, spaces and punctuation).
+   */
+  typoMinLength: number;
 }
 
 // ── Findings ──────────────────────────────────────────────────────────────
@@ -213,6 +254,8 @@ export type FindingRule =
   | "planned_not_observed" // in the plan (and maybe code) but never arrived
   | "observed_not_in_code" // arrived, but no call site sends it (dead plan, other client, renamed)
   | "observed_property_type_drift" // a property arrives with mixed or unexpected types
+  // plan ↔ code or data
+  | "deprecated_event_sent" // deprecated in the plan, but code still sends it or it still arrives
   // code hygiene (no plan or data needed)
   | "naming_convention" // name doesn't match the configured or dominant style
   | "near_duplicate_names" // e.g. "Signup Completed" vs "Sign Up Completed"
@@ -224,12 +267,15 @@ export interface Finding {
   severity: "error" | "warning" | "info";
   event?: string;
   property?: string;
+  /** The destination a data finding is about, as named in the observed sources. */
+  destination?: string;
   message: string;
   /** Concrete suggestion, e.g. the rename or the plan entry to add. */
   fix?: string;
   evidence: {
     calls?: SourceLocation[];
     plan?: Pick<PlannedEvent, "name" | "source">;
+    /** What arrived; absent when the finding is that nothing did (planned_not_observed). */
     observed?: Pick<ObservedEvent, "name" | "destination" | "count" | "lastSeen">;
   };
 }
@@ -249,4 +295,10 @@ export interface AuditReport {
     findings: Record<Finding["severity"], number>;
   };
   findings: Finding[];
+  /**
+   * Problems reading the inputs that the findings can't show: files that could not be parsed,
+   * declared wrappers that matched nothing, export rows without a name or timestamp, capped
+   * property lists. Empty when everything was read.
+   */
+  warnings: string[];
 }

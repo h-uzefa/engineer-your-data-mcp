@@ -11,6 +11,7 @@ import type {
   PlannedEvent,
   PropertyRef,
   SourceLocation,
+  Thresholds,
   TrackingCall,
   ValueKind,
 } from "../types.js";
@@ -35,7 +36,7 @@ const eventNameRef: z.ZodType<EventNameRef> = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("literal"), name: z.string() }),
   z.object({ kind: z.literal("reference"), expression: z.string(), name: z.string().optional(), definedAt: sourceLocation.optional() }),
   z.object({ kind: z.literal("template"), expression: z.string(), pattern: z.string() }),
-  z.object({ kind: z.literal("dynamic"), expression: z.string() }),
+  z.object({ kind: z.literal("dynamic"), expression: z.string(), alternatives: z.array(z.string()).min(2).optional() }),
 ]);
 
 const propertyRef: z.ZodType<PropertyRef> = z.object({
@@ -78,8 +79,8 @@ const observedEvent: z.ZodType<ObservedEvent> = z.object({
   name: z.string(),
   destination: z.string(),
   count: z.number().int().min(0),
-  firstSeen: z.string(),
-  lastSeen: z.string(),
+  firstSeen: z.string().optional(),
+  lastSeen: z.string().optional(),
   properties: z.array(
     z.object({
       name: z.string(),
@@ -98,17 +99,28 @@ const transform: z.ZodType<DestinationTransform> = z.discriminatedUnion("type", 
 
 /** The parts of `AuditConfig` the rules read. */
 export interface RulesConfig {
-  repos: { name: string }[];
+  repos: { name: string; group?: string }[];
   destinations: AuditConfig["destinations"];
   naming?: NamingStyle;
   includeTests: boolean;
+  thresholds?: Partial<Thresholds>;
 }
 
+/** Defaults for `AuditConfig.thresholds`. */
+export const DEFAULT_THRESHOLDS: Thresholds = { driftMinShare: 0.01, driftMinEvents: 10, typoMinLength: 8 };
+
+const thresholds: z.ZodType<Partial<Thresholds>> = z.object({
+  driftMinShare: z.number().min(0).max(1).optional(),
+  driftMinEvents: z.number().int().min(1).optional(),
+  typoMinLength: z.number().int().min(1).optional(),
+});
+
 const rulesConfig: z.ZodType<RulesConfig> = z.object({
-  repos: z.array(z.object({ name: z.string() })),
-  destinations: z.record(z.string(), z.object({ transforms: z.array(transform) })),
+  repos: z.array(z.object({ name: z.string(), group: z.string().optional() })),
+  destinations: z.record(z.string(), z.object({ transforms: z.array(transform), ignoreEvents: z.array(z.string()).optional() })),
   naming: z.enum(NAMING_STYLES as readonly [NamingStyle, ...NamingStyle[]]).optional(),
   includeTests: z.boolean(),
+  thresholds: thresholds.optional(),
 });
 
 const auditInput = z.object({
@@ -117,6 +129,7 @@ const auditInput = z.object({
   observed: z.array(observedEvent).optional(),
   config: rulesConfig,
   generatedAt: z.iso.datetime({ offset: true }),
+  warnings: z.array(z.string()).optional(),
 });
 
 export interface ParsedInput {
@@ -125,6 +138,7 @@ export interface ParsedInput {
   observed?: ObservedEvent[];
   config: RulesConfig;
   generatedAt: string;
+  warnings?: string[];
 }
 
 /** Validate audit input, which may come from JSON (MCP, CI), with a readable error. */
@@ -149,15 +163,18 @@ const auditReport: z.ZodType<AuditReport> = z.object({
       severity: z.enum(["error", "warning", "info"]),
       event: z.string().optional(),
       property: z.string().optional(),
+      destination: z.string().optional(),
       message: z.string(),
       fix: z.string().optional(),
       evidence: z.object({
         calls: z.array(sourceLocation).optional(),
         plan: z.object({ name: z.string(), source: z.string() }).optional(),
-        observed: z.object({ name: z.string(), destination: z.string(), count, lastSeen: z.string() }).optional(),
+        observed: z.object({ name: z.string(), destination: z.string(), count, lastSeen: z.string().optional() }).optional(),
       }),
     }),
   ),
+  // Reports written before warnings were part of the contract have none.
+  warnings: z.array(z.string()).default([]),
 });
 
 /** Validate a report before rendering it, since it may be read back from JSON. */

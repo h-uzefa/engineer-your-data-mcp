@@ -58,6 +58,8 @@ export type IdentBind =
    * the text of `g`, `source` its import.
    */
   | { k: "result"; context: string; source?: string; destructured: boolean }
+  /** A parameter typed as a class's method, `capture: ServerPosthog["capture"]`; `source` is the class's import. */
+  | { k: "method"; classes: string[]; method: string; source?: string }
   | { k: "free" }
   | { k: "other" };
 

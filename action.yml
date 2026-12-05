@@ -18,8 +18,11 @@ inputs:
     description: Upload findings to GitHub code scanning so they show as annotations (true or false). Private repositories need GitHub Code Security for this; set false if yours doesn't have it.
     default: "true"
   version:
-    description: engineer-your-data version to run from npm, e.g. 0.3.0. Pin it for reproducible results.
-    default: latest
+    description: >-
+      engineer-your-data version to run from npm, e.g. 0.3.0. Leave empty (the default) to build and run the
+      audit from this action's own source, at the ref in `uses:`, which needs no npm release. Pin a ref or a
+      version for reproducible results.
+    default: ""
 
 outputs:
   exit-code:
@@ -39,6 +42,17 @@ runs:
       with:
         node-version: 22
 
+    - name: Build the audit from the action's source
+      if: inputs.version == ''
+      shell: bash
+      run: |
+        # The action's checkout (the ref in `uses:`) holds the source; dist/ is not committed.
+        cd "$GITHUB_ACTION_PATH/ts"
+        if [ ! -f dist/cli.js ]; then
+          npm ci --no-audit --no-fund --loglevel=error
+          npm run build --silent
+        fi
+
     - name: Run the tracking audit
       id: audit
       shell: bash
@@ -52,15 +66,23 @@ runs:
         out=$(mktemp -d "$RUNNER_TEMP/tracking-audit.XXXXXX")
         echo "markdown-file=$out/report.md" >> "$GITHUB_OUTPUT"
         echo "sarif-file=$out/report.sarif" >> "$GITHUB_OUTPUT"
+        if [ -n "$VERSION" ]; then
+          cli=(npx --yes "engineer-your-data@$VERSION")
+          source="engineer-your-data@$VERSION from npm"
+        else
+          cli=(node "$GITHUB_ACTION_PATH/ts/dist/cli.js")
+          source="the action's source"
+        fi
         set +e
-        npx --yes "engineer-your-data@$VERSION" audit --config "$CONFIG" --fail-on "$FAIL_ON" \
+        # SARIF paths are relative to the checkout, which code scanning resolves them against.
+        "${cli[@]}" audit --config "$CONFIG" --fail-on "$FAIL_ON" --sarif-root "${GITHUB_WORKSPACE:-$PWD}" \
           --out "$out/report.sarif" --out "$out/report.md" < /dev/null
         code=$?
         set -e
         if [ "$code" -lt 2 ] && { [ ! -s "$out/report.md" ] || [ ! -s "$out/report.sarif" ]; }; then
           # npx exits 1 when it can't install the package, and a version without
           # the audit command starts the MCP server instead and exits 0 on EOF.
-          echo "::error title=Tracking audit::engineer-your-data@$VERSION exited with code $code without writing a report. Check that this version is published on npm and has the audit command."
+          echo "::error title=Tracking audit::The audit from $source exited with code $code without writing a report. Check that this version is published on npm and has the audit command, or leave version empty to run the action's source."
           code=2
         elif [ "$code" -ge 2 ]; then
           echo "::error title=Tracking audit::The audit could not run (exit code $code). See the error above."

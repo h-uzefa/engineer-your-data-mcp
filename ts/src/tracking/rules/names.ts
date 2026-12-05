@@ -22,6 +22,58 @@ export function isReserved(name: string): boolean {
 }
 
 /**
+ * Events vendor SDKs collect by themselves without a `$` or `[Amplitude]`
+ * prefix, from the vendors' documentation: Amplitude's legacy session events,
+ * the Segment/RudderStack mobile lifecycle spec, and GA4's automatically
+ * collected and enhanced-measurement events. Code rarely sends them by hand,
+ * so arriving without a call site is expected; a plan entry or a call site
+ * still makes them ordinary events.
+ */
+export const AUTO_EVENTS: ReadonlySet<string> = new Set([
+  // Amplitude (legacy SDKs; current SDKs use "[Amplitude] Start Session" and similar).
+  "session_start",
+  "session_end",
+  // Segment and RudderStack mobile SDKs (Application Lifecycle and Deep Link spec events).
+  "Application Installed",
+  "Application Opened",
+  "Application Updated",
+  "Application Backgrounded",
+  "Application Foregrounded",
+  "Application Uninstalled",
+  "Application Crashed",
+  "Deep Link Opened",
+  // GA4: automatically collected and enhanced measurement.
+  "first_visit",
+  "first_open",
+  "user_engagement",
+  "page_view",
+  "screen_view",
+  "scroll",
+  "click",
+  "view_search_results",
+  "file_download",
+  "form_start",
+  "form_submit",
+  "video_start",
+  "video_progress",
+  "video_complete",
+  "app_remove",
+  "app_update",
+  "app_clear_data",
+  "app_exception",
+  "os_update",
+  "notification_receive",
+  "notification_open",
+  "notification_dismiss",
+  "notification_foreground",
+]);
+
+/** An event a destination's SDK sends by itself, which no call site is expected to send. */
+export function isAutoEvent(name: string): boolean {
+  return isReserved(name) || AUTO_EVENTS.has(name);
+}
+
+/**
  * Split a namespace prefix such as `ai_gateway:` or `App: ` off a name, so
  * `ai_gateway:api_key_created` is judged as `api_key_created`.
  */
@@ -154,7 +206,8 @@ function oneEditApart(a: string, b: string): boolean {
  * codebases they matched almost only opposite actions (imported/exported,
  * attached/detached, read/unread, pull/push).
  */
-const MIN_LENGTH_FOR_TYPO = 8;
+/** Default for `thresholds.typoMinLength`: shorter names one edit apart are usually different words. */
+export const MIN_LENGTH_FOR_TYPO = 8;
 
 /**
  * How far apart two names are when they look like the same event, else
@@ -165,10 +218,10 @@ const MIN_LENGTH_FOR_TYPO = 8;
  * or in one short word ("Signed In" / "Signed Up", "Turned On" / "Turned Off")
  * are distinct by design and never match.
  */
-export function similarity(a: string, b: string, ka = nameKey(a), kb = nameKey(b)): 0 | 1 | undefined {
+export function similarity(a: string, b: string, ka = nameKey(a), kb = nameKey(b), typoMinLength = MIN_LENGTH_FOR_TYPO): 0 | 1 | undefined {
   if (a === b || !ka || !kb) return undefined;
   if (ka === kb) return 0;
-  if (Math.min(ka.length, kb.length) < MIN_LENGTH_FOR_TYPO || !oneEditApart(ka, kb)) return undefined;
+  if (Math.min(ka.length, kb.length) < typoMinLength || !oneEditApart(ka, kb)) return undefined;
   if (ka.replace(/\p{N}+/gu, "") === kb.replace(/\p{N}+/gu, "") || differInOneShortWord(a, b)) return undefined;
   return 1;
 }
@@ -190,7 +243,10 @@ export class NameIndex {
   private readonly byKey = new Map<string, string[]>();
   private readonly byDeletion = new Map<string, string[]>();
 
-  constructor(names: Iterable<string>) {
+  constructor(
+    names: Iterable<string>,
+    private readonly typoMinLength = MIN_LENGTH_FOR_TYPO,
+  ) {
     for (const name of names) {
       const key = nameKey(name);
       if (!key) continue;
@@ -200,7 +256,7 @@ export class NameIndex {
         continue;
       }
       this.byKey.set(key, [name]);
-      for (const variant of deletions(key)) {
+      for (const variant of deletions(key, typoMinLength)) {
         const keys = this.byDeletion.get(variant);
         if (keys) keys.push(key);
         else this.byDeletion.set(variant, [key]);
@@ -213,11 +269,11 @@ export class NameIndex {
     const key = nameKey(name);
     if (!key) return [];
     const keys = new Set<string>([key]);
-    for (const variant of deletions(key)) for (const k of this.byDeletion.get(variant) ?? []) keys.add(k);
+    for (const variant of deletions(key, this.typoMinLength)) for (const k of this.byDeletion.get(variant) ?? []) keys.add(k);
     const found: { name: string; distance: 0 | 1 }[] = [];
     for (const k of keys) {
       for (const candidate of this.byKey.get(k) ?? []) {
-        const distance = similarity(name, candidate, key, k);
+        const distance = similarity(name, candidate, key, k, this.typoMinLength);
         if (distance !== undefined) found.push({ name: candidate, distance });
       }
     }
@@ -231,9 +287,9 @@ export class NameIndex {
 }
 
 /** The key itself and every string with one character removed. */
-function deletions(key: string): Set<string> {
+function deletions(key: string, typoMinLength: number): Set<string> {
   const out = new Set([key]);
-  if (key.length >= MIN_LENGTH_FOR_TYPO) for (let i = 0; i < key.length; i++) out.add(key.slice(0, i) + key.slice(i + 1));
+  if (key.length >= typoMinLength) for (let i = 0; i < key.length; i++) out.add(key.slice(0, i) + key.slice(i + 1));
   return out;
 }
 

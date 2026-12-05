@@ -4,7 +4,7 @@ import { storedName } from "../../src/tracking/rules/data.js";
 import { MAX_NEAR_DUPLICATE_GROUPS } from "../../src/tracking/rules/hygiene.js";
 import { MAX_EVIDENCE_CALLS, RULES, runAudit, type AuditInput } from "../../src/tracking/rules/index.js";
 import { NameIndex, patternMatcher, similarity, stylesOf, toStyle } from "../../src/tracking/rules/names.js";
-import type { Finding, FindingRule, NamingStyle } from "../../src/tracking/types.js";
+import type { Finding, FindingRule, NamingStyle, ObservedEvent } from "../../src/tracking/types.js";
 import { call, config, dynamic, input, observed, planned, ref, template, type CallOptions } from "./fixtures/rules/factory.js";
 import { scenario } from "./fixtures/rules/scenario.js";
 
@@ -31,7 +31,7 @@ describe("unplanned_event", () => {
   table("unplanned_event", [
     { name: "reports a literal missing from the plan", parts: { plan, calls: [call("Signed Up"), call("Logged In")] }, expected: ["Logged In"] },
     { name: "accepts a resolved constant that is planned", parts: { plan, calls: [call(ref("EVENTS.SIGNED_UP", "Signed Up"))] }, expected: [] },
-    { name: "reports a deprecated event still sent", parts: { plan, calls: [call("Legacy Clicked")] }, expected: ["Legacy Clicked"] },
+    { name: "leaves deprecated events to deprecated_event_sent", parts: { plan, calls: [call("Legacy Clicked")] }, expected: [] },
     { name: "accepts a template matching a planned name", parts: { plan, calls: [call(template("`${x} Opened`", "* Opened"))] }, expected: [] },
     { name: "reports a template matching nothing", parts: { plan, calls: [call(template("`${x} Closed`", "* Closed"))] }, expected: ["* Closed"] },
     { name: "needs a plan", parts: { calls: [call("Logged In")] }, expected: [] },
@@ -51,10 +51,41 @@ describe("unplanned_event", () => {
     expect(f!.evidence.calls!.map((c) => c.line)).toEqual([1, 3]);
   });
 
+  it("counts a conditional name as each of its names", () => {
+    const either = call({ kind: "dynamic", expression: 'isNew ? "Signed Up" : "Signed Upp"', alternatives: ["Signed Up", "Signed Upp"] });
+    expect(findingsOf({ plan, calls: [either] }, "unplanned_event").map(subject)).toEqual(["Signed Upp"]);
+    expect(findingsOf({ plan, calls: [either] }, "unresolved_event_name")).toEqual([]);
+    // It also sends the planned name, so that is not "planned but never sent".
+    expect(findingsOf({ plan, calls: [either] }, "planned_not_in_code").map(subject)).toEqual(["Dashboard Opened"]);
+  });
+});
+
+describe("deprecated_event_sent", () => {
+  const plan = [planned("Signed Up"), planned("Legacy Clicked", {}, { status: "deprecated" })];
+  table("deprecated_event_sent", [
+    { name: "reports a deprecated event code still sends", parts: { plan, calls: [call("Legacy Clicked")] }, expected: ["Legacy Clicked"] },
+    { name: "reports a template that only matches deprecated events", parts: { plan, calls: [call(template("`Legacy ${x}`", "Legacy *"))] }, expected: ["Legacy *"] },
+    { name: "accepts active events", parts: { plan, calls: [call("Signed Up")] }, expected: [] },
+    {
+      name: "reports a deprecated event still arriving that no call site sends",
+      parts: { plan, calls: [call("Signed Up")], observed: [observed("Legacy Clicked", "mixpanel", 30)] },
+      expected: ["Legacy Clicked"],
+    },
+  ]);
+
   it("marks deprecated events with their plan entry", () => {
-    const [f] = findingsOf({ plan, calls: [call("Legacy Clicked")] }, "unplanned_event");
-    expect(f!.message).toMatch(/deprecated/);
+    const [f] = findingsOf({ plan, calls: [call("Legacy Clicked")] }, "deprecated_event_sent");
+    expect(f).toMatchObject({ severity: "warning", event: "Legacy Clicked" });
+    expect(f!.message).toMatch(/deprecated in the tracking plan but still sent from 1 call site/);
     expect(f!.evidence.plan).toEqual({ name: "Legacy Clicked", source: "yaml" });
+  });
+
+  it("names the destination for arrivals, instead of reporting them as not in code", () => {
+    const parts = { plan, calls: [call("Signed Up")], observed: [observed("Legacy Clicked", "mixpanel", 30)] };
+    const [f] = findingsOf(parts, "deprecated_event_sent");
+    expect(f).toMatchObject({ destination: "mixpanel", evidence: { observed: { name: "Legacy Clicked", destination: "mixpanel", count: 30 } } });
+    expect(f!.message).toContain("still arrives at `mixpanel`");
+    expect(findingsOf(parts, "observed_not_in_code")).toEqual([]);
   });
 });
 
@@ -160,7 +191,7 @@ describe("property rules", () => {
 
   it("skips property checks for deprecated events", () => {
     const report = runAudit(input({ plan: [planned("Old", { a: "string!" }, { status: "deprecated" })], calls: [call("Old", { props: { b: 1 } })] }));
-    expect(report.findings.map((f) => f.rule)).toEqual(["unplanned_event"]);
+    expect(report.findings.map((f) => f.rule)).toEqual(["deprecated_event_sent"]);
   });
 });
 
@@ -201,7 +232,9 @@ describe("planned_not_observed", () => {
     expect(f!.message).toBe(
       "`Checkout Started` is planned for `mixpanel` but did not arrive in its exported data (2026-11-01 to 2026-11-30). It is sent from 1 call site.",
     );
-    expect(f!.evidence.observed).toEqual({ name: "Checkout Started", destination: "mixpanel", count: 0, lastSeen: "" });
+    // Nothing arrived: the destination is named on the finding, with no observed evidence to invent.
+    expect(f!.destination).toBe("mixpanel");
+    expect(f!.evidence.observed).toBeUndefined();
     expect(f!.evidence.calls).toHaveLength(1);
   });
 
@@ -240,12 +273,25 @@ describe("observed_not_in_code", () => {
     expect(f!.evidence.observed).toMatchObject({ name: "signed_up", destination: "mixpanel", count: 30 });
   });
 
-  it("says when the arriving event is deprecated", () => {
-    const [f] = findingsOf(
-      { calls: [call("Signed Up")], plan: [planned("Old Step", {}, { status: "deprecated" })], observed: [observed("Old Step", "mixpanel", 30)] },
-      "observed_not_in_code",
-    );
-    expect(f!.message).toContain("deprecated in the tracking plan; an older client release may still send it");
+  it("ignores events SDKs collect by themselves, and the destination's ignoreEvents", () => {
+    const auto = ["session_start", "Application Opened", "page_view", "first_visit"].map((n) => observed(n, "amplitude", 50));
+    expect(findingsOf({ calls: [call("Signed Up")], observed: auto }, "observed_not_in_code")).toEqual([]);
+    const ignoring = config({ destinations: { Mixpanel: { transforms: [], ignoreEvents: ["mp_page_view"] } } });
+    const parts = { calls: [call("Signed Up")], observed: [observed("mp_page_view", "mixpanel", 50), observed("Old Step", "mixpanel", 5)], config: ignoring };
+    expect(findingsOf(parts, "observed_not_in_code").map(subject)).toEqual(["Old Step"]);
+  });
+
+  it("still reports an automatic name the plan defines as the team's own event", () => {
+    const parts = { calls: [call("Signed Up")], plan: [planned("page_view")], observed: [observed("page_view", "ga4", 5)] };
+    expect(findingsOf(parts, "observed_not_in_code").map(subject)).toEqual(["page_view"]);
+  });
+
+  it("leaves out the last-seen date when the export had no readable timestamps", () => {
+    const undated: ObservedEvent = { name: "Old Step", destination: "mixpanel", count: 3, properties: [] };
+    const [f] = findingsOf({ calls: [call("Signed Up")], observed: [undated] }, "observed_not_in_code");
+    expect(f!.message).toBe("`Old Step` arrived at `mixpanel` (3 events) but no audited call site sends it.");
+    expect(f!.evidence.observed).toEqual({ name: "Old Step", destination: "mixpanel", count: 3 });
+    expect(f!.destination).toBe("mixpanel");
   });
 });
 
@@ -258,6 +304,11 @@ describe("observed_property_type_drift", () => {
     { name: "reports a minority type above both thresholds", parts: { observed: signedUp({ x: { types: { string: 980, number: 20 } } }) }, expected: ["Signed Up.x"] },
     { name: "ignores fewer than 10 events", parts: { observed: signedUp({ x: { types: { string: 991, number: 9 } } }) }, expected: [] },
     { name: "ignores less than 1%", parts: { observed: signedUp({ x: { types: { string: 99_000, number: 50 } } }, 99_050) }, expected: [] },
+    {
+      name: "uses the configured thresholds",
+      parts: { observed: signedUp({ x: { types: { string: 995, number: 5 } } }), config: config({ thresholds: { driftMinShare: 0.005, driftMinEvents: 5 } }) },
+      expected: ["Signed Up.x"],
+    },
     { name: "ignores null and unknown", parts: { observed: signedUp({ x: { types: { string: 500, null: 400, unknown: 100 } } }) }, expected: [] },
     { name: "reports a type differing from the plan", parts: { plan, observed: signedUp({ plan: { types: { string: 1000 } }, seats: { types: { string: 1000 } }, active: { types: { boolean: 1000 } } }) }, expected: ["Signed Up.seats"] },
     {
@@ -500,6 +551,28 @@ describe("near_duplicate_names", () => {
     { name: "keeps short names apart", parts: { calls: [call("Sign Up"), call("Sign In")] }, expected: [] },
     { name: "groups across repos", parts: { calls: [call("Test event", { repo: "web" }), call("Test Event", { repo: "api" })] }, expected: ["Test Event"] },
     {
+      name: "keeps repos of different groups apart",
+      parts: {
+        calls: [call("User signed up", { repo: "web" }), call("User Signed Up", { repo: "api" })],
+        config: config({ repos: [{ name: "web", path: "/repos/web", group: "shop" }, { name: "api", path: "/repos/api", group: "vault" }] }),
+      },
+      expected: [],
+    },
+    {
+      name: "compares repos that share a group",
+      parts: {
+        calls: [call("User signed up", { repo: "web" }), call("User Signed Up", { repo: "api" })],
+        config: config({ repos: [{ name: "web", path: "/repos/web", group: "shop" }, { name: "api", path: "/repos/api", group: "shop" }] }),
+      },
+      expected: ["User Signed Up"],
+    },
+    { name: "keeps typos in names shorter than 8 apart by default", parts: { calls: [call("Logged In"), call("Loged In")] }, expected: [] },
+    {
+      name: "lowers the typo length with thresholds.typoMinLength",
+      parts: { calls: [call("Logged In"), call("Loged In")], config: config({ thresholds: { typoMinLength: 7 } }) },
+      expected: ["Loged In"],
+    },
+    {
       // "Widgel Saver" and "Widget Saved" are two edits apart, so only one pair groups.
       name: "does not chain typos into one group",
       parts: { calls: [call("Widget Saved"), call("Widget Saver"), call("Widgel Saver")] },
@@ -540,6 +613,14 @@ describe("inconsistent_properties", () => {
     { name: "accepts identical sets in any order", parts: { calls: [call("Search", { props: { q: "a", n: 1 } }), call("Search", { props: { n: 1, q: "a" } })] }, expected: [] },
     { name: "ignores open property lists", parts: { calls: [call("Search", { props: { q: "a" } }), call("Search", { props: {}, open: true })] }, expected: [] },
     { name: "needs two call sites", parts: { calls: [call("Search", { props: { q: "a" } })] }, expected: [] },
+    {
+      name: "compares call sites within a repo group only",
+      parts: {
+        calls: [call("Search", { repo: "web", props: { q: "a" } }), call("Search", { repo: "api", props: { n: 1 } })],
+        config: config({ repos: [{ name: "web", path: "/repos/web", group: "a" }, { name: "api", path: "/repos/api", group: "b" }] }),
+      },
+      expected: [],
+    },
     {
       name: "leaves planned events to the plan rules",
       parts: { plan: [planned("Search", { q: "string", n: "number" })], calls: [call("Search", { props: { q: "a", n: 1 } }), call("Search", { props: { q: "b" } })] },

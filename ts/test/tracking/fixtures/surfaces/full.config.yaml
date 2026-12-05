@@ -4,6 +4,7 @@ repos:
     path: app
     include: ["src/**"]
     exclude: ["src/legacy/**"]
+    group: shop
   - path: ./app/src
 plan:
   file: plan/tracking-plan.yaml
@@ -21,11 +22,16 @@ wrappers:
     event: { arg: 0, property: type }
     properties: { arg: 0 }
     destinations: [posthog]
+  - callee: capture
+    returnedBy: usePostHogCapture
+    event: { arg: 0 }
 destinations:
   posthog:
     transforms:
       - { type: drop_properties_equal_to, field: user_id }
       - { type: rename_events, map: { "Sign Up": "Signed Up" } }
+    ignoreEvents: [session_heartbeat]
   warehouse: {}
 naming: Title Case
 includeTests: true
+thresholds: { driftMinShare: 0.05, driftMinEvents: 25, typoMinLength: 6 }

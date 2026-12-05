@@ -30,7 +30,8 @@ jobs:
           cache-dependency-path: ts/package-lock.json
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      # Before the tests: they run the built CLI the way the GitHub Action does.
       - run: npm run build
+      - run: npm test
       - name: CLI smoke test
         run: node dist/cli.js --version

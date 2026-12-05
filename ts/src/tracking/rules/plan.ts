@@ -15,7 +15,7 @@ export function planRules(ctx: Context): Finding[] {
   const plan = ctx.plan;
   if (!plan) return [];
   const planNames = [...plan.keys()].sort(compareText);
-  const planIndex = new NameIndex(planNames);
+  const planIndex = new NameIndex(planNames, ctx.thresholds.typoMinLength);
   const covered = new Set<string>();
   const findings: Finding[] = [];
   const properties = new PropertyChecks();
@@ -51,7 +51,7 @@ export function planRules(ctx: Context): Finding[] {
   findings.push(...properties.findings());
 
   if (ctx.hasCode) {
-    const codeIndex = new NameIndex(ctx.byName.keys());
+    const codeIndex = new NameIndex(ctx.byName.keys(), ctx.thresholds.typoMinLength);
     for (const name of planNames) {
       const planned = plan.get(name)!;
       if (planned.status !== "active" || covered.has(name)) continue;
@@ -83,7 +83,7 @@ function unplanned(event: string, shown: string, calls: TrackingCall[], lookalik
 }
 
 function deprecated(event: string, calls: TrackingCall[], planned: PlannedEvent): Finding {
-  return finding("unplanned_event", {
+  return finding("deprecated_event_sent", {
     event,
     message: `${code(planned.name)} is deprecated in the tracking plan but still sent from ${count(calls.length, "call site")}.`,
     fix: `Remove these calls, or mark ${code(planned.name)} active in the plan if it is still needed.`,

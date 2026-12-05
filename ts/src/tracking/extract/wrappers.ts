@@ -1,6 +1,6 @@
 import type { AuditConfig } from "../types.js";
 import { objectKey } from "./analyze.js";
-import { isSinkMethod, objectKeys, sdkForName, type Destination } from "./sdks.js";
+import { isServerPackage, isSinkMethod, objectKeys, sdkForName, sdkForPackage, type Destination } from "./sdks.js";
 import type { Project } from "./symbols.js";
 import { unwrapLocal, type CallRecord, type FileSummary, type FnInfo, type Target, type Val } from "./values.js";
 
@@ -170,21 +170,39 @@ export class Wrappers {
 
   /** Decide whether a call sends an event, and how to read it. `final` records guard rejections. */
   match(file: FileSummary, rec: CallRecord, final: boolean): CallSpec | undefined {
-    const configured = this.configured.find((c) => rec.callee === c.callee || rec.callee.endsWith(`.${c.callee}`));
+    const configured = this.configured.find(
+      (c) =>
+        (rec.callee === c.callee || rec.callee.endsWith(`.${c.callee}`)) &&
+        (c.wrapper.returnedBy === undefined || sameFactory(factoryOf(rec.target), c.wrapper.returnedBy)),
+    );
     if (configured) {
-      // A callee matched only as a suffix (`capture` in `getServerPosthog().capture`) yields to what the call is
-      // bound to precisely, an SDK or a discovered wrapper, whose argument layout (here posthog-node's
-      // `capture({ event, properties })`) is then known exactly.
+      // Counted as a hit whenever a declared wrapper matches a call that sends an event, even when discovery
+      // reads the call: "matched no call site" is for misspelt callees.
+      const hit = (spec: CallSpec | undefined) => {
+        if (spec && final) this.configHits.set(configured.wrapper.callee, (this.configHits.get(configured.wrapper.callee) ?? 0) + 1);
+        return spec;
+      };
+      const bare = !configured.callee.includes(".");
       if (rec.callee !== configured.callee) {
+        // A callee matched only as a suffix yields to what the call is bound to precisely, an SDK or a discovered
+        // wrapper, whose argument layout is then known exactly. A bare name (`capture`) declares a function, so on
+        // a method call (`getServerPosthog().capture`) it only fills in when discovery finds nothing at all.
         const bound = this.discovered(file, rec, false);
-        if (bound && bound.rank >= 2) return bound;
+        if (bound && bare) return hit(bound);
+        // `telemetry.track` declared with destinations: the receiver matches, so the call is the declared one and
+        // its destinations are a deliberate statement (a backend forwarding events, say); the layout is discovery's.
+        if (bound && bound.rank >= 2)
+          return hit(configured.wrapper.destinations ? { ...bound, destinations: configured.wrapper.destinations } : bound);
+      } else if (bare && rec.target.k === "ident" && this.precise(file, rec.target) === "none" && this.byName.get(configured.callee)?.length) {
+        // `capture("x")` bound to a function the audit can read that sends nothing (a local test helper also
+        // called `capture`), while other functions of that name do send events: the declaration means those.
+        return undefined;
       }
       const spec = this.configSpec(file, rec, configured);
       // `capture({ distinctId, event, properties })` doesn't fit a `capture(name, props)` declaration: an object
       // literal is not a name. Discovery may know the call (a posthog-node style wrapper); otherwise it isn't one.
-      if (!this.fits(file, rec, spec)) return this.discovered(file, rec, final);
-      if (final) this.configHits.set(configured.wrapper.callee, (this.configHits.get(configured.wrapper.callee) ?? 0) + 1);
-      return spec;
+      if (!this.fits(file, rec, spec)) return hit(this.discovered(file, rec, final));
+      return hit(spec);
     }
     return this.discovered(file, rec, final);
   }
@@ -197,11 +215,27 @@ export class Wrappers {
       const client = this.importedClient(file, t);
       if (client) return isSinkMethod(client.dest, t.method) ? this.sdkSpec(file, rec, client.dest, false, 3, client.server) : undefined;
     }
+    if (t.k === "ident" && t.bind.k === "method" && t.bind.source) {
+      // `capture: PostHog["capture"]`, typed as an SDK client's method.
+      const dest = sdkForPackage(t.bind.source);
+      if (dest) return isSinkMethod(dest, t.bind.method) ? this.sdkSpec(file, rec, dest, false, 3, isServerPackage(t.bind.source)) : undefined;
+    }
     const precise = this.precise(file, t);
     if (precise) return precise === "none" ? undefined : specOf(precise, 2);
     if (t.k === "member") {
       const dest = this.sdkByEvidence(file, t);
-      if (dest) return this.sdkSpec(file, rec, dest, false, 2);
+      const spec = dest && this.sdkSpec(file, rec, dest, false, 2);
+      // An SDK imported somewhere in the file is weak evidence: when the call doesn't fit that SDK
+      // (`instance.track(EVENTS.X)` passing an event definition), let the name-based match have a go.
+      if (spec && this.valueAt(file, rec.args, spec.event) !== undefined) return spec;
+    }
+    if (t.k === "ident" && t.bind.k === "method") {
+      return this.byNameMatch(file, rec, t.bind.method, {
+        receiver: t.bind.classes.join(" "),
+        receiverName: t.bind.classes[0],
+        source: t.bind.source ?? "",
+        origin: t.bind.source ? this.project.module(file, t.bind.source) : undefined,
+      }, final);
     }
     if (t.k === "ident" && (t.bind.k === "import" || t.bind.k === "result" || t.bind.k === "free")) {
       const source = t.bind.k === "free" ? undefined : t.bind.source;
@@ -303,6 +337,7 @@ export class Wrappers {
   private precise(file: FileSummary, t: Target): Wrapper | "none" | undefined {
     if (t.k === "ident") {
       if (t.bind.k === "local") return this.byFn.get(`${file.abs}#${t.bind.fnId}`) ?? "none";
+      if (t.bind.k === "method") return this.classMethod(t.bind.classes, t.bind.method, file);
       if (t.bind.k === "import") {
         const r = this.project.importBinding(file, t.bind.source, t.bind.imported);
         if (!r) return undefined;
@@ -323,26 +358,29 @@ export class Wrappers {
         const r = this.project.binding(file, recv.name, 0);
         return r ? this.methodOf(r, t.method, file) : undefined;
       }
-      case "hint": {
-        // Walk up `extends`/`implements`; if every type is a class of ours and none wraps this method, it isn't tracking.
-        const seen = new Set<string>();
-        const queue = [...recv.classes];
-        let allKnown = true;
-        while (queue.length) {
-          const cls = queue.shift()!;
-          if (seen.has(cls)) continue;
-          seen.add(cls);
-          const w = this.ownerMethod(cls, t.method, file);
-          if (w) return w;
-          const supers = this.classes.get(cls);
-          if (supers) queue.push(...supers);
-          else allKnown = false;
-        }
-        return allKnown ? "none" : undefined;
-      }
+      case "hint":
+        return this.classMethod(recv.classes, t.method, file);
       default:
         return undefined;
     }
+  }
+
+  /** Walk up `extends`/`implements`; if every type is a class of ours and none wraps this method, it isn't tracking. */
+  private classMethod(classes: readonly string[], method: string, file: FileSummary): Wrapper | "none" | undefined {
+    const seen = new Set<string>();
+    const queue = [...classes];
+    let allKnown = true;
+    while (queue.length) {
+      const cls = queue.shift()!;
+      if (seen.has(cls)) continue;
+      seen.add(cls);
+      const w = this.ownerMethod(cls, method, file);
+      if (w) return w;
+      const supers = this.classes.get(cls);
+      if (supers) queue.push(...supers);
+      else allKnown = false;
+    }
+    return allKnown ? "none" : undefined;
   }
 
   private methodOf(r: NonNullable<ReturnType<Project["importBinding"]>>, method: string, from: FileSummary): Wrapper | "none" | undefined {
@@ -505,8 +543,10 @@ export class Wrappers {
       const a = args[i]!;
       if (a.k === "spread") {
         // `fn(...args)` forwards a rest parameter: argument p is the wrapper's parameter index + (p - i).
+        // Any other spread (`track(...eventArgs)`) may hold the argument, with a value we can't see.
         const inner = unwrapLocal(a.val);
-        if (inner.k === "rest" && p.arg >= i) v = { k: "param", fn: inner.fn, index: inner.index + p.arg - i, path: [], s: a.s, e: a.e };
+        if (inner.k === "rest") v = { k: "param", fn: inner.fn, index: inner.index + p.arg - i, path: [], s: a.s, e: a.e };
+        else v = { k: "dyn", kind: "unknown", s: a.s, e: a.e };
         break;
       }
       if (i === p.arg) {
@@ -598,6 +638,29 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const list = map.get(key);
   if (list) list.push(value);
   else map.set(key, [value]);
+}
+
+/**
+ * The factory a callee was obtained from: `useCapture` for `capture` after
+ * `const capture = useCapture()` or `capture: ReturnType<typeof useCapture>`,
+ * and for `useCapture().capture` or `a.capture` after `const a = useCapture()`.
+ */
+function factoryOf(t: Target): string | undefined {
+  if (t.k === "ident") return t.bind.k === "result" ? t.bind.context : undefined;
+  if (t.k !== "member") return undefined;
+  if (/\(\)$/.test(t.recvText)) return t.recvText.slice(0, -2);
+  const r = t.recv;
+  // Receivers bound to a call result carry "factory receiver" as their context.
+  const context = r.k === "hint" || r.k === "other" ? r.context : undefined;
+  return context?.includes(" ") ? context.slice(0, context.lastIndexOf(" ")) : undefined;
+}
+
+/** `analytics.useCapture` written either way, with or without the object it hangs off. */
+function sameFactory(found: string | undefined, declared: string): boolean {
+  if (!found) return false;
+  const a = normalizeCallee(found);
+  const b = normalizeCallee(declared);
+  return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
 }
 
 export function normalizeCallee(callee: string): string {

@@ -52,6 +52,7 @@ const configSchema = z.strictObject({
         path: name,
         include: z.array(repoGlob).optional(),
         exclude: z.array(repoGlob).optional(),
+        group: name.optional(),
       }),
     )
     .min(1, "list at least one repo to scan"),
@@ -78,12 +79,22 @@ const configSchema = z.strictObject({
         event: z.strictObject({ arg: argIndex, property: name.optional() }),
         properties: z.strictObject({ arg: argIndex, property: name.optional() }).optional(),
         destinations: z.array(name).optional(),
+        returnedBy: name.optional(),
       }),
     )
     .default([]),
-  destinations: z.record(name, z.strictObject({ transforms: z.array(transform).default([]) })).default({}),
+  destinations: z
+    .record(name, z.strictObject({ transforms: z.array(transform).default([]), ignoreEvents: z.array(name).optional() }))
+    .default({}),
   naming: z.enum(NAMING_STYLES).optional(),
   includeTests: z.boolean().default(false),
+  thresholds: z
+    .strictObject({
+      driftMinShare: z.number().min(0).max(1).optional(),
+      driftMinEvents: z.number().int().min(1).optional(),
+      typoMinLength: z.number().int().min(1).optional(),
+    })
+    .optional(),
 });
 
 /**
@@ -129,6 +140,7 @@ export async function loadConfig(file: string): Promise<AuditConfig> {
       path: absolute,
       ...(repo.include && { include: repo.include }),
       ...(repo.exclude && { exclude: repo.exclude }),
+      ...(repo.group && { group: repo.group }),
     });
   }
 
@@ -149,6 +161,7 @@ export async function loadConfig(file: string): Promise<AuditConfig> {
     destinations: input.destinations,
     ...(input.naming && { naming: input.naming }),
     includeTests: input.includeTests,
+    ...(input.thresholds && { thresholds: input.thresholds }),
   };
 }
 
@@ -186,7 +199,8 @@ export function invalidConfig(file: string, problems: string[]): UserError {
 const KNOWN_KEYS = [
   ...["repos", "name", "path", "include", "exclude", "plan", "file", "format", "observed", "destination", "source"],
   ...["columns", "event", "timestamp", "properties", "wrappers", "callee", "arg", "property", "destinations"],
-  ...["transforms", "type", "names", "field", "map", "prefix", "naming", "includeTests"],
+  ...["transforms", "type", "names", "field", "map", "prefix", "naming", "includeTests", "group", "returnedBy"],
+  ...["ignoreEvents", "thresholds", "driftMinShare", "driftMinEvents", "typoMinLength"],
 ];
 const normalise = (key: string) => key.toLowerCase().replace(/[^a-z0-9]/g, "");
 
@@ -224,6 +238,8 @@ repos:
     # name: web                  # Shown in findings. Default: the folder name.
     # include: ["src/**"]        # Only scan files matching these globs (relative to path).
     # exclude: ["**/legacy/**"]  # Skip files matching these globs.
+    # group: shop                # Repos of one product share a group (the default: all repos);
+    #                            # naming and duplicate checks only compare names within a group.
 
 # Direct SDK calls (PostHog, Segment, RudderStack, Mixpanel, Amplitude, gtag)
 # are found automatically, and so are your own functions that call an SDK.
@@ -239,6 +255,9 @@ repos:
 #   - callee: captureServerEvent   # captureServerEvent({ event: "Signed Up", properties: { plan } })
 #     event: { arg: 0, property: event }
 #     properties: { arg: 0, property: properties }
+#   - callee: capture              # Only the capture a hook returns: const capture = useCapture()
+#     returnedBy: useCapture       # (other functions called capture are left alone)
+#     event: { arg: 0 }
 
 # Your tracking plan, to check code against what the team intended.
 # format is detected from the content; set it to override:
@@ -266,6 +285,9 @@ repos:
 #       - { type: rename_events, map: { "Sign Up": "Signed Up" } }
 #       - { type: drop_properties, names: [ip, user_agent] }
 #       - { type: drop_properties_equal_to, field: user_id }
+#     # Events its SDK sends by itself, beyond the built-in list ($-prefixed,
+#     # session_start, Application Opened, page_view, ...):
+#     ignoreEvents: [mp_page_view]
 
 # Expected event naming style. Default: the style most of your events use,
 # with the others reported as outliers.
@@ -275,4 +297,10 @@ repos:
 
 # Tests often call tracking functions with fake events, so they're skipped.
 # includeTests: false
+
+# Limits the rules use, shown with their defaults.
+# thresholds:
+#   driftMinShare: 0.01   # Report a mixed type or missing property from 1% of events...
+#   driftMinEvents: 10    # ...and at least 10 events.
+#   typoMinLength: 8      # Names one edit apart are near duplicates from this length.
 `;

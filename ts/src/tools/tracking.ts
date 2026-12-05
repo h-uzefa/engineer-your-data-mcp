@@ -31,6 +31,7 @@ export function registerTrackingTools(server: McpServer, engine: DataEngine, dep
         "Compare product analytics tracking across code, the tracking plan and exported event data, as configured in a tracking audit config.",
         "Reports events sent but not planned, planned but never sent or received, missing or mistyped properties, naming outliers, near-duplicate names and event names the checker could not resolve.",
         "Findings come most severe first, each with evidence (call sites, plan entry, observed counts) and usually a concrete fix.",
+        "`warnings` lists inputs that could not be fully read (unparsable files, declared wrappers matching nothing, export rows without names), which may hide findings.",
       ].join(" "),
       inputSchema: z.object({ config: configArg }),
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -43,7 +44,7 @@ export function registerTrackingTools(server: McpServer, engine: DataEngine, dep
         .sort((a, b) => SEVERITY_ORDER[a.finding.severity] - SEVERITY_ORDER[b.finding.severity] || a.i - b.i)
         .map(({ finding }) => finding);
       return capList(
-        { config, generated_at: report.generatedAt, summary: report.summary },
+        { config, generated_at: report.generatedAt, summary: report.summary, warnings: report.warnings },
         "findings",
         findings,
         findings.length,
@@ -189,7 +190,7 @@ function eventMatcher(query: string): (event: EventNameRef) => boolean {
       case "template":
         return pattern.test(event.expression) || pattern.test(event.pattern) || (literalQuery && globToRegExp(event.pattern).test(query));
       case "dynamic":
-        return pattern.test(event.expression);
+        return pattern.test(event.expression) || (event.alternatives ?? []).some((name) => pattern.test(name));
     }
   };
 }

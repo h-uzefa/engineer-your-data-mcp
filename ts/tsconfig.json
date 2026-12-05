@@ -1,17 +1,22 @@
 {
+  // Type-checks everything: the sources, the tests and the eval scripts (JavaScript with JSDoc
+  // types, `// @ts-check`), so `npx tsc --noEmit` covers them all. The build uses
+  // tsconfig.build.json, which emits src/ only. Fixture repos under fixtures/extract,
+  // fixtures/eval and fixtures/surfaces/app are inputs for the extractor (some deliberately
+  // broken), not code of this project.
   "compilerOptions": {
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "rootDir": "src",
-    "outDir": "dist",
-    "declaration": true,
-    "sourceMap": true,
+    "rootDir": ".",
+    "noEmit": true,
+    "allowJs": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src"]
+  "include": ["src", "test", "eval/*.mjs"],
+  "exclude": ["test/tracking/fixtures/extract", "test/tracking/fixtures/eval", "test/tracking/fixtures/surfaces/app"]
 }

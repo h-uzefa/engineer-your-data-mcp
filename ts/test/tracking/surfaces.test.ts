@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DataEngine } from "../../src/engine/engine.js";
 import { MAX_RESULT_CHARS } from "../../src/tools/common.js";
@@ -17,7 +17,7 @@ import {
   type CommandDeps,
 } from "../../src/tracking/index.js";
 import type { PlanFormat } from "../../src/tracking/plan/index.js";
-import type { AuditInput } from "../../src/tracking/rules/index.js";
+import { runAudit, type AuditInput } from "../../src/tracking/rules/index.js";
 import type {
   AuditConfig,
   AuditReport,
@@ -85,6 +85,7 @@ function reportOf(findings: Finding[]): AuditReport {
       findings: { error: count("error"), warning: count("warning"), info: count("info") },
     },
     findings,
+    warnings: [],
   };
 }
 
@@ -100,7 +101,7 @@ function fakeDeps(findings: Finding[] = [], calls: TrackingCall[] = []) {
     runAudit: vi.fn((_input: AuditInput) => reportOf(findings)),
     openEngine: vi.fn(async (_dir: string) => engine as unknown as DataEngine),
     toMarkdown: vi.fn((report: AuditReport) => `# Tracking audit\n${report.findings.length} findings`),
-    toSarif: vi.fn(() => ({ version: "2.1.0", runs: [] })),
+    toSarif: vi.fn(() => ({ $schema: "https://json.schemastore.org/sarif-2.1.0.json", version: "2.1.0" as const, runs: [] })),
   } satisfies CommandDeps;
   return { deps, engine };
 }
@@ -129,7 +130,7 @@ describe("loadConfig", () => {
   it("reads every option", async () => {
     const config = await loadConfig(path.join(FIXTURES, "full.config.yaml"));
     expect(config.repos).toEqual([
-      { name: "web", path: path.join(FIXTURES, "app"), include: ["src/**"], exclude: ["src/legacy/**"] },
+      { name: "web", path: path.join(FIXTURES, "app"), include: ["src/**"], exclude: ["src/legacy/**"], group: "shop" },
       { name: "src", path: path.join(FIXTURES, "app", "src") },
     ]);
     expect(config.plan).toEqual({ file: path.join(FIXTURES, "plan", "tracking-plan.yaml"), format: "yaml" });
@@ -138,6 +139,7 @@ describe("loadConfig", () => {
     expect(config.observed?.[1]?.columns).toEqual({ event: "event_name", timestamp: "sent_at", properties: "props" });
     expect(config.wrappers).toEqual([
       { callee: "analytics.logEvent", event: { arg: 0, property: "type" }, properties: { arg: 0 }, destinations: ["posthog"] },
+      { callee: "capture", returnedBy: "usePostHogCapture", event: { arg: 0 } },
     ]);
     expect(config.destinations).toEqual({
       posthog: {
@@ -145,10 +147,15 @@ describe("loadConfig", () => {
           { type: "drop_properties_equal_to", field: "user_id" },
           { type: "rename_events", map: { "Sign Up": "Signed Up" } },
         ],
+        ignoreEvents: ["session_heartbeat"],
       },
       warehouse: { transforms: [] },
     });
-    expect(config).toMatchObject({ naming: "Title Case", includeTests: true });
+    expect(config).toMatchObject({
+      naming: "Title Case",
+      includeTests: true,
+      thresholds: { driftMinShare: 0.05, driftMinEvents: 25, typoMinLength: 6 },
+    });
   });
 
   it("names the field of every schema problem at once", async () => {
@@ -239,7 +246,7 @@ describe("runTrackingAudit", () => {
     expect(config.repos[0]!.path).toBe(path.join(dir, "app"));
     expect(deps.loadPlan).toHaveBeenCalledWith(path.join(dir, "tracking-plan.yaml"), "yaml");
     expect(deps.openEngine).toHaveBeenCalledWith(dir);
-    expect(deps.loadObserved).toHaveBeenCalledWith(engine, [{ destination: "posthog", format: "posthog", source: "exports/*.json" }]);
+    expect(deps.loadObserved).toHaveBeenCalledWith(engine, [{ destination: "posthog", format: "posthog", source: "exports/*.json" }], []);
     expect(engine.close).toHaveBeenCalledOnce();
     expect(deps.runAudit).toHaveBeenCalledWith({
       calls,
@@ -247,7 +254,26 @@ describe("runTrackingAudit", () => {
       observed: [],
       config,
       generatedAt: "2026-01-02T03:04:05.000Z",
+      warnings: [],
     });
+  });
+
+  it("carries what the stages could not read into the report's warnings", async () => {
+    const dir = await project({
+      "tracking.config.yaml": ["repos: [{ path: app }]", "observed: [{ destination: posthog, format: posthog, source: exports/*.json }]"].join("\n"),
+    });
+    const { deps } = fakeDeps();
+    deps.extractCalls.mockImplementation(async (_config: AuditConfig, warnings?: string[]) => {
+      warnings?.push("1 file could not be parsed");
+      return [];
+    });
+    deps.loadObserved.mockImplementation(async (_engine: DataEngine, _sources: ObservedSource[], warnings?: string[]) => {
+      warnings?.push("2 records had no event name");
+      return [];
+    });
+    deps.runAudit.mockImplementation(runAudit);
+    const report = await runTrackingAudit({ configFile: path.join(dir, "tracking.config.yaml"), deps });
+    expect(report.warnings).toEqual(["1 file could not be parsed", "2 records had no event name"]);
   });
 
   it("uses code alone when no plan or data is configured, without opening an engine", async () => {
@@ -348,7 +374,11 @@ describe("audit command", () => {
     const result = await run(["--out", "out/audit.sarif", "--out", "out/audit.md", "--out", "out/audit.json"], deps, dir);
     expect(result).toMatchObject({ code: 0, stdout: "" });
     expect(result.stderr).toContain("Report written to out/audit.sarif, out/audit.md, out/audit.json");
-    expect(JSON.parse(await readFile(path.join(dir, "out/audit.sarif"), "utf8"))).toEqual({ version: "2.1.0", runs: [] });
+    expect(JSON.parse(await readFile(path.join(dir, "out/audit.sarif"), "utf8"))).toEqual({
+      $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+      version: "2.1.0",
+      runs: [],
+    });
     expect(await readFile(path.join(dir, "out/audit.md"), "utf8")).toBe("# Tracking audit\n1 findings\n");
     expect(JSON.parse(await readFile(path.join(dir, "out/audit.json"), "utf8"))).toEqual(reportOf([finding("warning", "signup")]));
   });
@@ -358,6 +388,66 @@ describe("audit command", () => {
     const { deps } = fakeDeps([finding("warning", "signup")]);
     expect((await run(["--config", "ci/tracking.config.yaml", "--out", "audit.sarif"], deps, dir)).code).toBe(0);
     expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), { anchorFile: "ci/tracking.config.yaml", repoRoots: { app: "app" } });
+  });
+
+  it("resolves SARIF paths against the git checkout around the working directory, not the directory itself", async () => {
+    const dir = await project({ ".git/HEAD": "ref: refs/heads/main\n", "ci/tracking.config.yaml": "repos: [{ path: ../app }]\n" });
+    const { deps } = fakeDeps([finding("warning", "signup")]);
+    // Run from a subfolder, as when calling the CLI from a package inside a monorepo.
+    expect((await run(["--config", "tracking.config.yaml", "--out", "../audit.sarif"], deps, path.join(dir, "ci"))).code).toBe(0);
+    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), { anchorFile: "ci/tracking.config.yaml", repoRoots: { app: "app" } });
+  });
+
+  it("takes --sarif-root, and gives repos and a config outside it absolute file URIs", async () => {
+    const dir = await project({ "ci/tracking.config.yaml": "repos: [{ path: ../app }, { name: lib, path: ../ci/lib }]\n", "ci/lib/x.ts": "" });
+    const { deps } = fakeDeps([finding("warning", "signup")]);
+    expect((await run(["--config", "ci/tracking.config.yaml", "--format", "sarif", "--sarif-root", "app"], deps, dir)).code).toBe(0);
+    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), {
+      anchorFile: { uri: pathToFileURL(path.join(dir, "ci/tracking.config.yaml")).href },
+      repoRoots: { app: "" },
+      repoUris: { lib: pathToFileURL(path.join(dir, "ci/lib")).href },
+    });
+    expect(parseAuditArgs(["--sarif-root", "x"])).toMatchObject({ command: "run", sarifRoot: "x" });
+    expect(() => parseAuditArgs(["init", "--sarif-root", "x"])).toThrow(/audit init only takes --config/);
+  });
+
+  it("compares SARIF paths through symlinks, so a root given by another path to the same folder still contains the repos", async () => {
+    const dir = await project({ "tracking.config.yaml": "repos: [{ path: app }]\n" });
+    const link = `${dir}-link`;
+    await symlink(dir, link);
+    const { deps } = fakeDeps([finding("warning", "signup")]);
+    expect((await run(["--format", "sarif", "--sarif-root", link], deps, dir)).code).toBe(0);
+    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), { anchorFile: "tracking.config.yaml", repoRoots: { app: "app" } });
+  });
+
+  it("anchors SARIF results without call sites at their plan entry and their destination in the config", async () => {
+    const dir = await project({
+      "tracking.config.yaml": [
+        "repos: [{ path: app }]",
+        "plan: { file: plan.yaml }",
+        "observed:",
+        "  - destination: posthog",
+        "    format: posthog",
+        "    source: exports/*.json",
+      ].join("\n"),
+      "plan.yaml": ["events:", "  - name: Signed Up", "    description: Someone signed up", "  - name: Report Downloaded", ""].join("\n"),
+    });
+    const notSent: Finding = {
+      rule: "planned_not_in_code",
+      severity: "warning",
+      event: "Report Downloaded",
+      message: "m",
+      evidence: { plan: { name: "Report Downloaded", source: "yaml" } },
+    };
+    const { deps } = fakeDeps([notSent, finding("warning", "signup")]);
+    expect((await run(["--format", "sarif"], deps, dir)).code).toBe(0);
+    expect(deps.toSarif).toHaveBeenCalledWith(expect.anything(), {
+      anchorFile: "tracking.config.yaml",
+      anchorLines: { posthog: 4 },
+      planFile: { path: "plan.yaml" },
+      planLines: { "Report Downloaded": 4 },
+      repoRoots: { app: "app" },
+    });
   });
 
   it("prints JSON to stdout with --format json", async () => {
@@ -525,10 +615,12 @@ describe("MCP tracking tools", () => {
       expect(json).toMatchObject({ config: "audit/tracking.config.yaml", returned: 4, truncated: false, summary: { callSites: 3 } });
       expect(json.note).toBeUndefined();
       expect(deps.extractCalls.mock.calls[0]![0].repos[0]!.path).toBe(path.join(h.dir, "web"));
-      expect(deps.loadObserved).toHaveBeenCalledWith(h.engine, [
-        expect.objectContaining({ source: "audit/exports/*.json" }),
-        expect.objectContaining({ source: "events_table" }),
-      ]);
+      expect(deps.loadObserved).toHaveBeenCalledWith(
+        h.engine,
+        [expect.objectContaining({ source: "audit/exports/*.json" }), expect.objectContaining({ source: "events_table" })],
+        [],
+      );
+      expect(json.warnings).toEqual([]);
       expect(deps.openEngine).not.toHaveBeenCalled();
     } finally {
       await tools.close();

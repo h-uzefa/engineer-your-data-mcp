@@ -47,10 +47,26 @@
                 "text": "Event not in the tracking plan"
               },
               "fullDescription": {
-                "text": "Code sends an event the tracking plan does not define, or one the plan marks as deprecated. Template names count as planned when their pattern matches a planned name. Vendor events such as $pageview are ignored unless the plan defines them."
+                "text": "Code sends an event the tracking plan does not define. Template names count as planned when their pattern matches a planned name, and a conditional name (`a ? \"X\" : \"Y\"`) counts as each of its names. Vendor events such as $pageview are ignored unless the plan defines them."
               },
               "help": {
-                "text": "Code sends an event the tracking plan does not define, or one the plan marks as deprecated. Template names count as planned when their pattern matches a planned name. Vendor events such as $pageview are ignored unless the plan defines them."
+                "text": "Code sends an event the tracking plan does not define. Template names count as planned when their pattern matches a planned name, and a conditional name (`a ? \"X\" : \"Y\"`) counts as each of its names. Vendor events such as $pageview are ignored unless the plan defines them."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "deprecated_event_sent",
+              "name": "DeprecatedEventSent",
+              "shortDescription": {
+                "text": "Deprecated event still sent"
+              },
+              "fullDescription": {
+                "text": "The tracking plan marks an event as deprecated, but code still sends it, or it still arrives at a destination although no audited call site sends it (an older client release, or another app)."
+              },
+              "help": {
+                "text": "The tracking plan marks an event as deprecated, but code still sends it, or it still arrives at a destination although no audited call site sends it (an older client release, or another app)."
               },
               "defaultConfiguration": {
                 "level": "warning"
@@ -111,10 +127,10 @@
                 "text": "Arriving event not sent by any call site"
               },
               "fullDescription": {
-                "text": "A destination receives an event no audited call site sends, after applying that destination's event transforms. Vendor events such as $pageview are ignored."
+                "text": "A destination receives an event no audited call site sends, after applying that destination's event transforms. Events the vendor's SDK sends by itself ($pageview, [Amplitude] Page Viewed, Amplitude session_start, Segment's Application Opened, GA4's page_view and the like) are ignored, as are the destination's `ignoreEvents` from the config. Deprecated plan events are reported as deprecated_event_sent instead."
               },
               "help": {
-                "text": "A destination receives an event no audited call site sends, after applying that destination's event transforms. Vendor events such as $pageview are ignored."
+                "text": "A destination receives an event no audited call site sends, after applying that destination's event transforms. Events the vendor's SDK sends by itself ($pageview, [Amplitude] Page Viewed, Amplitude session_start, Segment's Application Opened, GA4's page_view and the like) are ignored, as are the destination's `ignoreEvents` from the config. Deprecated plan events are reported as deprecated_event_sent instead."
               },
               "defaultConfiguration": {
                 "level": "warning"
@@ -127,10 +143,10 @@
                 "text": "Property arrives with mixed or unexpected types"
               },
               "fullDescription": {
-                "text": "In exported data, a property arrives with a type other than the planned or dominant one, or a required property arrives missing or null, in at least 1% of events and at least 10 events. Destination property transforms suppress the differences they explain."
+                "text": "In exported data, a property arrives with a type other than the planned or dominant one, or a required property arrives missing or null, in at least 1% of events and at least 10 events (`thresholds.driftMinShare` and `driftMinEvents` in the config). Destination property transforms suppress the differences they explain."
               },
               "help": {
-                "text": "In exported data, a property arrives with a type other than the planned or dominant one, or a required property arrives missing or null, in at least 1% of events and at least 10 events. Destination property transforms suppress the differences they explain."
+                "text": "In exported data, a property arrives with a type other than the planned or dominant one, or a required property arrives missing or null, in at least 1% of events and at least 10 events (`thresholds.driftMinShare` and `driftMinEvents` in the config). Destination property transforms suppress the differences they explain."
               },
               "defaultConfiguration": {
                 "level": "warning"
@@ -159,10 +175,10 @@
                 "text": "Event names that look like the same event"
               },
               "fullDescription": {
-                "text": "Several event names differ only in case, spacing, punctuation or a small typo, so the same action is likely tracked under more than one name."
+                "text": "Several event names differ only in case, spacing, punctuation or a small typo, so the same action is likely tracked under more than one name. Names are compared within a repo group (`repos[].group`; repos without one form a single group)."
               },
               "help": {
-                "text": "Several event names differ only in case, spacing, punctuation or a small typo, so the same action is likely tracked under more than one name."
+                "text": "Several event names differ only in case, spacing, punctuation or a small typo, so the same action is likely tracked under more than one name. Names are compared within a repo group (`repos[].group`; repos without one form a single group)."
               },
               "defaultConfiguration": {
                 "level": "note"
@@ -175,10 +191,10 @@
                 "text": "Call sites send different properties"
               },
               "fullDescription": {
-                "text": "Call sites of one event send different property sets. Planned events are checked against the plan instead, and calls with spread or variable properties are ignored."
+                "text": "Call sites of one event send different property sets. Planned events are checked against the plan instead, calls with spread or variable properties are ignored, and call sites are compared within a repo group (`repos[].group`)."
               },
               "help": {
-                "text": "Call sites of one event send different property sets. Planned events are checked against the plan instead, and calls with spread or variable properties are ignored."
+                "text": "Call sites of one event send different property sets. Planned events are checked against the plan instead, calls with spread or variable properties are ignored, and call sites are compared within a repo group (`repos[].group`)."
               },
               "defaultConfiguration": {
                 "level": "note"
@@ -191,10 +207,10 @@
                 "text": "Event name could not be resolved"
               },
               "fullDescription": {
-                "text": "The checker could not determine the event name at these call sites (a variable, a function result or an unresolved constant), so they are excluded from the other checks."
+                "text": "The checker could not determine the event name at these call sites (a variable, a function result or an unresolved constant), so they are excluded from the other checks. Conditionals whose every branch is a known name are not reported: they count as each name."
               },
               "help": {
-                "text": "The checker could not determine the event name at these call sites (a variable, a function result or an unresolved constant), so they are excluded from the other checks."
+                "text": "The checker could not determine the event name at these call sites (a variable, a function result or an unresolved constant), so they are excluded from the other checks. Conditionals whose every branch is a known name are not reported: they count as each name."
               },
               "defaultConfiguration": {
                 "level": "note"
@@ -335,35 +351,6 @@
           ],
           "properties": {
             "event": "Billing Updated"
-          }
-        },
-        {
-          "ruleId": "unplanned_event",
-          "ruleIndex": 2,
-          "level": "warning",
-          "message": {
-            "text": "`Legacy Export Clicked` is deprecated in the tracking plan but still sent from 1 call site. Fix: Remove these calls, or mark `Legacy Export Clicked` active in the plan if it is still needed."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "src/features/export/menu.tsx",
-                  "uriBaseId": "web"
-                },
-                "region": {
-                  "startLine": 77,
-                  "startColumn": 7
-                }
-              }
-            }
-          ],
-          "properties": {
-            "event": "Legacy Export Clicked",
-            "plan": {
-              "name": "Legacy Export Clicked",
-              "source": "yaml"
-            }
           }
         },
         {
@@ -591,8 +578,37 @@
           }
         },
         {
-          "ruleId": "planned_not_in_code",
+          "ruleId": "deprecated_event_sent",
           "ruleIndex": 3,
+          "level": "warning",
+          "message": {
+            "text": "`Legacy Export Clicked` is deprecated in the tracking plan but still sent from 1 call site. Fix: Remove these calls, or mark `Legacy Export Clicked` active in the plan if it is still needed."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src/features/export/menu.tsx",
+                  "uriBaseId": "web"
+                },
+                "region": {
+                  "startLine": 77,
+                  "startColumn": 7
+                }
+              }
+            }
+          ],
+          "properties": {
+            "event": "Legacy Export Clicked",
+            "plan": {
+              "name": "Legacy Export Clicked",
+              "source": "yaml"
+            }
+          }
+        },
+        {
+          "ruleId": "planned_not_in_code",
+          "ruleIndex": 4,
           "level": "warning",
           "message": {
             "text": "`Report Downloaded` is in the tracking plan but no audited call site sends it. 3 call sites with unresolved event names may send it. Fix: Instrument `Report Downloaded`, or mark it deprecated in the plan if it is no longer needed."
@@ -607,7 +623,7 @@
         },
         {
           "ruleId": "property_unplanned",
-          "ruleIndex": 4,
+          "ruleIndex": 5,
           "level": "warning",
           "message": {
             "text": "`Project Created` is sent with `projectName` from 1 call site, but the plan does not define it for this event. Fix: Add `projectName` to the plan for `Project Created`, or stop sending it."
@@ -637,7 +653,7 @@
         },
         {
           "ruleId": "planned_not_observed",
-          "ruleIndex": 5,
+          "ruleIndex": 6,
           "level": "warning",
           "message": {
             "text": "`Checkout Started` is planned for `mixpanel` but did not arrive in its exported data (2026-11-01 to 2026-11-30). It is sent from 1 call site. Fix: Check that the event reaches `mixpanel` (destination filters, consent, ad blockers), or remove `mixpanel` from its planned destinations."
@@ -658,48 +674,39 @@
           ],
           "properties": {
             "event": "Checkout Started",
+            "destination": "mixpanel",
             "plan": {
               "name": "Checkout Started",
               "source": "yaml"
-            },
-            "observed": {
-              "name": "Checkout Started",
-              "destination": "mixpanel",
-              "count": 0,
-              "lastSeen": ""
             }
           }
         },
         {
           "ruleId": "planned_not_observed",
-          "ruleIndex": 5,
+          "ruleIndex": 6,
           "level": "warning",
           "message": {
             "text": "`Report Downloaded` is planned for `mixpanel` but did not arrive in its exported data (2026-11-01 to 2026-11-30). No audited call site sends it either. Fix: Instrument `Report Downloaded` first, or mark it deprecated in the plan."
           },
           "properties": {
             "event": "Report Downloaded",
+            "destination": "mixpanel",
             "plan": {
               "name": "Report Downloaded",
               "source": "yaml"
-            },
-            "observed": {
-              "name": "Report Downloaded",
-              "destination": "mixpanel",
-              "count": 0,
-              "lastSeen": ""
             }
           }
         },
         {
           "ruleId": "observed_not_in_code",
-          "ruleIndex": 6,
+          "ruleIndex": 7,
           "level": "warning",
           "message": {
             "text": "`Old Onboarding Step` arrived at `mixpanel` (30 events, last seen 2026-11-30) but no audited call site sends it. 3 call sites with unresolved event names may send it. Fix: Add the repo that sends it to the audit, or stop sending it if it is obsolete."
           },
           "properties": {
             "event": "Old Onboarding Step",
+            "destination": "mixpanel",
             "observed": {
               "name": "Old Onboarding Step",
               "destination": "mixpanel",
@@ -710,7 +717,7 @@
         },
         {
           "ruleId": "observed_property_type_drift",
-          "ruleIndex": 7,
+          "ruleIndex": 8,
           "level": "warning",
           "message": {
             "text": "`project_id` is required on `Project Created` but is missing or null in 20% of its events at `mixpanel` (100 of 500). Fix: Send `project_id` with a value from every call site of `Project Created`; the plan marks it as required."
@@ -732,6 +739,7 @@
           "properties": {
             "event": "Project Created",
             "property": "project_id",
+            "destination": "mixpanel",
             "plan": {
               "name": "Project Created",
               "source": "yaml"
@@ -746,7 +754,7 @@
         },
         {
           "ruleId": "observed_property_type_drift",
-          "ruleIndex": 7,
+          "ruleIndex": 8,
           "level": "warning",
           "message": {
             "text": "`plan` on `Signed Up` arrives at `mixpanel` as string in 1,040 events (96.3%) and number in 40 events (3.7%); the plan says string. Fix: Send `plan` as a string from every client, or change its type in the plan."
@@ -780,6 +788,7 @@
           "properties": {
             "event": "Signed Up",
             "property": "plan",
+            "destination": "mixpanel",
             "plan": {
               "name": "Signed Up",
               "source": "yaml"
@@ -794,7 +803,7 @@
         },
         {
           "ruleId": "naming_convention",
-          "ruleIndex": 8,
+          "ruleIndex": 9,
           "level": "note",
           "message": {
             "text": "`Billing Updated` does not follow snake_case, the style of 5 of 6 event names in `api`. Fix: Rename it to `billing_updated`."
@@ -819,7 +828,7 @@
         },
         {
           "ruleId": "naming_convention",
-          "ruleIndex": 8,
+          "ruleIndex": 9,
           "level": "note",
           "message": {
             "text": "`settings_saved` does not follow Title Case, the style of 8 of 9 event names in `web`. Fix: Rename it to `Settings Saved`."
@@ -844,7 +853,7 @@
         },
         {
           "ruleId": "near_duplicate_names",
-          "ruleIndex": 9,
+          "ruleIndex": 10,
           "level": "note",
           "message": {
             "text": "`Sign Up Completed` (1 call site) and `Signup Completed` (1 call site) differ only in case, spacing or punctuation, so one event is likely tracked under 2 names. Fix: Use `Sign Up Completed` everywhere and rename `Signup Completed`, unless they really are different events."
@@ -869,7 +878,7 @@
         },
         {
           "ruleId": "inconsistent_properties",
-          "ruleIndex": 10,
+          "ruleIndex": 11,
           "level": "note",
           "message": {
             "text": "`Search Performed` is sent with 2 different property sets across 3 call sites: `query` and `results` (2 call sites); `query` (1 call site). Fix: Send the same properties from every call site (`results` differs), or use separate events if the calls mean different things."
@@ -895,7 +904,7 @@
         },
         {
           "ruleId": "unresolved_event_name",
-          "ruleIndex": 11,
+          "ruleIndex": 12,
           "level": "note",
           "message": {
             "text": "`EVENTS.TOUR_DONE` passed to `analytics.track` did not resolve to a string at 1 call site, so it is not checked. Fix: Define `EVENTS.TOUR_DONE` with a string value in an audited repo; if it comes from a shared package, add that repo to the audit config."
@@ -917,7 +926,7 @@
         },
         {
           "ruleId": "unresolved_event_name",
-          "ruleIndex": 11,
+          "ruleIndex": 12,
           "level": "note",
           "message": {
             "text": "The event name `eventName` passed to `trackEvent` could not be resolved at 2 call sites, so they are not checked. Fix: Pass a string literal, or a constant defined with a string value in an audited repo."

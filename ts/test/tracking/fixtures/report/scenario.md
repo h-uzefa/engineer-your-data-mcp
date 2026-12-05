@@ -6,7 +6,8 @@
 |---|---|--:|
 | error | Required property missing (`property_missing`) | 1 |
 | error | Property type or value differs from the plan (`property_type_mismatch`) | 2 |
-| warning | Event not in the tracking plan (`unplanned_event`) | 10 |
+| warning | Event not in the tracking plan (`unplanned_event`) | 9 |
+| warning | Deprecated event still sent (`deprecated_event_sent`) | 1 |
 | warning | Planned event never sent (`planned_not_in_code`) | 1 |
 | warning | Property not in the tracking plan (`property_unplanned`) | 1 |
 | warning | Planned event never arrived (`planned_not_observed`) | 2 |
@@ -30,10 +31,9 @@
 
 ### Warnings (17)
 
-**Event not in the tracking plan** (`unplanned_event`, 10)
+**Event not in the tracking plan** (`unplanned_event`, 9)
 
 - `Billing Updated` is sent from 1 call site but is not in the tracking plan. **Fix:** Add `Billing Updated` to the tracking plan, or remove the calls if the event is not needed. (`api/src/services/billing.ts:17`)
-- `Legacy Export Clicked` is deprecated in the tracking plan but still sent from 1 call site. **Fix:** Remove these calls, or mark `Legacy Export Clicked` active in the plan if it is still needed. (`web/src/features/export/menu.tsx:77`)
 - `Search Performed` is sent from 3 call sites but is not in the tracking plan. **Fix:** Add `Search Performed` to the tracking plan, or remove the calls if the event is not needed. (`web/src/features/search/bar.tsx:11`, `web/src/features/search/page.tsx:31`, `web/src/features/search/page.tsx:44`)
 - `Sign Up Completed` is sent from 1 call site but is not in the tracking plan. **Fix:** Add `Sign Up Completed` to the tracking plan, or remove the calls if the event is not needed. (`web/src/pages/onboarding.tsx:18`)
 - `Signup Completed` is sent from 1 call site but is not in the tracking plan. **Fix:** Add `Signup Completed` to the tracking plan, or remove the calls if the event is not needed. (`web/src/pages/signup.tsx:60`)
@@ -42,6 +42,10 @@
 - `settings_saved` is sent from 1 call site but is not in the tracking plan. **Fix:** Add `settings_saved` to the tracking plan, or remove the calls if the event is not needed. (`web/src/features/settings/form.tsx:33`)
 - `webhook_failed` is sent from 1 call site but is not in the tracking plan. **Fix:** Add `webhook_failed` to the tracking plan, or remove the calls if the event is not needed. (`api/src/jobs/webhooks.ts:88`)
 - `workspace_deleted` is sent from 1 call site but is not in the tracking plan. **Fix:** Add `workspace_deleted` to the tracking plan, or remove the calls if the event is not needed. (`api/src/services/workspace.ts:64`)
+
+**Deprecated event still sent** (`deprecated_event_sent`, 1)
+
+- `Legacy Export Clicked` is deprecated in the tracking plan but still sent from 1 call site. **Fix:** Remove these calls, or mark `Legacy Export Clicked` active in the plan if it is still needed. (`web/src/features/export/menu.tsx:77`)
 
 **Planned event never sent** (`planned_not_in_code`, 1)
 

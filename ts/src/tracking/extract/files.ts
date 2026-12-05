@@ -1,5 +1,6 @@
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { parseSync } from "oxc-parser";
 
 /** Directories that never hold first-party source worth scanning (hidden ones like .git, .next are skipped too). */
 const SKIPPED_DIRS = new Set(["node_modules", "dist", "build", "vendor", "coverage"]);
@@ -172,12 +173,24 @@ export function globToRegExp(glob: string): RegExp {
  * Blank out everything outside `<script>` blocks of a Vue or Svelte file,
  * keeping newlines and offsets, so positions in the parsed code are
  * positions in the original file.
+ *
+ * With `handlers`, event handlers in the markup it accepts are kept as well,
+ * each as a block statement in place (`@click="track('x')"` becomes
+ * `;{track('x')}` at the same offsets), so calls made from the template are
+ * analysed in the scope of the component's script. Handlers that do not parse
+ * on their own are left out rather than breaking the file.
  */
-export function extractScripts(text: string): { code: string; lang: "ts" | "tsx" | "js" | "jsx" } | undefined {
+export function extractScripts(
+  text: string,
+  handlers?: (expression: string) => boolean,
+): { code: string; lang: "ts" | "tsx" | "js" | "jsx" } | undefined {
   const blocks: { start: number; end: number; lang: string }[] = [];
+  /** Whole `<script>` and `<style>` elements: markup handlers are only looked for outside them. */
+  const elements: [number, number][] = [];
   // Attribute values may contain ">", e.g. `generic="T extends Map<K, V>"`.
   const re = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi;
   for (let m = re.exec(text); m; m = re.exec(text)) {
+    elements.push([m.index, m.index + m[0].length]);
     const attrs = m[1] ?? "";
     if (/\bsrc\s*=/.test(attrs)) continue;
     const type = /\btype\s*=\s*["']([^"']+)["']/.exec(attrs)?.[1];
@@ -185,14 +198,82 @@ export function extractScripts(text: string): { code: string; lang: "ts" | "tsx"
     const start = m.index + "<script".length + attrs.length + 1;
     blocks.push({ start, end: start + (m[2] ?? "").length, lang: /\blang\s*=\s*["']?(\w+)/.exec(attrs)?.[1] ?? "js" });
   }
-  if (!blocks.length) return undefined;
+  const langs = new Set(blocks.map((b) => b.lang));
+  const lang = langs.has("tsx") ? "tsx" : langs.has("ts") ? "ts" : langs.has("jsx") ? "jsx" : "js";
   const chars = text.split("");
   let cursor = 0;
   for (const block of [...blocks, { start: text.length, end: text.length, lang: "" }]) {
     for (let i = cursor; i < block.start; i++) if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
     cursor = block.end;
   }
-  const langs = new Set(blocks.map((b) => b.lang));
-  const lang = langs.has("tsx") ? "tsx" : langs.has("ts") ? "ts" : langs.has("jsx") ? "jsx" : "js";
+  let injected = 0;
+  if (handlers) {
+    for (const m of text.matchAll(/<style\b[\s\S]*?<\/style\s*>/gi)) elements.push([m.index, m.index + m[0].length]);
+    const inside = (offset: number) => elements.some(([a, b]) => offset >= a && offset < b);
+    for (const h of markupHandlers(text)) {
+      if (inside(h.eq)) continue;
+      const expression = text.slice(h.start, h.end);
+      if (!handlers(expression) || !parsesAsBlock(expression, lang)) continue;
+      chars[h.eq] = ";";
+      chars[h.start - 1] = "{";
+      for (let i = h.start; i < h.end; i++) chars[i] = text[i]!;
+      chars[h.end] = "}";
+      injected++;
+    }
+    // A statement that follows the last handler must not continue it: `{...}` then `(x)` is fine, but be safe.
+    if (injected) for (const block of blocks) if (block.start > 0 && chars[block.start - 1] === " ") chars[block.start - 1] = ";";
+  }
+  if (!blocks.length && !injected) return undefined;
   return { code: chars.join(""), lang };
+}
+
+/**
+ * Event handlers in Vue (`@click="..."`, `v-on:click="..."`) and Svelte
+ * (`on:click={...}`) markup: the offset of the `=`, and of the expression,
+ * whose delimiters sit at `start - 1` and `end`.
+ */
+function markupHandlers(text: string): { eq: number; start: number; end: number }[] {
+  const out: { eq: number; start: number; end: number }[] = [];
+  for (const m of text.matchAll(/(?<=\s)(?:@|v-on:)[\w\-:.[\]]+\s*(=)\s*(["'])/g)) {
+    const start = m.index + m[0].length;
+    const end = text.indexOf(m[2]!, start);
+    if (end === -1) continue;
+    out.push({ eq: m.index + m[0].lastIndexOf("="), start, end });
+  }
+  for (const m of text.matchAll(/(?<=\s)on:[\w|]+\s*(=)\s*\{/g)) {
+    const start = m.index + m[0].length;
+    const end = closingBrace(text, start);
+    if (end !== undefined) out.push({ eq: m.index + m[0].lastIndexOf("="), start, end });
+  }
+  return out.sort((a, b) => a.eq - b.eq);
+}
+
+/** Offset of the `}` closing a `{` just before `start`, skipping strings and nested braces. */
+function closingBrace(text: string, start: number): number | undefined {
+  let depth = 0;
+  let quote: string | undefined;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = undefined;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "{") depth++;
+    else if (c === "}") {
+      if (depth === 0) return i;
+      depth--;
+    }
+  }
+  return undefined;
+}
+
+function parsesAsBlock(expression: string, lang: string): boolean {
+  try {
+    const result = parseSync(lang === "ts" || lang === "tsx" ? "handler.ts" : "handler.js", `{${expression}\n}`);
+    return !result.errors.some((e) => e.severity === "Error");
+  } catch {
+    return false;
+  }
 }

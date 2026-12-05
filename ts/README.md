@@ -91,8 +91,10 @@ Product analytics drifts. Events get renamed in code but not in the tracking pla
 | Compares | Finds |
 |---|---|
 | Code alone | Names that break the naming style (configured, or inferred from most of your events); near-duplicate names such as `Signup Completed` and `Sign Up Completed`; call sites of one event sending different properties; event names that can't be resolved statically |
-| Code and plan | Events sent but not planned; planned events no code sends; properties not in the plan, required properties missing, literal values of the wrong type |
-| Plan, code and data | Planned events that never arrived; events that arrive but no code sends; properties arriving with mixed or unexpected types |
+| Code and plan | Events sent but not planned; deprecated events still sent; planned events no code sends; properties not in the plan, required properties missing, literal values of the wrong type |
+| Plan, code and data | Planned events that never arrived; events that arrive but no code sends (events SDKs collect by themselves, such as `$pageview`, Amplitude `session_start` or GA4 `page_view`, excepted); deprecated events still arriving; properties arriving with mixed or unexpected types |
+
+A conditional name whose branches are all known (`isNew ? "Item Created" : "Item Updated"`) counts as each of its names. Event handlers in Vue and Svelte markup (`@click="track('Opened')"`) are read along with the component's script. The report also lists **input warnings**: files that could not be parsed, declared wrappers that matched nothing, export rows without a name or timestamp. They can hide findings, so the Markdown report, the JSON (`warnings`), SARIF (tool notifications) and the MCP tool all carry them.
 
 ### Configure
 
@@ -109,10 +111,14 @@ A fuller one:
 repos:
   - { name: web, path: apps/web, exclude: ["**/legacy/**"] }
   - { name: api, path: ../api }
+  - { name: docs, path: ../docs-site, group: docs }   # another product: names are compared within a group
 wrappers:                      # only for functions the audit can't discover on its own
   - callee: analytics.logEvent
     event: { arg: 0 }          # argument with the event name; { arg: 0, property: type } for logEvent({ type: ... })
     properties: { arg: 1 }     # { arg: 0, property: properties } for capture({ event, properties: { ... } })
+  - callee: capture            # a one-word name: only the function useCapture() returns
+    returnedBy: useCapture
+    event: { arg: 0 }
 plan:
   file: tracking-plan.yaml     # format is detected; set format: avo | segment-protocols | amplitude | mixpanel-lexicon | yaml
 observed:
@@ -120,11 +126,16 @@ observed:
 destinations:
   posthog:
     transforms: [{ type: drop_properties_equal_to, field: user_id }]
+    ignoreEvents: [web_vitals] # sent by an SDK plugin, never by your code
 naming: Title Case             # inferred from your events when omitted
 includeTests: false            # the default; tests often send fake events
+thresholds:                    # the defaults
+  driftMinShare: 0.01          # mixed types or missing properties are drift from 1% of events...
+  driftMinEvents: 10           # ...and 10 events
+  typoMinLength: 8             # names one edit apart are near duplicates from this length
 ```
 
-Paths are relative to the config file; `include` and `exclude` globs are relative to their repo's `path` and can't use `..`. Observed exports must be inside the config file's folder, the only place the audit's DuckDB engine may read. Unknown or misspelt options are errors, each reported with the field it's in.
+Repos without a `group` form one group, as for one product split over several repos; give unrelated products audited together their own groups, so their names are not reported as near duplicates of each other. Paths are relative to the config file; `include` and `exclude` globs are relative to their repo's `path` and can't use `..`. Observed exports must be inside the config file's folder, the only place the audit's DuckDB engine may read. Unknown or misspelt options are errors, each reported with the field it's in.
 
 ### Run it
 
@@ -141,6 +152,7 @@ npx engineer-your-data audit --config ci/tracking.yaml --fail-on warning
 | `--format <format>` | `markdown`, or from the `--out` extension | `markdown`, `json` or `sarif` |
 | `--out <file>` | stdout | Write the report to a file; repeat for several formats |
 | `--fail-on <level>` | `error` | `error`, `warning` or `never` |
+| `--sarif-root <dir>` | the git checkout around the working directory | The folder SARIF paths are relative to: the checkout GitHub code scanning resolves them against. Repos and files outside it get absolute `file:` URIs |
 
 Exit codes: `0` passed, `1` findings at or above `--fail-on`, `2` the audit could not run (bad usage, an invalid config, unreadable input).
 
@@ -171,10 +183,12 @@ jobs:
           fail-on: error                 # error | warning | never
           comment: true                  # pull request comment
           upload-sarif: true             # code scanning annotations; false on private repos without GitHub Code Security
-          version: latest                # engineer-your-data version from npm; pin it for reproducible runs
+          # version: 0.3.0               # run this npm release instead of the action's own source
 ```
 
 Code scanning is available on public repositories and on private ones with GitHub Code Security (part of Advanced Security); elsewhere set `upload-sarif: false` and drop the `security-events` permission. Pull requests from forks get a read-only token, so they get the job summary but no comment. Each config gets its own comment and code scanning category, so the action can run once per config in a monorepo. The action's outputs are `exit-code`, `markdown-file` and `sarif-file`.
+
+By default the action builds the audit from its own source at the ref in `uses:` (about a minute for `npm ci` and the build), so it never depends on what is published to npm; pin that ref to a tag or commit for reproducible runs. Set `version` to run a published npm release instead (the audit command ships from 0.3.0).
 
 ### From your assistant (MCP)
 
@@ -194,7 +208,7 @@ Both take `config`, a workspace-relative path to the audit config (default `trac
 
 The Python server passed whole datasets through tool arguments. This version passes references, so it handles large files without filling the context window. Tool mapping:
 
-| 0.1.x (Python) | 0.2 (npm) |
+| 0.1.x (Python) | 0.2+ (npm) |
 |---|---|
 | `read_file`, `file_info`, `analyze_data_schema` | `describe_data`, `read_rows` |
 | `filter_data`, `aggregate_data`, `join_data`, `pivot_data`, `clean_data`, `execute_tool_chain` | `query` (+ `save_as` to chain) |
@@ -231,8 +245,9 @@ console.log(toMarkdown(report));
 
 ```bash
 npm install
-npm test          # vitest; drives the real server through an in-memory MCP client
-npm run build     # tsc → dist/
+npm run typecheck # tsc over src, tests and eval scripts (tsconfig.json)
+npm run build     # tsc → dist/ (tsconfig.build.json)
+npm test          # vitest; drives the real server through an in-memory MCP client, and the built CLI
 node dist/cli.js --workspace ./some/data
 ```
 

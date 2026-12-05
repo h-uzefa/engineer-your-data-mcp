@@ -30,7 +30,13 @@ export const RULES: Record<FindingRule, RuleInfo> = {
     severity: "warning",
     title: "Event not in the tracking plan",
     description:
-      "Code sends an event the tracking plan does not define, or one the plan marks as deprecated. Template names count as planned when their pattern matches a planned name. Vendor events such as $pageview are ignored unless the plan defines them.",
+      "Code sends an event the tracking plan does not define. Template names count as planned when their pattern matches a planned name, and a conditional name (`a ? \"X\" : \"Y\"`) counts as each of its names. Vendor events such as $pageview are ignored unless the plan defines them.",
+  },
+  deprecated_event_sent: {
+    severity: "warning",
+    title: "Deprecated event still sent",
+    description:
+      "The tracking plan marks an event as deprecated, but code still sends it, or it still arrives at a destination although no audited call site sends it (an older client release, or another app).",
   },
   planned_not_in_code: {
     severity: "warning",
@@ -52,13 +58,13 @@ export const RULES: Record<FindingRule, RuleInfo> = {
     severity: "warning",
     title: "Arriving event not sent by any call site",
     description:
-      "A destination receives an event no audited call site sends, after applying that destination's event transforms. Vendor events such as $pageview are ignored.",
+      "A destination receives an event no audited call site sends, after applying that destination's event transforms. Events the vendor's SDK sends by itself ($pageview, [Amplitude] Page Viewed, Amplitude session_start, Segment's Application Opened, GA4's page_view and the like) are ignored, as are the destination's `ignoreEvents` from the config. Deprecated plan events are reported as deprecated_event_sent instead.",
   },
   observed_property_type_drift: {
     severity: "warning",
     title: "Property arrives with mixed or unexpected types",
     description:
-      "In exported data, a property arrives with a type other than the planned or dominant one, or a required property arrives missing or null, in at least 1% of events and at least 10 events. Destination property transforms suppress the differences they explain.",
+      "In exported data, a property arrives with a type other than the planned or dominant one, or a required property arrives missing or null, in at least 1% of events and at least 10 events (`thresholds.driftMinShare` and `driftMinEvents` in the config). Destination property transforms suppress the differences they explain.",
   },
   naming_convention: {
     severity: "info",
@@ -69,19 +75,20 @@ export const RULES: Record<FindingRule, RuleInfo> = {
   near_duplicate_names: {
     severity: "info",
     title: "Event names that look like the same event",
-    description: "Several event names differ only in case, spacing, punctuation or a small typo, so the same action is likely tracked under more than one name.",
+    description:
+      "Several event names differ only in case, spacing, punctuation or a small typo, so the same action is likely tracked under more than one name. Names are compared within a repo group (`repos[].group`; repos without one form a single group).",
   },
   inconsistent_properties: {
     severity: "info",
     title: "Call sites send different properties",
     description:
-      "Call sites of one event send different property sets. Planned events are checked against the plan instead, and calls with spread or variable properties are ignored.",
+      "Call sites of one event send different property sets. Planned events are checked against the plan instead, calls with spread or variable properties are ignored, and call sites are compared within a repo group (`repos[].group`).",
   },
   unresolved_event_name: {
     severity: "info",
     title: "Event name could not be resolved",
     description:
-      "The checker could not determine the event name at these call sites (a variable, a function result or an unresolved constant), so they are excluded from the other checks.",
+      "The checker could not determine the event name at these call sites (a variable, a function result or an unresolved constant), so they are excluded from the other checks. Conditionals whose every branch is a known name are not reported: they count as each name.",
   },
 };
 

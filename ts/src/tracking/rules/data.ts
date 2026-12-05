@@ -5,15 +5,12 @@ import type {
   ObservedProperty,
   PlannedEvent,
   PlannedProperty,
+  Thresholds,
   TrackingCall,
   ValueKind,
 } from "../types.js";
 import { compareText, count, finding, groupBy, list, num, unresolvedNote, type Context } from "./context.js";
-import { NameIndex, code, isReserved, patternMatcher } from "./names.js";
-
-/** A minority type or a missing required property is drift once it reaches both thresholds. */
-export const DRIFT_MIN_SHARE = 0.01;
-export const DRIFT_MIN_EVENTS = 10;
+import { NameIndex, code, isAutoEvent, patternMatcher } from "./names.js";
 
 type Kind = Exclude<ValueKind, "null" | "unknown">;
 const KINDS: readonly Kind[] = ["string", "number", "boolean", "object", "array"];
@@ -63,7 +60,9 @@ export function dataRules(ctx: Context): Finding[] {
 }
 
 function destinationRules(ctx: Context, destination: string, events: ObservedEvent[]): Finding[] {
-  const transforms = Object.entries(ctx.config.destinations).find(([name]) => sameDestination(name, destination))?.[1].transforms ?? [];
+  const settings = Object.entries(ctx.config.destinations).find(([name]) => sameDestination(name, destination))?.[1];
+  const transforms = settings?.transforms ?? [];
+  const ignored = new Set(settings?.ignoreEvents ?? []);
   const stored = (name: string) => storedName(name, transforms);
   const observedNames = new Set(events.map((e) => e.name));
   const dest = code(destination);
@@ -72,7 +71,7 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
   /** Stored name → name as sent in code. */
   const codeNames = new Map<string, string>();
   for (const name of ctx.byName.keys()) if (!codeNames.has(stored(name))) codeNames.set(stored(name), name);
-  const codeIndex = new NameIndex(codeNames.keys());
+  const codeIndex = new NameIndex(codeNames.keys(), ctx.thresholds.typoMinLength);
   const templates = ctx.templates.flatMap((t) => {
     const matcher = patternMatcher(stored(t.pattern));
     return matcher ? [{ ...t, matcher }] : [];
@@ -110,6 +109,7 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
       findings.push(
         finding("planned_not_observed", {
           event: event.name,
+          destination,
           message: `${code(event.name)} is planned for ${dest} but did not arrive in its exported data${window}${renamed}.${inCode}`,
           fix:
             ctx.hasCode && !calls.length
@@ -119,8 +119,6 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
                 : `Check that the event reaches ${dest} (destination filters, consent, ad blockers), or remove ${dest} from its planned destinations.`,
           calls,
           plan: event,
-          // The name looked for at this destination; nothing arrived, so no count or last-seen time.
-          observed: { name, destination, count: 0, lastSeen: "" },
         }),
       );
     }
@@ -130,23 +128,35 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
   const dropsUserIdValues = transforms.some((t) => t.type === "drop_properties_equal_to");
 
   for (const event of events) {
-    if (isReserved(event.name)) continue;
     const plan = planned.get(event.name);
+    // Events the SDK collects by itself, unless the team planned them as their own.
+    if (ignored.has(event.name) || (!plan && isAutoEvent(event.name))) continue;
     const calls = callsOf(event.name);
+    const lastSeen = event.lastSeen ? `, last seen ${day(event.lastSeen)}` : "";
 
-    if (ctx.hasCode && !calls.length) {
+    if (ctx.hasCode && !calls.length && plan?.status === "deprecated") {
+      findings.push(
+        finding("deprecated_event_sent", {
+          event: event.name,
+          destination,
+          message:
+            `${code(plan.name)} is deprecated in the tracking plan but still arrives at ${dest} (${count(event.count, "event")}${lastSeen}). ` +
+            "No audited call site sends it, so an older client release or an app outside this audit does.",
+          fix: `Find the client still sending ${code(plan.name)} (check app versions in the export), or mark it active in the plan if it is still needed.`,
+          plan,
+          observed: event,
+        }),
+      );
+    } else if (ctx.hasCode && !calls.length) {
       const lookalike = codeIndex.closest(event.name);
       const sent = lookalike ? codeNames.get(lookalike)! : undefined;
       findings.push(
         finding("observed_not_in_code", {
           event: event.name,
+          destination,
           message:
-            `${code(event.name)} arrived at ${dest} (${count(event.count, "event")}, last seen ${day(event.lastSeen)}) but no audited call site sends it.` +
-            (plan?.status === "deprecated"
-              ? " It is deprecated in the tracking plan; an older client release may still send it."
-              : plan
-                ? " It is in the tracking plan, so a client outside this audit may send it."
-                : "") +
+            `${code(event.name)} arrived at ${dest} (${count(event.count, "event")}${lastSeen}) but no audited call site sends it.` +
+            (plan ? " It is in the tracking plan, so a client outside this audit may send it." : "") +
             unresolvedNote(ctx),
           fix: sent
             ? `If it is the same event as ${code(sent)} in code, map ${code(sent)} to ${code(event.name)} with a rename_events transform on ${dest}.`
@@ -157,7 +167,7 @@ function destinationRules(ctx: Context, destination: string, events: ObservedEve
       );
     }
 
-    const scope: Scope = { event, dest, calls, ...(plan ? { plan } : {}) };
+    const scope: Scope = { event, destination, dest, calls, thresholds: ctx.thresholds, ...(plan ? { plan } : {}) };
     const seen = new Set<string>();
     for (const property of [...event.properties].sort((a, b) => compareText(a.name, b.name))) {
       seen.add(property.name);
@@ -191,25 +201,33 @@ function sameDestination(a: string, b: string): boolean {
 /** One observed event at one destination, with its plan entry and the calls that send it. */
 interface Scope {
   event: ObservedEvent;
+  destination: string;
+  /** `destination` formatted for messages. */
   dest: string;
   calls: TrackingCall[];
+  thresholds: Thresholds;
   plan?: PlannedEvent;
 }
 
-function typeDrift({ event, dest, calls, plan }: Scope, property: ObservedProperty, def: PlannedProperty | undefined): Finding | undefined {
+function typeDrift(
+  { event, destination, dest, calls, plan, thresholds }: Scope,
+  property: ObservedProperty,
+  def: PlannedProperty | undefined,
+): Finding | undefined {
   const kinds = KINDS.map((k) => [k, property.types[k] ?? 0] as const)
     .filter(([, n]) => n > 0)
     .sort(([a, x], [b, y]) => y - x || KINDS.indexOf(a) - KINDS.indexOf(b));
   const total = kinds.reduce((sum, [, n]) => sum + n, 0);
   if (!total) return undefined;
   const expected = def?.type ?? kinds[0]![0];
-  const offending = kinds.filter(([k, n]) => k !== expected && n >= DRIFT_MIN_EVENTS && n / total >= DRIFT_MIN_SHARE);
+  const offending = kinds.filter(([k, n]) => k !== expected && n >= thresholds.driftMinEvents && n / total >= thresholds.driftMinShare);
   if (!offending.length) return undefined;
   const shown = kinds.map(([k, n]) => `${k} in ${count(n, "event")} (${percent(n / total)})`);
   const prop = code(property.name);
   return finding("observed_property_type_drift", {
     event: event.name,
     property: property.name,
+    destination,
     message: `${prop} on ${code(event.name)} arrives at ${dest} as ${list(shown)}${def?.type ? `; the plan says ${def.type}` : ""}.`,
     fix: def?.type
       ? `Send ${prop} as ${ARTICLE[expected]} from every client, or change its type in the plan.`
@@ -222,7 +240,7 @@ function typeDrift({ event, dest, calls, plan }: Scope, property: ObservedProper
 
 /** A required planned property that arrives missing or null too often. */
 function missingRequired(
-  { event, dest, calls, plan }: Scope,
+  { event, destination, dest, calls, plan, thresholds }: Scope,
   def: PlannedProperty,
   missingRate: number,
   dropsUserIdValues: boolean,
@@ -230,12 +248,13 @@ function missingRequired(
   if (!def.required || !plan) return undefined;
   if (dropsUserIdValues && (!def.type || def.type === "string" || def.type === "number")) return undefined;
   const missing = Math.round(missingRate * event.count);
-  if (missingRate < DRIFT_MIN_SHARE || missing < DRIFT_MIN_EVENTS) return undefined;
+  if (missingRate < thresholds.driftMinShare || missing < thresholds.driftMinEvents) return undefined;
   const name = code(def.name);
   const lacking = calls.filter((c) => !c.properties.some((p) => p.name === def.name));
   return finding("observed_property_type_drift", {
     event: event.name,
     property: def.name,
+    destination,
     message: `${name} is required on ${code(event.name)} but is missing or null in ${percent(missingRate)} of its events at ${dest} (${num(missing)} of ${num(event.count)}).`,
     fix: `Send ${name} with a value from every call site of ${code(plan.name)}; the plan marks it as required.`,
     calls: lacking.length ? lacking : calls,
@@ -255,7 +274,7 @@ function day(timestamp: string): string {
 
 /** " (2026-11-01 to 2026-11-30)": the span the export covers, so a missing rare event can be judged. */
 function observedWindow(events: ObservedEvent[]): string {
-  const first = events.map((e) => e.firstSeen).filter(Boolean).sort(compareText)[0];
-  const last = events.map((e) => e.lastSeen).filter(Boolean).sort(compareText).at(-1);
+  const first = events.flatMap((e) => (e.firstSeen ? [e.firstSeen] : [])).sort(compareText)[0];
+  const last = events.flatMap((e) => (e.lastSeen ? [e.lastSeen] : [])).sort(compareText).at(-1);
   return first && last ? ` (${day(first)} to ${day(last)})` : "";
 }

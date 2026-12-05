@@ -32,7 +32,10 @@ export interface ExtractDiagnostics {
   wrappers: DiscoveredWrapper[];
   /** Configured wrappers that matched no call site, and calls refused by the generic-name guard. */
   unresolvedWrappers: { callee: string; reason: string; location?: SourceLocation }[];
+  /** Problems that may hide calls: unreadable configs, discovery stopped early. */
   warnings: string[];
+  /** For debugging the extractor: how many calls the generic-name guard refused beyond the samples. */
+  notes: string[];
   timings: { listMs: number; indexMs: number; wrappersMs: number; callsMs: number; totalMs: number };
 }
 
@@ -57,6 +60,7 @@ const ConfigSchema = z.object({
         event: z.object({ arg: z.number().int().min(0), property: z.string().min(1).optional() }),
         properties: z.object({ arg: z.number().int().min(0), property: z.string().min(1).optional() }).optional(),
         destinations: z.array(z.string().min(1)).optional(),
+        returnedBy: z.string().min(1).optional(),
       }),
     )
     .default([]),
@@ -97,6 +101,7 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
     wrappers: [],
     unresolvedWrappers: [],
     warnings: [],
+    notes: [],
     timings: { listMs: 0, indexMs: 0, wrappersMs: 0, callsMs: 0, totalMs: 0 },
   };
 
@@ -196,7 +201,7 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
       if (!aliased && !nameRe.test(text)) return;
       const want = (t: Target, name: string): boolean =>
         t.k === "sdk" || callNames.has(name) || (t.k === "ident" && t.bind.k === "import" && importsWrapper(summary, t.bind.source, t.bind.imported));
-      const result = analyzeFile(meta, text, { mode: "calls", want });
+      const result = analyzeFile(meta, text, { mode: "calls", want, handlers: (expression) => nameRe.test(expression) });
       if (!result.ok) {
         diagnostics.failures.push({ repo: meta.repo, file: meta.rel, message: result.error });
         return;
@@ -237,7 +242,7 @@ export async function extractCallsWithDiagnostics(config: AuditConfig): Promise<
       location: locationOf(r.file, r.rec.at),
     });
   if (wrappers.rejected.length > MAX_REJECTION_SAMPLES)
-    diagnostics.warnings.push(`${wrappers.rejected.length - MAX_REJECTION_SAMPLES} more calls refused by the generic-name guard`);
+    diagnostics.notes.push(`${wrappers.rejected.length - MAX_REJECTION_SAMPLES} more calls refused by the generic-name guard`);
   diagnostics.timings.totalMs = Math.round(performance.now() - started);
   return { calls, diagnostics };
 }

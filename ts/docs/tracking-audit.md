@@ -36,8 +36,9 @@ Scanned with a throwaway inventory script over open-source SaaS repos (n8n, Apps
 
 ## Technical decisions
 
-- **Parsing:** `oxc-parser` for JS/TS/JSX/TSX (fast, prebuilt binaries for all major platforms). Vue/Svelte single-file components are handled by extracting their `<script>` blocks first. Other languages (Ruby, Python, C#) come later, behind the same `TrackingCall` contract.
-- **Resolution:** build a per-repo symbol table of exported `const` objects, enums and string constants, then resolve member expressions at call sites. No full type-check, which would be too slow across dozens of repos.
+- **Parsing:** `oxc-parser` for JS/TS/JSX/TSX (fast, prebuilt binaries for all major platforms; the AST comes over raw transfer, a shared buffer, where the platform supports it). Vue/Svelte single-file components are handled by extracting their `<script>` blocks first; event handlers in the markup (`@click`, `v-on:`, Svelte `on:`) that mention a tracking function are kept in place as block statements, so they are analysed in the component's scope at their real line. Other languages (Ruby, Python, C#) come later, behind the same `TrackingCall` contract.
+- **Resolution:** build a per-repo symbol table of exported `const` objects, enums and string constants, then resolve member expressions at call sites. No full type-check, which would be too slow across dozens of repos. Declared types are read where they name the callee: a parameter typed `ReturnType<typeof useCapture>` (directly, through a local alias, or as a member of a destructured object type) is what that factory returns, and `capture: Client["capture"]` is that class's method. Receivers made by a factory are followed to its module (`getServerPosthog().capture`) or, for a local factory, to the class it instantiates.
+- **Conditional names:** `cond ? "A" : "B"` stays `dynamic` (it is not one name), but lists `alternatives` when every branch is known, and the rules treat the call as a call site of each.
 - **Wrapper discovery:** find SDK sink calls (PostHog, Segment/RudderStack, Mixpanel, Amplitude, GA4 `gtag`), take the enclosing function or method, record which parameter feeds the event name, and repeat outward until a fixed point. Declared wrappers in config override discovery.
 - **Observed events:** loaded into the existing DuckDB engine from vendor exports (Mixpanel, Amplitude, PostHog, Segment/RudderStack warehouse tables) and aggregated in SQL into `ObservedEvent[]`.
 - **Same package:** ships inside `engineer-your-data` as MCP tools and an `audit` CLI subcommand, reusing the sandboxed engine.
@@ -49,11 +50,13 @@ The audit is not a separate tool: it is part of the `engineer-your-data` npm pac
 | Surface | Entry point | Notes |
 |---|---|---|
 | CLI | `npx engineer-your-data audit` (`src/cli.ts` dispatches to `runAuditCommand`) | Markdown, JSON or SARIF; exit code 1 on findings at or above `--fail-on` |
-| GitHub Action | `action.yml` at the repo root | Runs the CLI from npm, uploads SARIF, comments on pull requests |
+| GitHub Action | `action.yml` at the repo root | Builds and runs the CLI from the action's own source (or a pinned npm `version`), uploads SARIF, comments on pull requests |
 | MCP tools | `audit_tracking`, `find_tracking_calls` (`src/tools/tracking.ts`) | Paths confined to the server's workspace; session tables can be observed sources |
 | Library | `import { runTrackingAudit, extractCalls, loadPlan, loadObserved, runAudit, toMarkdown, toSarif } from "engineer-your-data"` | The contract types are exported too |
 
-In CLI mode the engine's workspace is the config file's folder, so observed exports must live below it. SARIF paths are written relative to the directory the CLI runs in (the checkout, in the Action), and results without call sites are anchored to the config file, because code scanning rejects an upload with any unlocated result.
+The audit command first ships in the npm package at 0.3.0; 0.2.0 on npm predates it, which is why the Action builds from its own source by default instead of depending on a release.
+
+In CLI mode the engine's workspace is the config file's folder, so observed exports must live below it. SARIF paths are written relative to `--sarif-root`, by default the git checkout around the working directory (the checkout, in the Action), compared through symlinks. Repos, plans and configs outside it get absolute `file:` URIs. Results without call sites point at the planned event's line in the plan, or else at the config file (at the destination's line for data findings), because code scanning rejects an upload with any unlocated result. Input warnings become the run's tool execution notifications.
 
 ## Work breakdown
 

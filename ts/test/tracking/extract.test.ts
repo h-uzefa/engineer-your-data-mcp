@@ -362,6 +362,32 @@ describe("configured wrappers", () => {
     ]);
   });
 
+  it("keep their declared destinations when a suffix match takes its layout from the wrapper the call is bound to", async () => {
+    const r = await extractInline(
+      "suffix-destinations",
+      {
+        app: {
+          "src/telemetry.ts": [
+            `import posthog from "posthog-js";`,
+            `export class Telemetry {`,
+            `  track(event: { name: string }, props?: object) { posthog.capture(event.name, props); }`,
+            `}`,
+            `const EVENTS = { OPENED: { name: "Opened" } } as const;`,
+            `export class Panel {`,
+            `  constructor(private telemetry: Telemetry) {}`,
+            `  open() { this.telemetry.track(EVENTS.OPENED, { from: "menu" }); }`,
+            `}`,
+          ].join("\n"),
+        },
+      },
+      { wrappers: [{ callee: "telemetry.track", event: { arg: 0 }, properties: { arg: 1 }, destinations: ["warehouse"] }] },
+    );
+    // The name comes from discovery (it reads `.name` of the event object); the destinations from the declaration.
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]).toMatchObject({ event: { name: "Opened" }, destinations: ["warehouse"], via: ["Telemetry.track"] });
+    expect(r.calls[0]!.properties.map((p) => p.name)).toEqual(["from"]);
+  });
+
   it("read properties nested under a key of an object argument", async () => {
     const dir = path.join(ws.root, "server-repo");
     await mkdir(dir, { recursive: true });
@@ -669,5 +695,263 @@ describe("repo boundaries", () => {
     await expect(
       extractCalls({ ...config(ws), repos: [{ name: "all", path: ws.root }, { name: "app", path: ws.app }] }),
     ).rejects.toThrow(/overlap/);
+  });
+});
+
+describe("typed callees", () => {
+  // A hook returning a capture function, as in many React apps.
+  const hook = [
+    `import posthog from "posthog-js";`,
+    `export function useCapture() {`,
+    `  return (event: string, properties?: Record<string, unknown>) => posthog.capture(event, properties);`,
+    `}`,
+  ].join("\n");
+
+  it("binds parameters typed as a factory's return, directly, through an alias or a destructured object type", async () => {
+    const r = await extractInline("typed-returntype", {
+      app: {
+        "src/useCapture.ts": hook,
+        "src/direct.ts": [
+          `import type { useCapture } from "./useCapture";`,
+          `export const onDelete = (capture: ReturnType<typeof useCapture>) => capture("item:deleted", { source: "menu" });`,
+        ].join("\n"),
+        "src/alias.ts": [
+          `import type { useCapture } from "./useCapture";`,
+          `type Capture = ReturnType<typeof useCapture>;`,
+          `export function analytics(capture: Capture) { capture("form:abandoned", { ms: 3 }); }`,
+        ].join("\n"),
+        "src/destructured.ts": [
+          `import type { useCapture } from "./useCapture";`,
+          `interface Deps { capture: ReturnType<typeof useCapture>; table: string }`,
+          `export function rowActions({ capture, table }: Deps) { capture("row:copied", { table }); }`,
+          `export function inline({ capture }: { capture: ReturnType<typeof useCapture> }) { capture("row:opened"); }`,
+        ].join("\n"),
+      },
+    });
+    expect(eventNames(r).sort()).toEqual(["form:abandoned", "item:deleted", "row:copied", "row:opened"]);
+    expect(r.calls.every((c) => c.destinations.includes("posthog"))).toBe(true);
+  });
+
+  it("binds a parameter typed as a class's method, `Client[\"capture\"]`, to that method", async () => {
+    const r = await extractInline("typed-method", {
+      app: {
+        "src/ServerPosthog.ts": [
+          `import { PostHog } from "posthog-node";`,
+          `export class ServerPosthog {`,
+          `  private client = new PostHog("key");`,
+          `  capture(message: { distinctId: string; event: string; properties?: object }) { this.client.capture(message); }`,
+          `}`,
+        ].join("\n"),
+        "src/activity.ts": [
+          `import type { ServerPosthog } from "./ServerPosthog";`,
+          `const ACTIVITY = "backend:activity";`,
+          `type Deps = { capture: ServerPosthog["capture"] };`,
+          `export const tracker = ({ capture }: Deps) => (userId: string) => capture({ distinctId: userId, event: ACTIVITY, properties: { userId } });`,
+        ].join("\n"),
+        "src/sdk-typed.ts": [
+          `import type { PostHog } from "posthog-node";`,
+          `export function report(capture: PostHog["capture"]) { capture({ distinctId: "x", event: "sdk:typed" }); }`,
+        ].join("\n"),
+      },
+    });
+    const activity = r.calls.find((c) => c.location.file === "src/activity.ts");
+    expect(activity).toMatchObject({ event: { kind: "reference", name: "backend:activity" }, properties: [{ name: "userId" }] });
+    expect(r.calls.find((c) => c.location.file === "src/sdk-typed.ts")).toMatchObject({ event: { kind: "literal", name: "sdk:typed" }, destinations: ["posthog"] });
+  });
+
+  it("follows the factory a receiver comes from: `getClient().capture(...)` and a local `build()` returning `new Telemetry()`", async () => {
+    const r = await extractInline("receiver-factories", {
+      app: {
+        "src/server.ts": [
+          `import { PostHog } from "posthog-node";`,
+          `export class ServerPosthog {`,
+          `  private client = new PostHog("key");`,
+          `  capture(message: { distinctId: string; event: string; properties?: object }) { this.client.capture(message); }`,
+          `}`,
+          `export const getServerPosthog = () => new ServerPosthog();`,
+        ].join("\n"),
+        "src/share.ts": [
+          `import { getServerPosthog } from "./server";`,
+          `export function shared(userId: string, properties: object) {`,
+          `  getServerPosthog().capture({ distinctId: userId, event: "share:changed", properties });`,
+          `}`,
+          `export function forward(distinctId: string, event: string, properties: object) {`,
+          `  getServerPosthog().capture({ distinctId, event, properties });`,
+          `}`,
+          `forward("u", "share:forwarded", {});`,
+        ].join("\n"),
+        "src/telemetry.ts": [
+          `import { Analytics } from "@segment/analytics-node";`,
+          `const EVENTS = { OPENED: { name: "Workflow opened" } } as const;`,
+          `export class Telemetry {`,
+          `  private client = new Analytics({ writeKey: "k" });`,
+          `  track(event: { name: string } | string, properties?: object) {`,
+          `    this.client.track({ userId: "u", event: typeof event === "string" ? event : event.name, properties });`,
+          `  }`,
+          `}`,
+          `const build = () => { const instance = new Telemetry(); return { instance }; };`,
+          `export function check() {`,
+          `  const { instance } = build();`,
+          `  instance.track(EVENTS.OPENED, { id: 1 });`,
+          `}`,
+        ].join("\n"),
+      },
+    });
+    const byFile = (f: string) => r.calls.filter((c) => c.location.file === f).map((c) => (c.event.kind === "literal" || c.event.kind === "reference" ? c.event.name : c.event.kind));
+    // The forwarding call inside `forward` is a wrapper body, not a call site; its caller is.
+    expect(byFile("src/share.ts").sort()).toEqual(["share:changed", "share:forwarded"]);
+    expect(r.calls.find((c) => c.location.file === "src/share.ts" && c.location.line === 3)!.event).toEqual({ kind: "literal", name: "share:changed" });
+    expect(byFile("src/telemetry.ts")).toEqual(["Workflow opened"]);
+    expect(r.calls.find((c) => c.location.file === "src/telemetry.ts")!.via[0]).toBe("Telemetry.track");
+  });
+});
+
+describe("conditional names, spreads and markup handlers", () => {
+  it("lists every name of a conditional whose branches are all known, and never a partial list", async () => {
+    const r = await extractInline("alternatives", {
+      app: {
+        "src/a.ts": [
+          `import posthog from "posthog-js";`,
+          `const EVENTS = { CREATED: "Item created" } as const;`,
+          `export function save(isNew: boolean, kind: string) {`,
+          `  posthog.capture(isNew ? EVENTS.CREATED : "Item updated");`,
+          `  const event = isNew ? "A" : kind === "x" ? "B" : "C";`,
+          `  posthog.capture(event);`,
+          `  const label = document.title;`,
+          `  posthog.capture(label ?? "Fallback");`,
+          `}`,
+        ].join("\n"),
+      },
+    });
+    expect(r.calls.map((c) => c.event)).toEqual([
+      { kind: "dynamic", expression: 'isNew ? EVENTS.CREATED : "Item updated"', alternatives: ["Item created", "Item updated"] },
+      { kind: "dynamic", expression: "event", alternatives: ["A", "B", "C"] },
+      { kind: "dynamic", expression: 'label ?? "Fallback"' },
+    ]);
+  });
+
+  it("reports a call whose name comes from a spread as dynamic, instead of dropping it", async () => {
+    const r = await extractInline("spread-args", {
+      app: {
+        "src/a.ts": [
+          `import posthog from "posthog-js";`,
+          `export const track = (name: string, props?: object) => posthog.capture(name, props);`,
+          `const args = ["Spread Event", { a: 1 }] as const;`,
+          `track(...args);`,
+          `export const forward = (...rest: [string, object?]) => track(...rest);`,
+          `forward("Rest Event");`,
+        ].join("\n"),
+      },
+    });
+    expect(r.calls.map((c) => [c.callee, c.event.kind, eventNames({ ...r, calls: [c] })[0]])).toEqual([
+      ["track", "dynamic", "...args"],
+      ["forward", "literal", "Rest Event"],
+    ]);
+  });
+
+  it("analyses Vue and Svelte event handlers in the component's scope, at their line in the file", async () => {
+    const r = await extractInline("markup-handlers", {
+      app: {
+        "src/useTelemetry.ts": [
+          `import posthog from "posthog-js";`,
+          `export function useTelemetry() {`,
+          `  return { track(event: string, properties?: object) { posthog.capture(event, properties); } };`,
+          `}`,
+        ].join("\n"),
+        "src/Panel.vue": [
+          `<template>`,
+          `  <button @click="telemetry.track('Panel opened', { from: 'header' })">Open</button>`,
+          `  <button v-on:click.prevent="busy = true; telemetry.track(busy ? 'Saved' : 'Discarded')">Save</button>`,
+          `  <a @click="unrelated('x')" :title="telemetry.track">x</a>`,
+          `  <i @click="telemetry.track(((">broken</i>`,
+          `</template>`,
+          `<script setup lang="ts">`,
+          `import { useTelemetry } from "./useTelemetry";`,
+          `const telemetry = useTelemetry();`,
+          `let busy = false;`,
+          `</script>`,
+          `<style>.a { color: red; } @media (x) {}</style>`,
+        ].join("\n"),
+        "src/Only.vue": `<template>\n  <b @click="$telemetry.track('Template only')">b</b>\n</template>\n`,
+        "src/Card.svelte": [
+          `<script>`,
+          `  import posthog from "posthog-js";`,
+          `</script>`,
+          `<button on:click={() => posthog.capture("Card clicked", { n: { deep: 1 } })}>x</button>`,
+        ].join("\n"),
+      },
+    });
+    const at = (c: TrackingCall) => `${c.location.file}:${c.location.line}:${c.location.column}`;
+    expect(r.calls.map((c) => [at(c), eventNames({ ...r, calls: [c] })[0]])).toEqual([
+      ["src/Card.svelte:4:25", "Card clicked"],
+      // A component without a script: `$telemetry` is a global property, recognised by its name.
+      ["src/Only.vue:2:14", "Template only"],
+      ["src/Panel.vue:2:19", "Panel opened"],
+      ["src/Panel.vue:3:44", "busy ? 'Saved' : 'Discarded'"],
+    ]);
+    expect(r.calls[2]!.properties).toEqual([{ name: "from", valueKind: "string", literal: "header" }]);
+    expect(r.diagnostics.failures).toEqual([]);
+  });
+});
+
+describe("declared wrappers with one-word callees", () => {
+  const app = {
+    "src/useCapture.ts": [
+      `import posthog from "posthog-js";`,
+      `export function useCapture() {`,
+      `  const capture = (event: string, properties?: object) => posthog.capture(event, properties);`,
+      `  return capture;`,
+      `}`,
+    ].join("\n"),
+    "src/Page.tsx": [
+      `import { useCapture } from "./useCapture";`,
+      `export function Page() {`,
+      `  const capture = useCapture();`,
+      `  capture("page:opened", { tab: "a" });`,
+      `  return null;`,
+      `}`,
+    ].join("\n"),
+    "src/__tests__/harness.ts": [
+      `const recorded: string[] = [];`,
+      `function capture(fn: string, opts: { query: string }) { recorded.push(fn + opts.query); }`,
+      `export const mock = { query: (opts: { query: string }) => capture("queryClickhouse", opts) };`,
+    ].join("\n"),
+    "src/server.ts": [
+      `import { PostHog } from "posthog-node";`,
+      `const client = new PostHog("key");`,
+      `export const getClient = () => client;`,
+      `export function shared(userId: string) {`,
+      `  getClient().capture({ distinctId: userId, event: "share:changed" });`,
+      `}`,
+    ].join("\n"),
+  };
+
+  it("leave out calls bound to a readable function that sends nothing, when wrappers of that name exist", async () => {
+    const r = await extractInline("bare-declared", { app }, { includeTests: true, wrappers: [{ callee: "capture", event: { arg: 0 }, properties: { arg: 1 } }] });
+    expect(eventNames(r).sort()).toEqual(["page:opened", "share:changed"]);
+    // The method call keeps posthog-node's object form instead of the declared `capture(name, props)`.
+    expect(r.calls.find((c) => c.location.file === "src/server.ts")!.event).toEqual({ kind: "literal", name: "share:changed" });
+  });
+
+  it("count a call discovery reads as a match, so only misspelt callees are reported as matching nothing", async () => {
+    const r = await extractInline("bare-hits", { app: { "src/server.ts": app["src/server.ts"] } }, {
+      wrappers: [
+        { callee: "capture", event: { arg: 0 } },
+        { callee: "captur", event: { arg: 0 } },
+      ],
+    });
+    // `getClient().capture(...)` is read by discovery (posthog-node's object form), but it is still the declared callee.
+    expect(r.calls.map((c) => c.event)).toEqual([{ kind: "literal", name: "share:changed" }]);
+    expect(r.diagnostics.unresolvedWrappers.map((w) => w.callee)).toEqual(["captur"]);
+  });
+
+  it("match only calls of the function a factory returns with returnedBy", async () => {
+    const declared = (returnedBy: string) =>
+      extractInline(`returned-by-${returnedBy}`, { app }, { includeTests: true, wrappers: [{ callee: "capture", event: { arg: 0 }, returnedBy, destinations: ["custom"] }] });
+    const r = await declared("useCapture");
+    expect(r.calls.find((c) => c.location.file === "src/Page.tsx")).toMatchObject({ via: ["capture"], destinations: ["custom"] });
+    // Another factory: the declaration doesn't apply, and discovery still finds the call on its own.
+    const other = await declared("useOther");
+    expect(other.calls.find((c) => c.location.file === "src/Page.tsx")!.destinations).toEqual(["posthog"]);
   });
 });

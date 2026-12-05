@@ -1,6 +1,6 @@
 {
   "name": "engineer-your-data",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "MCP server that gives AI assistants a sandboxed local DuckDB engine for data profiling, quality checks, SQL transformation and charts.",
   "keywords": [
     "mcp",
@@ -36,8 +36,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "prepublishOnly": "npm run build && npm test"
   },

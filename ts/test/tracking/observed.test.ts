@@ -280,9 +280,10 @@ describe("timestamps", () => {
       SpacedOffset: "2024-01-01T08:00:00.000Z",
       SpacedZulu: "2024-01-01T10:00:00.000Z",
       Naive: "2024-01-01T10:00:00.000Z",
-      // Not a time zone: reported as unreadable rather than read as year 2024.
-      BeforeChrist: "",
+      // Not a time zone: reported as unreadable rather than read as year 2024, and left out.
+      BeforeChrist: undefined,
     });
+    expect(events.find((e) => e.name === "BeforeChrist")).not.toHaveProperty("lastSeen");
     expect(warnings).toEqual([
       "'exports/zones.ndjson' (segment): 1 event has a missing or unreadable timestamp in 'timestamp'; first/last seen ignore it.",
     ]);

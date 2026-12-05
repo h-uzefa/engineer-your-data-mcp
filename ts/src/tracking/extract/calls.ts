@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { EventNameRef, PropertyRef, SourceLocation, TrackingCall, ValueKind } from "../types.js";
 import type { Project } from "./symbols.js";
 import { position, unwrapLocal, type CallRecord, type FileSummary, type Val } from "./values.js";
+import { objectKey } from "./analyze.js";
 import { isParamFlow, type CallSpec, type Wrappers } from "./wrappers.js";
 
 const MAX_EXPRESSION = 200;
@@ -28,8 +29,15 @@ export function buildCall(
   rec: CallRecord,
   spec: CallSpec,
 ): TrackingCall | undefined {
-  const ev = wrappers.valueAt(file, rec.args, spec.event);
-  if (!ev || isParamFlow(ev)) return undefined;
+  let ev = wrappers.valueAt(file, rec.args, spec.event);
+  // An event object, `track({ name: "X", ... })` for a wrapper reading `.name`: the name is that key. When the
+  // key holds a parameter (`capture({ distinctId, event, properties })` in a wrapper), the call only forwards it.
+  const obj = ev && unwrapLocal(ev);
+  const key = obj?.k === "obj" ? spec.event.nameKeys?.find((k) => objectKey(obj, k) !== undefined) : undefined;
+  const named = obj?.k === "obj" && key !== undefined ? objectKey(obj, key) : undefined;
+  if (!ev || isParamFlow(named ?? ev)) return undefined;
+  // Written in place, the name is what the key holds; a constant event definition stays a reference.
+  if (ev.k === "obj" && named) ev = named;
   const text = (v: Val) => collapse(source.slice(v.s, v.e));
   const event = eventName(project, file, ev, spec.event.nameKeys ?? [], text);
 
@@ -85,7 +93,29 @@ function eventName(project: Project, file: FileSummary, val: Val, nameKeys: stri
       : { kind: "reference", expression };
   }
   if (u.k === "unres" || u.k === "this") return { kind: "reference", expression };
-  return { kind: "dynamic", expression };
+  const alternatives = alternativeNames(project, file, u);
+  return alternatives ? { kind: "dynamic", expression, alternatives } : { kind: "dynamic", expression };
+}
+
+/**
+ * Every name a conditional can send, when each branch is a string or a constant
+ * (`isNew ? "Created" : "Updated"`, nested ternaries, `a ?? "Fallback"` only if `a`
+ * is a constant too). Undefined when any branch is unknown: never a partial list.
+ */
+function alternativeNames(project: Project, file: FileSummary, val: Val): string[] | undefined {
+  if (val.k !== "alt") return undefined;
+  const names = new Set<string>();
+  const visit = (v: Val, depth: number): boolean => {
+    const u = unwrapLocal(v);
+    if (depth > 8) return false;
+    if (u.k === "alt") return u.options.every((o) => visit(o, depth + 1));
+    const resolved = u.k === "str" ? u.v : project.stringOf(file, u)?.value;
+    if (resolved === undefined) return false;
+    names.add(resolved);
+    return true;
+  };
+  if (!visit(val, 0) || names.size < 2) return undefined;
+  return [...names].sort();
 }
 
 function resolveName(project: Project, file: FileSummary, val: Val, nameKeys: string[]) {

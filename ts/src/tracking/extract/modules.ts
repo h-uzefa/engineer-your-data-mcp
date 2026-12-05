@@ -41,7 +41,12 @@ const DIST_DIR = /^(\.\/)?(dist|build|lib|out|esm|cjs)\//;
  */
 export class ModuleResolver {
   private readonly files: Set<string>;
-  private readonly byBasename = new Map<string, string[]>();
+  /** Files by base name without extension, each with its path minus the extension (compared by suffix). */
+  private readonly byBasename = new Map<string, { file: string; stem: string }[]>();
+  /** `index` files by the name of their folder: `a/b` can only be `.../a/b/index.*`. */
+  private readonly indexByDir = new Map<string, { file: string; stem: string }[]>();
+  /** `bySuffix` results per repo root and cleaned specifier: they don't depend on the importing folder. */
+  private readonly suffixCache = new Map<string, string | null>();
   private readonly packages = new Map<string, Package>();
   private readonly configs = new Map<string, CompilerPaths>();
   private readonly nearestConfig = new Map<string, CompilerPaths | null>();
@@ -54,9 +59,16 @@ export class ModuleResolver {
     this.files = new Set(files);
     for (const f of this.files) {
       const base = path.basename(f).replace(/\.[^.]+$/, "");
+      const entry = { file: f, stem: f.replace(/\.[^./\\]+$/, "") };
       const list = this.byBasename.get(base);
-      if (list) list.push(f);
-      else this.byBasename.set(base, [f]);
+      if (list) list.push(entry);
+      else this.byBasename.set(base, [entry]);
+      if (base === "index") {
+        const dir = path.basename(path.dirname(f));
+        const inDir = this.indexByDir.get(dir);
+        if (inDir) inDir.push(entry);
+        else this.indexByDir.set(dir, [entry]);
+      }
     }
   }
 
@@ -147,17 +159,22 @@ export class ModuleResolver {
     const ext = path.extname(clean);
     if (SOURCE_EXTENSIONS.includes(ext)) clean = clean.slice(0, -ext.length);
     const root = this.roots.find((r) => fromFile.startsWith(r + path.sep));
+    const key = `${root ?? ""}\0${clean}`;
+    const cached = this.suffixCache.get(key);
+    if (cached !== undefined) return cached ?? undefined;
     const tail = `${path.sep}${clean.split("/").join(path.sep)}`;
     const matches = new Set<string>();
-    const consider = (list: string[] | undefined, suffix: string) => {
-      for (const f of list ?? []) {
-        if (root && !f.startsWith(root + path.sep)) continue;
-        if (f.replace(/\.[^./\\]+$/, "").endsWith(suffix)) matches.add(f);
+    const consider = (list: { file: string; stem: string }[] | undefined, suffix: string) => {
+      for (const { file, stem } of list ?? []) {
+        if (root && !file.startsWith(root + path.sep)) continue;
+        if (stem.endsWith(suffix)) matches.add(file);
       }
     };
     consider(this.byBasename.get(path.basename(clean)), tail);
-    if (!matches.size) consider(this.byBasename.get("index"), `${tail}${path.sep}index`);
-    return matches.size === 1 ? [...matches][0] : undefined;
+    if (!matches.size) consider(this.indexByDir.get(path.basename(clean)), `${tail}${path.sep}index`);
+    const found = matches.size === 1 ? [...matches][0]! : undefined;
+    this.suffixCache.set(key, found ?? null);
+    return found;
   }
 
   private probe(base: string): string | undefined {

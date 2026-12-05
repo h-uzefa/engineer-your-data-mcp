@@ -74,18 +74,76 @@ function namingRules(ctx: Context): Finding[] {
 }
 
 /**
+ * Calls by event name within each repo group (`repos[].group`), so unrelated
+ * products audited together are never compared with each other. Groups and
+ * names are sorted.
+ */
+function byGroup(ctx: Context): [string, Map<string, TrackingCall[]>][] {
+  const groups = new Map<string, Map<string, TrackingCall[]>>();
+  for (const [name, calls] of ctx.byName) {
+    for (const call of calls) {
+      const group = ctx.groupOf(call.location.repo);
+      let names = groups.get(group);
+      if (!names) groups.set(group, (names = new Map()));
+      const list = names.get(name);
+      if (list) list.push(call);
+      else names.set(name, [call]);
+    }
+  }
+  return [...groups].sort(([a], [b]) => compareText(a, b));
+}
+
+/**
  * Names that differ only in case, spacing or punctuation, or by a small typo,
- * grouped across all repos (one finding per group, not per pair).
+ * grouped across the repos of each repo group (one finding per set of names,
+ * not per pair).
  *
  * Names with the same key always group. Typo links only merge two groups when
  * every name in one is a typo away from every name in the other, so chains
  * (A~B, B~C, C~D…) never snowball into one meaningless group.
  */
 function nearDuplicateRules(ctx: Context): Finding[] {
-  const names = [...ctx.byName.keys()].filter((n) => !isReserved(n) && nameKey(n));
+  const groups = byGroup(ctx);
+  const sets = groups.flatMap(([group, byName]) => nearDuplicates(ctx, byName).map((set) => ({ ...set, group })));
+  sets.sort((a, b) => b.total - a.total || compareText(a.variants[0]!, b.variants[0]!) || compareText(a.group, b.group));
+  const named = groups.length > 1;
+  const findings = sets.slice(0, MAX_NEAR_DUPLICATE_GROUPS).map(({ variants, byName, group }) => {
+    const calls = (name: string) => byName.get(name)!.length;
+    const [keep, ...rename] = variants as [string, ...string[]];
+    const exact = new Set(variants.map(nameKey)).size === 1;
+    const why = exact ? "differ only in case, spacing or punctuation" : "differ by a small edit";
+    const shown = variants.map((n) => `${code(n)} (${count(calls(n), "call site")})`);
+    const reason = ctx.plan?.has(keep)
+      ? " (the planned name)"
+      : calls(keep) > calls(rename[0]!)
+        ? " (the name with the most call sites)"
+        : "";
+    const where = named ? ` in repo group ${code(group || "(no group)")}` : "";
+    return finding("near_duplicate_names", {
+      event: keep,
+      message: `${list(shown, 6)} ${why}${where}, so one event is likely tracked under ${num(variants.length)} names.`,
+      fix: `Use ${code(keep)} everywhere${reason} and rename ${list(rename.map(code))}, unless they really are different events.`,
+      calls: rename.flatMap((n) => byName.get(n)!),
+    });
+  });
+  const hidden = sets.length - findings.length;
+  if (hidden > 0) {
+    findings.push(
+      finding("near_duplicate_names", {
+        message: `${count(hidden, "more group")} of near-duplicate names ${hidden === 1 ? "is" : "are"} not listed; only the ${num(MAX_NEAR_DUPLICATE_GROUPS)} groups with the most call sites are.`,
+        fix: "Resolve the listed groups, then run the audit again to see the rest.",
+      }),
+    );
+  }
+  return findings;
+}
+
+/** Sets of near-duplicate names among `byName`, each with its variants ordered keep-first. */
+function nearDuplicates(ctx: Context, byName: Map<string, TrackingCall[]>): { variants: string[]; total: number; byName: Map<string, TrackingCall[]> }[] {
+  const names = [...byName.keys()].filter((n) => !isReserved(n) && nameKey(n));
   const byKey = groupBy(names, nameKey);
   const keys = [...byKey.keys()].sort(compareText);
-  const index = new NameIndex(names);
+  const index = new NameIndex(names, ctx.thresholds.typoMinLength);
   const pair = (a: string, b: string) => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
   const linked = new Set<string>();
   const links: [string, string][] = [];
@@ -106,8 +164,8 @@ function nearDuplicateRules(ctx: Context): Finding[] {
     for (const k of merged) clusterOf.set(k, merged);
   }
 
-  const calls = (name: string) => ctx.byName.get(name)!.length;
-  const groups = [...new Set(clusterOf.values())]
+  const calls = (name: string) => byName.get(name)!.length;
+  return [...new Set(clusterOf.values())]
     .map((cluster) => cluster.flatMap((k) => byKey.get(k)!))
     .filter((members) => members.length > 1)
     .map((members) => {
@@ -115,37 +173,8 @@ function nearDuplicateRules(ctx: Context): Finding[] {
       const variants = [...members].sort(
         (a, b) => Number(ctx.plan?.has(b) ?? 0) - Number(ctx.plan?.has(a) ?? 0) || calls(b) - calls(a) || compareText(a, b),
       );
-      return { variants, total: members.reduce((sum, n) => sum + calls(n), 0) };
-    })
-    .sort((a, b) => b.total - a.total || compareText(a.variants[0]!, b.variants[0]!));
-
-  const findings = groups.slice(0, MAX_NEAR_DUPLICATE_GROUPS).map(({ variants }) => {
-    const [keep, ...rename] = variants as [string, ...string[]];
-    const exact = new Set(variants.map(nameKey)).size === 1;
-    const why = exact ? "differ only in case, spacing or punctuation" : "differ by a small edit";
-    const shown = variants.map((n) => `${code(n)} (${count(calls(n), "call site")})`);
-    const reason = ctx.plan?.has(keep)
-      ? " (the planned name)"
-      : calls(keep) > calls(rename[0]!)
-        ? " (the name with the most call sites)"
-        : "";
-    return finding("near_duplicate_names", {
-      event: keep,
-      message: `${list(shown, 6)} ${why}, so one event is likely tracked under ${num(variants.length)} names.`,
-      fix: `Use ${code(keep)} everywhere${reason} and rename ${list(rename.map(code))}, unless they really are different events.`,
-      calls: rename.flatMap((n) => ctx.byName.get(n)!),
+      return { variants, total: members.reduce((sum, n) => sum + calls(n), 0), byName };
     });
-  });
-  const hidden = groups.length - findings.length;
-  if (hidden > 0) {
-    findings.push(
-      finding("near_duplicate_names", {
-        message: `${count(hidden, "more group")} of near-duplicate names ${hidden === 1 ? "is" : "are"} not listed; only the ${num(MAX_NEAR_DUPLICATE_GROUPS)} groups with the most call sites are.`,
-        fix: "Resolve the listed groups, then run the audit again to see the rest.",
-      }),
-    );
-  }
-  return findings;
 }
 
 /**
@@ -155,7 +184,8 @@ function nearDuplicateRules(ctx: Context): Finding[] {
  */
 function inconsistentPropertyRules(ctx: Context): Finding[] {
   const findings: Finding[] = [];
-  for (const [name, calls] of ctx.byName) {
+  const pairs = byGroup(ctx).flatMap(([, byName]) => [...byName]);
+  for (const [name, calls] of pairs.sort(([a], [b]) => compareText(a, b))) {
     if (ctx.plan?.has(name)) continue;
     const closed = calls.filter((c) => !c.propertiesOpen);
     if (closed.length < 2) continue;

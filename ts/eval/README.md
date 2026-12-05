@@ -23,7 +23,7 @@ EYD_CORPUS=~/eyd-corpus node eval/run.mjs --json /tmp/eyd-eval.json
 It prints one row per repo and a `TOTAL` row with these columns (defined under [Metrics](#metrics)):
 
 ```
-repo  files  golden  extracted  matched  recall  precision  names  resolved  kinds  props R  props P  seconds
+repo  files  golden  extracted  matched  recall  precision  names  resolved  bounded  kinds  props R  props P  seconds
 ```
 
 | Option | |
@@ -47,6 +47,7 @@ Only files listed in a golden file are scored; calls the extractor finds elsewhe
 | precision | matched extracted calls / extracted calls in scored files (look-alike files count) |
 | names (`name_accuracy`) | resolved name equals the golden name / matched calls whose golden name is known |
 | resolved (`resolution_rate`) | matched calls with a resolved name / matched calls |
+| bounded (`bounded_rate`) | matched calls with a resolved name, or a conditional with its complete list of `alternatives` / matched calls |
 | kinds (`kind_accuracy`) | event kind (`literal`, `reference`, `template`, `dynamic`) equals the golden kind / matched calls |
 | props R / props P | property keys found on both sides, over golden keys / over extracted keys, across matched calls |
 
