@@ -109,6 +109,7 @@ const configSchema = z.strictObject({
         properties: z.strictObject({ arg: argIndex, property: name.optional() }).optional(),
         destinations: z.array(name).optional(),
         returnedBy: name.optional(),
+        repos: z.array(name).min(1, "list at least one repo name, or leave repos out to apply the wrapper to every repo").optional(),
       }),
     )
     .default([]),
@@ -201,6 +202,19 @@ export async function loadConfig(file: string, options: LoadConfigOptions = {}):
       ...(repo.group && { group: repo.group }),
       ...(repo.naming && { naming: repo.naming }),
     });
+  }
+
+  // By the names repos end up with, given or taken from their folder, as findings show them.
+  const repoNames = repos.map((r) => r.name);
+  for (const [i, wrapper] of input.wrappers.entries()) {
+    for (const [j, repoName] of (wrapper.repos ?? []).entries()) {
+      if (repoNames.includes(repoName)) continue;
+      const suggestion = didYouMean(repoName, repoNames);
+      problems.push(
+        `wrappers[${i}].repos[${j}]: '${repoName}' is not the name of a repo in this config (${repoNames.join(", ")})` +
+          `${suggestion ? `; did you mean '${suggestion}'?` : ""}`,
+      );
+    }
   }
 
   let plan: AuditConfig["plan"];
@@ -416,6 +430,7 @@ repos:
 #   - callee: trackEvent           # trackEvent({ type: "Signed Up", plan: "pro" })
 #     event: { arg: 0, property: type }
 #     destinations: [posthog]      # Where its events go, if not every destination.
+#     repos: [web]                 # Only in these repos (by name), if not every repo.
 #   - callee: captureServerEvent   # captureServerEvent({ event: "Signed Up", properties: { plan } })
 #     event: { arg: 0, property: event }
 #     properties: { arg: 0, property: properties }
@@ -448,6 +463,8 @@ repos:
 #     format: generic              # One row per event; name the columns:
 #     source: exports/events.parquet
 #     columns: { event: event_name, timestamp: sent_at, properties: props }
+#     # Leave properties out when each property is a column of its own:
+#     # every column besides the event and timestamp is then a property.
 
 # Rewrites a destination applies before storing events, so the differences
 # they cause aren't reported as drift.

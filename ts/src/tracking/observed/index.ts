@@ -5,7 +5,7 @@ import { log } from "../../log.js";
 import type { ObservedEvent, ObservedSource, ValueKind } from "../types.js";
 import { aggregate, type Aggregated, type EventAggregate, type PropertyAggregate } from "./aggregate.js";
 import { layoutFor, type Layout } from "./formats.js";
-import { openSource } from "./source.js";
+import { openSource, type Relation } from "./source.js";
 
 export { VENDOR_LAYOUTS, type Layout, type VendorFormat } from "./formats.js";
 
@@ -71,8 +71,9 @@ export async function loadObservedWithWarnings(engine: DataEngine, sources: read
     const layout = layoutFor(source);
     const label = `'${source.source}' (${source.destination})`;
     let result: Aggregated;
+    let relation: Relation;
     try {
-      const relation = await openSource(engine, source.source, layout, source.format !== "generic");
+      relation = await openSource(engine, source.source, layout, source.format !== "generic");
       result = await aggregate(engine, relation, layout, {
         events: MAX_EVENTS_PER_SOURCE,
         properties: MAX_PROPERTIES_PER_EVENT,
@@ -82,7 +83,7 @@ export async function loadObservedWithWarnings(engine: DataEngine, sources: read
     } catch (err) {
       throw withSource(err, label);
     }
-    warnings.push(...sourceWarnings(result, label, layout));
+    warnings.push(...fieldWarnings(relation, label, layout), ...sourceWarnings(result, label, layout));
     for (const event of result.events) {
       const key = JSON.stringify([source.destination, event.name]);
       const existing = merged.get(key);
@@ -176,6 +177,30 @@ function sourceWarnings(result: Aggregated, label: string, layout: Layout): stri
     );
   }
   return warnings;
+}
+
+/** Columns listed by name in a warning before the rest are counted. */
+const LISTED_FIELDS = 10;
+
+/**
+ * What a generic source's columns mean for its properties: columns it has but doesn't read because
+ * `columns.properties` names one column of properties, or no column to read properties from at all.
+ */
+function fieldWarnings(relation: Relation, label: string, layout: Layout): string[] {
+  const { unread } = relation;
+  const eventAndTime = `'${layout.event}' and '${"field" in layout.timestamp ? layout.timestamp.field : layout.timestamp.property}'`;
+  if (layout.otherFieldsAreProperties) {
+    return relation.otherFields ? [] : [`${label}: has no columns besides ${eventAndTime}, so no properties are reported.`];
+  }
+  if (!layout.properties || !unread?.names.length) return [];
+  const { names, sampled } = unread;
+  const shown = names.slice(0, LISTED_FIELDS).map((n) => `'${n}'`).join(", ");
+  const more = names.length > LISTED_FIELDS ? ` and ${names.length - LISTED_FIELDS} more` : "";
+  return [
+    `${label}: columns.properties is '${layout.properties}', so ${names.length === 1 ? "1 other column is" : `${names.length} other columns are`} not read` +
+      `${sampled ? ` (seen in the first ${sampled.toLocaleString("en")} records)` : ""}: ${shown}${more}. ` +
+      `To read every column besides ${eventAndTime} as a property, leave columns.properties out.`,
+  ];
 }
 
 /** "1 event has" / "3 events have". */

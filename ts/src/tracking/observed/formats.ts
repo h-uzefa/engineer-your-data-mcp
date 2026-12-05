@@ -10,6 +10,11 @@ export interface Layout {
   timestamp: { field: string } | { property: string };
   /** Field with the event properties: a JSON object, a JSON-encoded string, a struct or a map. */
   properties?: string;
+  /**
+   * Without a properties field, every field other than the event and the timestamp is a property: each
+   * column of a warehouse-style table (a CSV, Parquet file or session table) or top-level key of a JSON record.
+   */
+  otherFieldsAreProperties?: boolean;
   /** Only records where `field` equals `value` are track calls. */
   trackOnly?: { field: string; value: string };
   /** Identity calls the vendor stores as events. They come from identify/alias APIs, never from track calls. */
@@ -27,7 +32,7 @@ export interface Layout {
  * | amplitude | `$*` (revenue: `$price`, `$revenue`, ...), `[Amplitude] *`  | $identify, $groupidentify                                          |
  * | posthog   | `$*`, `distinct_id`, `token`                                | $identify, $groupidentify, $create_alias, $merge_dangerously, $set |
  * | segment   | none                                                        | not stored as track calls; only `type: "track"` is read            |
- * | generic   | none                                                        | none                                                               |
+ * | generic   | none; without `columns.properties`, the event and timestamp | none                                                               |
  *
  * Only event-level properties are read: Amplitude `user_properties` and
  * top-level system fields (`device_id`, `os_name`, ...), Segment
@@ -77,12 +82,22 @@ export const VENDOR_LAYOUTS: Readonly<Record<VendorFormat, Layout>> = {
 export function layoutFor(source: ObservedSource): Layout {
   if (source.format !== "generic") return VENDOR_LAYOUTS[source.format];
   const columns = source.columns!;
+  if (columns.properties) {
+    return {
+      event: columns.event,
+      timestamp: { field: columns.timestamp },
+      properties: columns.properties,
+      identityEvents: [],
+      internal: { names: [], prefixes: [] },
+    };
+  }
   return {
     event: columns.event,
     timestamp: { field: columns.timestamp },
-    ...(columns.properties ? { properties: columns.properties } : {}),
+    otherFieldsAreProperties: true,
     identityEvents: [],
-    internal: { names: [], prefixes: [] },
+    // A JSON record's own name and time are keys like the properties; they are not properties.
+    internal: { names: [columns.event, columns.timestamp], prefixes: [] },
   };
 }
 

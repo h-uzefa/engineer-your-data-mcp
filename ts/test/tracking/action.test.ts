@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,13 +11,17 @@ import { sarifProblems } from "./fixtures/report/sarif-check.js";
 /**
  * Runs the shell steps of the composite GitHub Action (../../../action.yml)
  * locally, the way the runner does (`bash --noprofile --norc -eo pipefail`),
- * with the runner's files and variables faked and `gh`/`npx` stubbed. The
+ * with the runner's files and variables faked and `gh`/`npm` stubbed. The
  * steps that `uses:` other actions (setup-node, upload-sarif) are GitHub's
  * and are not run here. Needs bash and the built CLI (`npm run build`).
  */
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const CLI = path.join(ROOT, "ts", "dist", "cli.js");
 const runnable = process.platform !== "win32" && existsSync(CLI);
+/** Absolute, so a step can be run with a PATH that leaves out a tool (gh, node). */
+const BASH = runnable ? spawnSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim() : "bash";
+/** What the "Find the audit CLI" step hands the later steps when the action runs from its own source. */
+const SOURCE_CLI = { CLI, CLI_LABEL: "the action's source" };
 
 interface Step {
   name?: string;
@@ -72,7 +76,7 @@ async function runner(files: Record<string, string>) {
   await writeFile(output, "");
   await writeFile(summary, "");
   const exec = (run: string, env: Record<string, string>) => {
-    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
+    const result = spawnSync(BASH, ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
       cwd: workspace,
       encoding: "utf8",
       env: {
@@ -96,10 +100,17 @@ async function runner(files: Record<string, string>) {
         .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
     );
   const stub = async (name: string, body: string) => {
-    await writeFile(path.join(bin, name), `#!/usr/bin/env bash\n${body}\n`);
+    await writeFile(path.join(bin, name), `#!${BASH}\n${body}\n`);
     await chmod(path.join(bin, name), 0o755);
   };
-  return { dir, workspace, exec, outputs, stub, summary };
+  return { dir, workspace, temp, bin, exec, outputs, stub, summary };
+}
+
+/** A stand-in for an older release's CLI: `audit --help` without --baseline, and otherwise the MCP server, which exits 0 on EOF. */
+async function oldCli(dir: string): Promise<string> {
+  const file = path.join(dir, "old-cli.js");
+  await writeFile(file, `if (process.argv.includes("--help")) console.log("Usage: engineer-your-data audit [--config <file>]");\n`);
+  return file;
 }
 
 const APP = {
@@ -118,7 +129,7 @@ const APP = {
 describe.runIf(runnable)("GitHub Action steps", () => {
   it("runs the audit from the action's source, writes both reports and the step summary, and fails on errors", async () => {
     const r = await runner(APP);
-    const result = r.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", VERSION: "" });
+    const result = r.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", ...SOURCE_CLI });
     expect(result, result.stderr).toMatchObject({ code: 0 });
     const out = await r.outputs();
     // property_type_mismatch (plan is a number) is an error, so the audit exits 1 and the last step fails the job.
@@ -143,9 +154,9 @@ describe.runIf(runnable)("GitHub Action steps", () => {
 
   it("stops with exit code 2 and says why when an npm version runs without writing a report", async () => {
     const r = await runner(APP);
-    // What npx does for a version without the audit command: start the MCP server, which exits 0 on EOF.
-    await r.stub("npx", "exit 0");
-    const result = r.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", VERSION: "0.2.0" });
+    // A version without the audit command starts the MCP server, which exits 0 on EOF.
+    const CLI_LABEL = "engineer-your-data@0.2.0 from npm";
+    const result = r.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", CLI: await oldCli(r.dir), CLI_LABEL });
     expect(result.code).toBe(2);
     expect(result.stdout).toContain("::error title=Tracking audit::The audit from engineer-your-data@0.2.0 from npm exited with code 0 without writing a report");
     expect((await r.outputs())["exit-code"]).toBe("2");
@@ -153,49 +164,135 @@ describe.runIf(runnable)("GitHub Action steps", () => {
 
   it("warns with an annotation when no tracking call was found, which is not a clean pass", async () => {
     const r = await runner({ "tracking.config.yaml": "repos: [{ path: app }]\n", "app/README.md": "# no code\n" });
-    const result = r.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", VERSION: "" });
+    const result = r.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", ...SOURCE_CLI });
     expect(result, result.stderr).toMatchObject({ code: 0 });
     expect((await r.outputs())["exit-code"]).toBe("0");
     expect(result.stdout).toContain("::warning title=Tracking audit::No tracking calls were found in the audited code, so nothing in code was checked.");
     expect(result.stderr).toContain("this is not a clean pass");
     const quiet = await runner(APP);
-    expect(quiet.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", VERSION: "" }).stdout).not.toContain("::warning");
+    expect(quiet.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", ...SOURCE_CLI }).stdout).not.toContain("::warning");
   });
 
   it("exits 2 with the CLI's message when the config is invalid", async () => {
     const r = await runner({ "tracking.config.yaml": "repos: []\n" });
-    const result = r.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", VERSION: "" });
+    const result = r.exec(script("Run the tracking audit"), { CONFIG: "tracking.config.yaml", FAIL_ON: "error", ...SOURCE_CLI });
     expect(result.code).toBe(2);
     expect(result.stderr).toContain("repos: list at least one repo to scan");
     expect(result.stdout).toContain("::error title=Tracking audit::The audit could not run (exit code 2)");
   });
 
+  /** A report with `findings` new findings, as the comment step finds it: Markdown and JSON side by side. */
+  async function reports(r: Awaited<ReturnType<typeof runner>>, findings: number, markdown = "## Tracking audit\n\nSome findings.\n") {
+    const report = path.join(r.dir, "report.md");
+    await writeFile(report, markdown);
+    const json = path.join(r.dir, "report.json");
+    await writeFile(json, JSON.stringify({ findings: Array.from({ length: findings }, (_, i) => ({ rule: "unplanned_event", event: `E${i}` })) }));
+    return { REPORT: report, JSON_REPORT: json };
+  }
+
+  /** A gh that logs its arguments, lists the comment ids in GH_IDS, and fails the requests whose method is in GH_FAIL with a 403. */
+  async function fakeGh(r: Awaited<ReturnType<typeof runner>>) {
+    const log = path.join(r.dir, "gh.log");
+    await r.stub(
+      "gh",
+      [
+        `printf '%s\\n' "$*" >> "${log}"`,
+        `if [[ " $* " == *" --paginate "* ]]; then`,
+        `  if [[ "$GH_FAIL" == *LIST* ]]; then echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; fi`,
+        `  printf '%s' "$GH_IDS"; exit 0`,
+        `fi`,
+        `for m in POST PATCH; do`,
+        `  if [[ " $* " == *" --method $m "* && "$GH_FAIL" == *$m* ]]; then echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; fi`,
+        `done`,
+      ].join("\n"),
+    );
+    return { calls: async () => (existsSync(log) ? (await readFile(log, "utf8")).trim().split("\n") : []) };
+  }
+
+  const PR_ENV = { REPO: "o/r", HEAD_REPO: "o/r", PR: "7", RUN_URL: "https://example.test/run", GH_TOKEN: "t", ACTOR: "someone" };
+
   it("creates one pull request comment per config, then updates it, through gh api", async () => {
     const r = await runner({});
-    const report = path.join(r.dir, "report.md");
-    await writeFile(report, "## Tracking audit\n\nNo findings.\n");
-    const log = path.join(r.dir, "gh.log");
-    // `gh api --paginate .../comments --jq ...` lists ids of comments with the marker; GH_IDS fakes them.
-    await r.stub("gh", `printf '%s\\n' "$*" >> "${log}"\nif [[ "$*" == *--paginate* ]]; then printf '%s' "$GH_IDS"; fi`);
-    const env = { CONFIG: "ci/a b.yaml", REPORT: report, REPO: "o/r", HEAD_REPO: "o/r", PR: "7", RUN_URL: "https://example.test/run", GH_TOKEN: "t" };
+    const gh = await fakeGh(r);
+    const env = { ...PR_ENV, CONFIG: "ci/a b.yaml", ...(await reports(r, 2)) };
 
     expect(r.exec(script("Comment on the pull request"), { ...env, GH_IDS: "" }).code).toBe(0);
     expect(r.exec(script("Comment on the pull request"), { ...env, GH_IDS: "42\n43" }).code).toBe(0);
-    const calls = (await readFile(log, "utf8")).trim().split("\n");
+    const calls = await gh.calls();
     expect(calls[0]).toMatch(/^api --paginate repos\/o\/r\/issues\/7\/comments --jq /);
     expect(calls[1]).toBe(`api --method POST repos/o/r/issues/7/comments -F body=@${path.join(r.dir, "comment.md")}`);
     expect(calls[3]).toBe(`api --method PATCH repos/o/r/issues/comments/42 -F body=@${path.join(r.dir, "comment.md")}`);
     const body = await readFile(path.join(r.dir, "comment.md"), "utf8");
     // The marker names the config (unsafe characters replaced), so each config keeps its own comment.
-    expect(body).toBe("<!-- engineer-your-data:tracking-audit config=ci/a_b.yaml -->\n## Tracking audit\n\nNo findings.\n");
+    expect(body).toBe("<!-- engineer-your-data:tracking-audit config=ci/a_b.yaml -->\n## Tracking audit\n\nSome findings.\n");
+  });
+
+  it("doesn't comment without new findings, and turns an earlier comment into a short note instead of leaving its findings up", async () => {
+    const r = await runner({});
+    const gh = await fakeGh(r);
+    const env = { ...PR_ENV, CONFIG: "c.yaml", BASELINE_USED: "base", BASE_REF: "main", ...(await reports(r, 0)) };
+
+    const none = r.exec(script("Comment on the pull request"), { ...env, GH_IDS: "" });
+    expect(none).toMatchObject({ code: 0 });
+    expect(none.stdout).toContain("No new tracking findings, so no comment.");
+    // Only the lookup: nothing is posted.
+    expect(await gh.calls()).toEqual([expect.stringMatching(/^api --paginate /)]);
+
+    const earlier = r.exec(script("Comment on the pull request"), { ...env, GH_IDS: "42" });
+    expect(earlier.code).toBe(0);
+    expect((await gh.calls())[2]).toBe(`api --method PATCH repos/o/r/issues/comments/42 -F body=@${path.join(r.dir, "comment.md")}`);
+    expect(await readFile(path.join(r.dir, "comment.md"), "utf8")).toBe(
+      "<!-- engineer-your-data:tracking-audit config=c.yaml -->\n## Tracking audit\n\n" +
+        "No new tracking findings: this pull request adds none (findings already on `main` are left out). The report is in the [job summary](https://example.test/run).\n",
+    );
+
+    // Without a baseline, no finding at all.
+    expect(r.exec(script("Comment on the pull request"), { ...env, BASELINE_USED: "", GH_IDS: "42" }).code).toBe(0);
+    expect(await readFile(path.join(r.dir, "comment.md"), "utf8")).toContain("\nNo tracking findings. The report is in the [job summary]");
+  });
+
+  it("never fails the run over the comment: a 403 from GitHub (a read-only token) becomes a notice", async () => {
+    const r = await runner({});
+    const gh = await fakeGh(r);
+    const env = { ...PR_ENV, CONFIG: "c.yaml", ...(await reports(r, 1)) };
+
+    const post = r.exec(script("Comment on the pull request"), { ...env, GH_IDS: "", GH_FAIL: "POST" });
+    expect(post).toMatchObject({ code: 0, stderr: "" });
+    expect(post.stdout).toContain(
+      "::notice title=Tracking audit::Could not post the pull request comment, so the report is in the job summary instead (gh: Resource not accessible by integration (HTTP 403)). " +
+        "Commenting needs 'permissions: pull-requests: write'; set comment to false to skip it.",
+    );
+    const patch = r.exec(script("Comment on the pull request"), { ...env, GH_IDS: "42", GH_FAIL: "PATCH" });
+    expect(patch.code).toBe(0);
+    expect(patch.stdout).toContain("::notice title=Tracking audit::Could not post the pull request comment");
+
+    const list = r.exec(script("Comment on the pull request"), { ...env, GH_FAIL: "LIST" });
+    expect(list.code).toBe(0);
+    expect(list.stdout).toContain("::notice title=Tracking audit::Could not read the pull request's comments, so the report is in the job summary instead of a comment (gh: Resource not accessible");
+    expect((await gh.calls()).filter((c) => c.includes("--method"))).toHaveLength(2);
+  });
+
+  it("skips the comment for Dependabot and when gh is missing, with a notice", async () => {
+    const r = await runner({});
+    const gh = await fakeGh(r);
+    const env = { ...PR_ENV, CONFIG: "c.yaml", ...(await reports(r, 1)) };
+    const dependabot = r.exec(script("Comment on the pull request"), { ...env, ACTOR: "dependabot[bot]" });
+    expect(dependabot.code).toBe(0);
+    expect(dependabot.stdout).toContain("::notice title=Tracking audit::Dependabot's pull requests get a read-only token");
+    expect(await gh.calls()).toEqual([]);
+
+    // A PATH without gh (nor anything else; the checks before it need only bash).
+    const empty = path.join(r.dir, "empty-bin");
+    await mkdir(empty);
+    const noGh = r.exec(script("Comment on the pull request"), { ...env, PATH: empty });
+    expect(noGh.code).toBe(0);
+    expect(noGh.stdout).toContain("::notice title=Tracking audit::The GitHub CLI (gh) is not installed on this runner");
   });
 
   it("truncates a comment over GitHub's limit and links the job summary", async () => {
     const r = await runner({});
-    const report = path.join(r.dir, "report.md");
-    await writeFile(report, `${"- a long finding line\n".repeat(4000)}`);
     await r.stub("gh", "exit 0");
-    const env = { CONFIG: "c.yaml", REPORT: report, REPO: "o/r", HEAD_REPO: "o/r", PR: "1", RUN_URL: "https://example.test/run" };
+    const env = { ...PR_ENV, CONFIG: "c.yaml", ...(await reports(r, 1, `${"- a long finding line\n".repeat(4000)}`)) };
     expect(r.exec(script("Comment on the pull request"), env).code).toBe(0);
     const body = await readFile(path.join(r.dir, "comment.md"), "utf8");
     expect(body.length).toBeLessThan(65_536);
@@ -205,7 +302,7 @@ describe.runIf(runnable)("GitHub Action steps", () => {
   it("skips the comment on pull requests from forks, whose token is read-only", async () => {
     const r = await runner({});
     await r.stub("gh", "echo called >&2; exit 1");
-    const env = { CONFIG: "c.yaml", REPORT: "/nonexistent", REPO: "o/r", HEAD_REPO: "fork/r", PR: "1", RUN_URL: "u" };
+    const env = { CONFIG: "c.yaml", REPORT: "/nonexistent", JSON_REPORT: "/nonexistent", REPO: "o/r", HEAD_REPO: "fork/r", PR: "1", RUN_URL: "u" };
     const result = r.exec(script("Comment on the pull request"), env);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("::notice title=Tracking audit::Pull requests from forks get a read-only token");
@@ -223,10 +320,8 @@ describe.runIf(runnable)("GitHub Action steps", () => {
 
   it("says in the pull request comment when findings already on the base branch are left out", async () => {
     const r = await runner({});
-    const report = path.join(r.dir, "report.md");
-    await writeFile(report, "## Tracking audit\n");
     await r.stub("gh", "exit 0");
-    const env = { CONFIG: "c.yaml", REPORT: report, REPO: "o/r", HEAD_REPO: "o/r", PR: "1", RUN_URL: "u", BASE_REF: "main", BASELINE_USED: "base" };
+    const env = { ...PR_ENV, CONFIG: "c.yaml", BASE_REF: "main", BASELINE_USED: "base", ...(await reports(r, 1, "## Tracking audit\n")) };
     expect(r.exec(script("Comment on the pull request"), env).code).toBe(0);
     expect(await readFile(path.join(r.dir, "comment.md"), "utf8")).toBe(
       "<!-- engineer-your-data:tracking-audit config=c.yaml -->\n_Only findings this pull request adds are listed; those already on `main` are left out._\n\n## Tracking audit\n",
@@ -235,13 +330,73 @@ describe.runIf(runnable)("GitHub Action steps", () => {
 
   it("checks its inputs before doing anything", async () => {
     const r = await runner({});
-    const ok = { FAIL_ON: "error", COMMENT: "true", UPLOAD_SARIF: "auto", BASELINE: "auto" };
+    const ok = { FAIL_ON: "error", COMMENT: "true", UPLOAD_SARIF: "auto", BASELINE: "auto", VERSION: "", CLI_PATH: "" };
     expect(r.exec(script("Check the inputs"), ok).code).toBe(0);
-    const bad = r.exec(script("Check the inputs"), { ...ok, UPLOAD_SARIF: "yes", COMMENT: "1", BASELINE: "" });
+    expect(r.exec(script("Check the inputs"), { ...ok, CLI_PATH: "ts/dist/cli.js" }).code).toBe(0);
+    const bad = r.exec(script("Check the inputs"), { ...ok, UPLOAD_SARIF: "yes", COMMENT: "1", BASELINE: "", VERSION: "0.3.0", CLI_PATH: "ts/dist/cli.js" });
     expect(bad.code).toBe(2);
     expect(bad.stdout).toContain("::error title=Tracking audit::Input upload-sarif must be one of: auto true false (got 'yes').");
     expect(bad.stdout).toContain("::error title=Tracking audit::Input comment must be one of: true false (got '1').");
     expect(bad.stdout).toContain("::error title=Tracking audit::Input baseline must be auto, none or the path of a JSON report.");
+    expect(bad.stdout).toContain("::error title=Tracking audit::Set either version (an npm release) or cli-path (a CLI built in the workspace), not both.");
+  });
+
+  it("sets up Node only when the runner has none, or one older than 22, so the caller's Node stays", async () => {
+    const r = await runner({});
+    const current = r.exec(script("Check for Node.js"), {});
+    expect(current, current.stderr).toMatchObject({ code: 0 });
+    // The node on PATH, which the tests (like CI) run on Node 22 or later.
+    expect(current.stdout).toMatch(/^Using the runner's Node\.js v\d+\.\d+\.\d+\.$/m);
+    expect((await r.outputs()).setup).toBe("false");
+
+    await r.stub("node", `if [ "$1" = "-p" ]; then echo 20; else echo v20.11.0; fi`);
+    const old = r.exec(script("Check for Node.js"), {});
+    expect(old.stdout).toContain("Node.js v20.11.0 is older than 22, which the audit needs; setting up Node.js 22.");
+    expect((await r.outputs()).setup).toBe("true");
+
+    const empty = path.join(r.dir, "empty-bin");
+    await mkdir(empty);
+    const none = r.exec(script("Check for Node.js"), { PATH: empty });
+    expect(none.stdout).toContain("Node.js is not installed; setting up Node.js 22.");
+    expect((await r.outputs()).setup).toBe("true");
+  });
+
+  it("finds the CLI to run: the action's source, a CLI built in the workspace, or an npm release", async () => {
+    const r = await runner({ "tools/eyd/dist/cli.js": "" });
+    const find = async (env: Record<string, string>) => {
+      await writeFile(path.join(r.dir, "github-output"), "");
+      const result = r.exec(script("Find the audit CLI"), { VERSION: "", CLI_PATH: "", ...env });
+      return { ...result, out: await r.outputs() };
+    };
+    expect((await find({})).out).toEqual({ path: CLI, label: "the action's source" });
+
+    // Relative to the working directory, made absolute: the base audit runs elsewhere.
+    const local = await find({ CLI_PATH: "tools/eyd/dist/cli.js" });
+    expect(local.out.label).toBe("the CLI at tools/eyd/dist/cli.js");
+    expect(path.isAbsolute(local.out.path!)).toBe(true);
+    expect(await realpath(local.out.path!)).toBe(await realpath(path.join(r.workspace, "tools/eyd/dist/cli.js")));
+    const missing = await find({ CLI_PATH: "ts/dist/cli.js" });
+    expect(missing.code).toBe(2);
+    expect(missing.stdout).toContain("::error title=Tracking audit::Input cli-path: there is no file ts/dist/cli.js");
+
+    // npm installs the release into a folder of its own; the command is the package's bin.
+    await r.stub(
+      "npm",
+      [
+        `prefix=$3; spec=\${@: -1}`,
+        `if [ "$spec" = "engineer-your-data@9.9.9" ]; then echo "npm error 404" >&2; exit 1; fi`,
+        `mkdir -p "$prefix/node_modules/engineer-your-data/bin"`,
+        `echo '{"name":"engineer-your-data","bin":{"engineer-your-data":"bin/run.js"}}' > "$prefix/node_modules/engineer-your-data/package.json"`,
+      ].join("\n"),
+    );
+    const npm = await find({ VERSION: "0.3.0" });
+    expect(npm, npm.stderr).toMatchObject({ code: 0 });
+    expect(npm.out.label).toBe("engineer-your-data@0.3.0 from npm");
+    expect(npm.out.path).toMatch(/engineer-your-data\.\w+\/node_modules\/engineer-your-data\/bin\/run\.js$/);
+    expect(npm.out.path!.startsWith(r.temp)).toBe(true);
+    const unpublished = await find({ VERSION: "9.9.9" });
+    expect(unpublished.code).toBe(2);
+    expect(unpublished.stdout).toContain("::error title=Tracking audit::Could not install engineer-your-data@9.9.9 from npm");
   });
 
   it("explains a skipped SARIF upload with a notice", async () => {
@@ -261,16 +416,19 @@ describe("GitHub Action structure", () => {
       baseline: "auto",
       "upload-sarif": "auto",
       version: "",
+      "cli-path": "",
     });
     for (const input of Object.values(action.inputs)) expect(input.description.length).toBeGreaterThan(20);
     expect(Object.keys(action.outputs)).toEqual(["exit-code", "markdown-file", "sarif-file", "json-file"]);
   });
 
-  it("runs its steps in order: inputs, node, build, base audit, head audit, upload, comment, result", () => {
+  it("runs its steps in order: inputs, node, build, CLI, base audit, head audit, upload, comment, result", () => {
     expect(steps.map((s) => s.name ?? s.uses)).toEqual([
       "Check the inputs",
+      "Check for Node.js",
       "actions/setup-node@v7",
       "Build the audit from the action's source",
+      "Find the audit CLI",
       "Audit the base branch",
       "Run the tracking audit",
       "Upload SARIF to code scanning",
@@ -278,6 +436,24 @@ describe("GitHub Action structure", () => {
       "Comment on the pull request",
       "Fail on findings",
     ]);
+  });
+
+  it("sets up Node only when needed, builds only without version or cli-path, and runs one CLI everywhere", () => {
+    expect(steps.find((s) => s.uses === "actions/setup-node@v7")!.if).toBe("steps.node.outputs.setup == 'true'");
+    expect(steps.find((s) => s.name === "Build the audit from the action's source")!.if).toBe("inputs.version == '' && inputs.cli-path == ''");
+    expect(steps.find((s) => s.name === "Find the audit CLI")).toMatchObject({ id: "cli", env: { VERSION: "${{ inputs.version }}", CLI_PATH: "${{ inputs.cli-path }}" } });
+    for (const name of ["Audit the base branch", "Run the tracking audit"]) {
+      const step = steps.find((s) => s.name === name)!;
+      expect(step.env, name).toMatchObject({ CLI: "${{ steps.cli.outputs.path }}", CLI_LABEL: "${{ steps.cli.outputs.label }}" });
+      expect(step.run, name).not.toMatch(/npx|engineer-your-data@/);
+    }
+  });
+
+  it("gives the comment step what it needs to skip, count new findings and say why it didn't comment", () => {
+    expect(steps.find((s) => s.name === "Comment on the pull request")!.env).toMatchObject({
+      JSON_REPORT: "${{ steps.audit.outputs.json-file }}",
+      ACTOR: "${{ github.actor }}",
+    });
   });
 
   it("pins every action it uses to an existing major version", () => {
@@ -354,9 +530,53 @@ describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", ()
     git(origin, "add", "-A");
     git(origin, "commit", "-q", "-m", "head");
     git(r.workspace, "clone", "-q", "--depth=1", "--branch", "feature", pathToFileURL(origin).href, ".");
-    const env = { ...GIT_ENV, CONFIG: "tracking.config.yaml", VERSION: "", BASE_SHA: baseSha, BASE_REF: "main" };
+    const env = { ...GIT_ENV, CONFIG: "tracking.config.yaml", ...SOURCE_CLI, BASE_SHA: baseSha, BASE_REF: "main" };
     return { r, env, baseSha };
   }
+
+  it("audits a multi-repo config: a sibling repo stays where it is, and installed packages resolve as in the head audit", async () => {
+    const { r, env } = await pullRequest({
+      "tracking.config.yaml": "repos: [{ path: app }, { path: ../shared }]\nplan: { file: plan.yaml }\nresolvePackages: ['@acme/events']\n",
+      "plan.yaml": APP["plan.yaml"],
+      ".gitignore": "node_modules/\n",
+      "app/src/signup.ts": `import posthog from "posthog-js";\nimport { EVENTS } from "@acme/events";\nexport const done = () => posthog.capture(EVENTS.SIGNED_UP, { plan: 3 });\n`,
+    });
+    // A repo checked out next to this one (actions/checkout with another `path`), and the app's dependencies, installed
+    // in the checkout only: the base worktree has neither.
+    await mkdir(path.join(r.dir, "shared/src"), { recursive: true });
+    await writeFile(path.join(r.dir, "shared/src/track.ts"), `import posthog from "posthog-js";\nexport const t = () => posthog.capture("Shared Thing Happened", {});\n`);
+    const installed = path.join(r.workspace, "app/node_modules/@acme/events");
+    await mkdir(installed, { recursive: true });
+    await writeFile(path.join(installed, "package.json"), JSON.stringify({ name: "@acme/events", version: "1.0.0", main: "index.js" }));
+    await writeFile(path.join(installed, "index.js"), `export const EVENTS = { SIGNED_UP: "Signed Up" };\n`);
+
+    const base = r.exec(script("Audit the base branch"), env);
+    expect(base, base.stderr + base.stdout).toMatchObject({ code: 0 });
+    expect(base.stdout).not.toContain("::warning");
+    const file = (await r.outputs()).file!;
+    expect(file).toBeDefined();
+    const known = JSON.parse(await readFile(file, "utf8")) as { findings: { rule: string; event?: string; evidence: { calls?: { repo: string }[] } }[] };
+    // The constant resolved through the package (no unresolved name), and the sibling repo was read under its own name.
+    expect(known.findings.map((f) => `${f.rule}:${f.event}`).sort()).toEqual([
+      "planned_not_in_code:Report Downloaded",
+      "property_type_mismatch:Signed Up",
+      "unplanned_event:Shared Thing Happened",
+    ]);
+    expect(new Set(known.findings.flatMap((f) => (f.evidence.calls ?? []).map((c) => c.repo)))).toEqual(new Set(["app", "shared"]));
+    // The worktree is gone, and what it was given came from links or copies: the checkout's package is untouched.
+    expect(git(r.workspace, "worktree", "list").split("\n")).toHaveLength(1);
+    expect(await readFile(path.join(installed, "index.js"), "utf8")).toContain("Signed Up");
+    expect((await stat(path.join(installed, "index.js"))).nlink).toBe(1);
+
+    // Every base finding matches its head counterpart, so only the pull request's own finding is new.
+    const head = r.exec(script("Run the tracking audit"), { ...env, FAIL_ON: "warning", BASELINE: "auto", BASE_FILE: file });
+    expect(head, head.stderr).toMatchObject({ code: 0 });
+    const out = await r.outputs();
+    expect(out["exit-code"]).toBe("1");
+    const report = JSON.parse(await readFile(out["json-file"]!, "utf8")) as { findings: { rule: string }[] };
+    expect(report.findings.map((f) => f.rule)).toEqual(["property_unplanned"]);
+    expect(head.stderr).toContain("left out: 2 in the baseline");
+  });
 
   it("audits the base commit in a separate worktree and fails only on findings the pull request adds", async () => {
     const { r, env, baseSha } = await pullRequest();
@@ -446,11 +666,9 @@ describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", ()
   it("skips the base audit, with a notice, for an npm version without --baseline", async () => {
     const { r, env } = await pullRequest();
     // An older release: its audit help has no --baseline, so the head audit must not be given one.
-    await r.stub("npx", `if [[ " $* " == *" --help "* ]]; then echo "Usage: engineer-your-data audit [--config <file>]"; exit 0; fi\necho "npx $*" >&2; exit 2`);
-    const base = r.exec(script("Audit the base branch"), { ...env, VERSION: "0.2.0" });
+    const base = r.exec(script("Audit the base branch"), { ...env, CLI: await oldCli(r.dir), CLI_LABEL: "engineer-your-data@0.2.0 from npm" });
     expect(base, base.stderr).toMatchObject({ code: 0 });
-    expect(base.stdout).toContain("::notice title=Tracking audit::engineer-your-data@0.2.0 has no --baseline option. Every finding is reported.");
-    expect(base.stderr).not.toContain("npx");
+    expect(base.stdout).toContain("::notice title=Tracking audit::engineer-your-data@0.2.0 from npm has no --baseline option. Every finding is reported.");
     expect((await r.outputs()).file).toBeUndefined();
     expect(git(r.workspace, "worktree", "list").split("\n")).toHaveLength(1);
   });
@@ -494,13 +712,25 @@ describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", ()
     expect(git(r.workspace, "worktree", "list").split("\n")).toHaveLength(1);
   });
 
-  it("warns and reports every finding when the base branch's audit fails", async () => {
+  it("warns and reports every finding when the base branch's audit fails, saying exactly why", async () => {
     const { r, env } = await pullRequest({ ...APP, "tracking.config.yaml": "repos: [{ path: app, exlude: [x] }]\n" });
     const base = r.exec(script("Audit the base branch"), env);
     expect(base.code).toBe(0);
     expect(base.stderr).toContain("repos[0].exlude: unknown option (did you mean 'exclude'?)");
-    expect(base.stdout).toContain("::warning title=Tracking audit::Auditing main failed (exit code 2; see the output above), so every finding is reported.");
+    // The CLI's error, every problem it lists, on one annotation, naming the config as the user wrote it.
+    expect(base.stdout).toContain(
+      "::warning title=Tracking audit::Auditing main failed (exit code 2), so every finding is reported: " +
+        "Invalid config tracking.config.yaml:%0A  - repos[0].exlude: unknown option (did you mean 'exclude'?)\n",
+    );
     expect((await r.outputs()).file).toBeUndefined();
+
+    // A config the base audit can't even map to the base commit is audited as written, and fails the same way.
+    const broken = await pullRequest({ ...APP, "tracking.config.yaml": "repos: [\n" });
+    const yaml = broken.r.exec(script("Audit the base branch"), broken.env);
+    expect(yaml.code).toBe(0);
+    expect(yaml.stdout).toMatch(/^::notice title=Tracking audit::Auditing main with tracking\.config\.yaml as written, since its paths couldn't be mapped to the base commit: YAMLParseError: /m);
+    expect(yaml.stdout).toMatch(/^::warning title=Tracking audit::Auditing main failed \(exit code 2\), so every finding is reported: tracking\.config\.yaml is not valid YAML: /m);
+    expect((await broken.r.outputs()).file).toBeUndefined();
   });
 
   it("skips with a notice when the base commit can't be fetched or there is no git checkout", async () => {
@@ -513,5 +743,69 @@ describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", ()
     const result = plain.exec(script("Audit the base branch"), { ...env, GIT_CEILING_DIRECTORIES: path.dirname(plain.workspace) });
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("::notice title=Tracking audit::The config's folder is not in a git checkout");
+  });
+});
+
+interface Workflow {
+  on: Record<string, { paths?: string[] } | null>;
+  permissions: Record<string, string>;
+  jobs: Record<string, { "runs-on": string; steps: (Step & { with?: Record<string, unknown>; "working-directory"?: string })[] }>;
+}
+
+describe("dogfood workflow (.github/workflows/action-dogfood.yml)", () => {
+  let workflow: Workflow;
+  let job: Workflow["jobs"][string];
+  beforeAll(async () => {
+    workflow = parse(await readFile(path.join(ROOT, ".github/workflows/action-dogfood.yml"), "utf8")) as Workflow;
+    job = Object.values(workflow.jobs)[0]!;
+  });
+  const actionStep = () => job.steps.find((s) => s.uses === "./")!;
+  const fixture = () => String(actionStep().with!.config);
+
+  it("runs on pushes and pull requests that touch the action, the package or itself, with only the permissions it uses", () => {
+    for (const event of ["push", "pull_request"]) {
+      expect(workflow.on[event]?.paths, event).toEqual(["action.yml", "ts/**", ".github/workflows/action-dogfood.yml"]);
+    }
+    expect(workflow.permissions).toEqual({ contents: "read", "pull-requests": "write", "security-events": "write" });
+  });
+
+  it("builds the CLI of this commit and runs this commit's action with it, uploading SARIF and commenting", () => {
+    const build = job.steps.findIndex((s) => s.name === "Build the CLI");
+    expect(job.steps[build]).toMatchObject({ "working-directory": "ts", run: expect.stringContaining("npm run build") });
+    expect(job.steps.indexOf(actionStep())).toBeGreaterThan(build);
+    const inputs = Object.fromEntries(Object.entries(actionStep().with!).map(([k, v]) => [k, String(v)]));
+    expect(inputs).toEqual({ config: fixture(), "cli-path": "ts/dist/cli.js", "fail-on": "error", "upload-sarif": "auto", comment: "true" });
+    // Every input it passes is one the action declares.
+    for (const input of Object.keys(inputs)) expect(Object.keys(parse(readFileSync(path.join(ROOT, "action.yml"), "utf8")).inputs)).toContain(input);
+    expect(existsSync(path.join(ROOT, fixture()))).toBe(true);
+    expect(fixture()).toMatch(/^ts\/test\/tracking\/fixtures\/action-dogfood\//);
+  });
+
+  it.runIf(runnable)("passes its check with the action's reports, on pushes and on pull requests, and fails on unexpected ones", async () => {
+    // The checkout as the workflow sees it: the fixture at its path from the repository root.
+    const r = await runner({});
+    await cp(path.join(ROOT, path.dirname(fixture())), path.join(r.workspace, path.dirname(fixture())), { recursive: true });
+    const audit = (env: Record<string, string>) =>
+      r.exec(script("Run the tracking audit"), { CONFIG: fixture(), FAIL_ON: "error", UPLOAD_SARIF: "auto", BASELINE: "auto", BASE_FILE: "", ...SOURCE_CLI, ...env });
+    const check = async (event: string) => {
+      const out = await r.outputs();
+      const env = { EXIT_CODE: out["exit-code"]!, MARKDOWN: out["markdown-file"]!, SARIF: out["sarif-file"]!, JSON: out["json-file"]!, GITHUB_EVENT_NAME: event };
+      return r.exec(job.steps.find((s) => s.name === "Check the reports")!.run!, env);
+    };
+
+    // A push: no baseline, every finding.
+    expect(audit({}).code).toBe(0);
+    const push = await check("push");
+    expect(push, push.stdout + push.stderr).toMatchObject({ code: 0 });
+
+    // A pull request whose base branch has the same fixture: nothing new, while code scanning still gets everything.
+    const known = (await r.outputs())["json-file"]!;
+    await writeFile(path.join(r.dir, "github-output"), "");
+    expect(audit({ BASE_FILE: known }).code).toBe(0);
+    expect((await check("pull_request")).code).toBe(0);
+    // The same reports on a push would mean findings went missing.
+    const missing = await check("push");
+    expect(missing.code).toBe(1);
+    expect(missing.stdout).toContain("::error::The dogfood audit reported findings [], expected");
   });
 });

@@ -70,9 +70,12 @@ const KINDS: [Exclude<ValueKind, "unknown">, string][] = [
  */
 export async function aggregate(engine: DataEngine, relation: Relation, layout: Layout, limits: Limits): Promise<Aggregated> {
   const typeOf = (field: string) => relation.types.get(field)!;
+  const { otherFields } = relation;
   const properties = layout.properties
     ? propertiesSql("props_raw", typeOf(layout.properties), layout.properties)
-    : { map: `NULL::${PROPERTIES_MAP}`, nullIsMissing: false };
+    : otherFields
+      ? { map: "props_raw", nullIsMissing: otherFields.nullIsMissing }
+      : { map: `NULL::${PROPERTIES_MAP}`, nullIsMissing: false };
   const timestamp =
     "field" in layout.timestamp
       ? timestampSql("ts_raw", typeOf(layout.timestamp.field), layout.timestamp.field)
@@ -80,7 +83,7 @@ export async function aggregate(engine: DataEngine, relation: Relation, layout: 
 
   const read = `
     SELECT nullif(CAST(${ident(layout.event)} AS VARCHAR), '') AS event,
-      ${layout.properties ? ident(layout.properties) : "NULL"} AS props_raw,
+      ${layout.properties ? ident(layout.properties) : (otherFields?.map ?? "NULL")} AS props_raw,
       ${"field" in layout.timestamp ? ident(layout.timestamp.field) : "NULL"} AS ts_raw
     FROM ${relation.sql}
     ${layout.trackOnly ? `WHERE ${ident(layout.trackOnly.field)} = ${literal(layout.trackOnly.value)}` : ""}`;

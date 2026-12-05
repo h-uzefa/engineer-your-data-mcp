@@ -12,7 +12,10 @@ inputs:
     description: "Fail when a finding is at least this severe: error, warning or never."
     default: error
   comment:
-    description: On pull requests, create or update one comment with the report (true or false).
+    description: >-
+      On pull requests, comment with the report when it has new findings (true or false). One comment per config is
+      updated in place, and turned into a short note once a later push leaves no new findings. A comment that can't be
+      posted (a read-only token, no gh on the runner) is skipped with a notice and never fails the run.
     default: "true"
   baseline:
     description: >-
@@ -33,6 +36,12 @@ inputs:
       engineer-your-data version to run from npm, e.g. 0.3.0. Leave empty (the default) to build and run the
       audit from this action's own source, at the ref in `uses:`, which needs no npm release. Pin a ref or a
       version for reproducible results.
+    default: ""
+  cli-path:
+    description: >-
+      Path of an engineer-your-data CLI already built in the workspace (its dist/cli.js, with its node_modules
+      installed), to audit with instead of the action's source or an npm version, e.g. ts/dist/cli.js to test a
+      change to the audit itself. Relative to the working directory. Can't be combined with version.
     default: ""
 
 outputs:
@@ -63,6 +72,8 @@ runs:
         COMMENT: ${{ inputs.comment }}
         UPLOAD_SARIF: ${{ inputs.upload-sarif }}
         BASELINE: ${{ inputs.baseline }}
+        VERSION: ${{ inputs.version }}
+        CLI_PATH: ${{ inputs.cli-path }}
       run: |
         bad=0
         check() {
@@ -78,16 +89,38 @@ runs:
           echo "::error title=Tracking audit::Input baseline must be auto, none or the path of a JSON report."
           bad=1
         fi
+        if [ -n "$VERSION" ] && [ -n "$CLI_PATH" ]; then
+          echo "::error title=Tracking audit::Set either version (an npm release) or cli-path (a CLI built in the workspace), not both."
+          bad=1
+        fi
         if [ "$bad" -ne 0 ]; then
           exit 2
         fi
 
+    # Node is set up only when the runner has none, or one older than the audit needs, so the Node of the caller's
+    # later steps stays as it was. Where it must never change, run the action in a job of its own.
+    - name: Check for Node.js
+      id: node
+      shell: bash
+      run: |
+        if ! command -v node > /dev/null; then
+          echo "Node.js is not installed; setting up Node.js 22."
+          echo "setup=true" >> "$GITHUB_OUTPUT"
+        elif major=$(node -p 'process.versions.node.split(".")[0]' 2> /dev/null) && [ "$major" -ge 22 ] 2> /dev/null; then
+          echo "Using the runner's Node.js $(node --version)."
+          echo "setup=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "Node.js $(node --version 2> /dev/null) is older than 22, which the audit needs; setting up Node.js 22."
+          echo "setup=true" >> "$GITHUB_OUTPUT"
+        fi
+
     - uses: actions/setup-node@v7
+      if: steps.node.outputs.setup == 'true'
       with:
         node-version: 22
 
     - name: Build the audit from the action's source
-      if: inputs.version == ''
+      if: inputs.version == '' && inputs.cli-path == ''
       shell: bash
       run: |
         # The action's checkout (the ref in `uses:`) holds the source; dist/ is not committed.
@@ -97,6 +130,43 @@ runs:
           npm run build --silent
         fi
 
+    - name: Find the audit CLI
+      id: cli
+      shell: bash
+      # Inputs reach scripts only through env, never interpolated into the script.
+      env:
+        VERSION: ${{ inputs.version }}
+        CLI_PATH: ${{ inputs.cli-path }}
+      run: |
+        # Every later step runs `node <path>`, so all of them run the same CLI, and the base audit can read
+        # configs with the yaml package installed next to it.
+        if [ -n "$CLI_PATH" ]; then
+          if [ ! -f "$CLI_PATH" ]; then
+            echo "::error title=Tracking audit::Input cli-path: there is no file $CLI_PATH (from $PWD). Build the CLI before this step, e.g. npm ci && npm run build."
+            exit 2
+          fi
+          cli="$(cd -- "$(dirname -- "$CLI_PATH")" && pwd)/$(basename -- "$CLI_PATH")"
+          label="the CLI at $CLI_PATH"
+        elif [ -n "$VERSION" ]; then
+          prefix=$(mktemp -d "$RUNNER_TEMP/engineer-your-data.XXXXXX")
+          if ! npm install --prefix "$prefix" --no-save --no-package-lock --no-audit --no-fund --loglevel=error "engineer-your-data@$VERSION" < /dev/null; then
+            echo "::error title=Tracking audit::Could not install engineer-your-data@$VERSION from npm (see the output above). Check that this version is published, or leave version empty to run the action's source."
+            exit 2
+          fi
+          package="$prefix/node_modules/engineer-your-data"
+          if ! bin=$(node -e 'const { bin } = require(process.argv[1]); process.stdout.write(typeof bin === "string" ? bin : bin["engineer-your-data"])' "$package/package.json"); then
+            echo "::error title=Tracking audit::engineer-your-data@$VERSION from npm has no engineer-your-data command."
+            exit 2
+          fi
+          cli="$package/$bin"
+          label="engineer-your-data@$VERSION from npm"
+        else
+          cli="$GITHUB_ACTION_PATH/ts/dist/cli.js"
+          label="the action's source"
+        fi
+        echo "path=$cli" >> "$GITHUB_OUTPUT"
+        echo "label=$label" >> "$GITHUB_OUTPUT"
+
     - name: Audit the base branch
       id: base
       if: inputs.baseline == 'auto' && github.event_name == 'pull_request'
@@ -104,7 +174,8 @@ runs:
       # Inputs reach scripts only through env, never interpolated into the script.
       env:
         CONFIG: ${{ inputs.config }}
-        VERSION: ${{ inputs.version }}
+        CLI: ${{ steps.cli.outputs.path }}
+        CLI_LABEL: ${{ steps.cli.outputs.label }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         BASE_REF: ${{ github.event.pull_request.base.ref }}
       run: |
@@ -114,19 +185,22 @@ runs:
           echo "::notice title=Tracking audit::$1 Every finding is reported."
           exit 0
         }
+        # A workflow command ends at the line's end: newlines and % are escaped.
+        escape() {
+          local s=$1
+          s=${s//'%'/'%25'}
+          s=${s//$'\r'/'%0D'}
+          s=${s//$'\n'/'%0A'}
+          printf '%s' "$s"
+        }
         if [ ! -f "$CONFIG" ]; then
           # The audit of the pull request says the config is missing.
           exit 0
         fi
-        if [ -n "$VERSION" ]; then
-          cli=(npx --yes "engineer-your-data@$VERSION")
-          # An older release can't take the baseline the head audit would be given. (grep reads all the
-          # help, so the CLI never gets SIGPIPE, which pipefail would count as a failure.)
-          if ! "${cli[@]}" audit --help < /dev/null 2> /dev/null | grep -- "--baseline" > /dev/null; then
-            skip "engineer-your-data@$VERSION has no --baseline option."
-          fi
-        else
-          cli=(node "$GITHUB_ACTION_PATH/ts/dist/cli.js")
+        # An older release can't take the baseline the head audit would be given. (grep reads all the
+        # help, so the CLI never gets SIGPIPE, which pipefail would count as a failure.)
+        if ! node "$CLI" audit --help < /dev/null 2> /dev/null | grep -- "--baseline" > /dev/null; then
+          skip "$CLI_LABEL has no --baseline option."
         fi
         config_dir=$(dirname -- "$CONFIG")
         config_name=$(basename -- "$CONFIG")
@@ -153,12 +227,121 @@ runs:
         if [ ! -f "$tree/$prefix$config_name" ]; then
           skip "$BASE_REF has no $CONFIG yet, so every finding is new."
         fi
+        # The base audit reads the base commit's code where it is in this checkout, and the same as the head audit
+        # elsewhere: a config next to the base one points repos (and the plan) inside the checkout at the worktree,
+        # and keeps those outside it (siblings such as ../shared) where they are. The resolvePackages packages
+        # each repo has installed in the checkout are hard-linked (copied where links can't be made) into the
+        # worktree, since the audit reads a package only inside its repo; so constants resolve as in the head audit.
+        base_config=.tracking-audit-base-config.json
         set +e
-        (cd "$tree/$prefix" && "${cli[@]}" audit --config "$config_name" --format json --out "$out/base.json" --fail-on never < /dev/null)
+        node - "$CLI" "$top" "$tree" "$prefix" "$config_name" "$base_config" 2> "$out/prepare.err" <<'JS'
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const { createRequire } = require("node:module");
+        const [cli, top, tree, prefix, name, out] = process.argv.slice(2);
+        const baseDir = path.join(tree, prefix);
+        const headDir = path.join(top, prefix);
+        const inside = (root, p) => {
+          const rel = path.relative(root, p);
+          return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+        };
+        let parse;
+        try {
+          ({ parse } = createRequire(cli)("yaml"));
+        } catch {
+          throw new Error(`${cli} has no yaml package next to it to read the config with`);
+        }
+        const config = parse(fs.readFileSync(path.join(baseDir, name), "utf8"));
+        if (!config || typeof config !== "object" || !Array.isArray(config.repos)) throw new Error("it has no repos list");
+        // Where the base audit reads a path the config names: in the worktree when it is in the checkout, else where the head audit does.
+        const rebase = (written) => {
+          if (typeof written !== "string") return written;
+          if (path.isAbsolute(written)) return inside(top, written) ? path.join(tree, path.relative(top, written)) : written;
+          return inside(tree, path.resolve(baseDir, written)) ? written : path.resolve(headDir, written);
+        };
+        const copy = (from, to, root, seen) => {
+          fs.mkdirSync(to, { recursive: true });
+          for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+            // The audit reads neither a package's own node_modules nor its hidden folders.
+            if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+            const source = path.join(from, entry.name);
+            const target = path.join(to, entry.name);
+            // Like the audit, follow symlinks only while they stay inside the package (and lead somewhere).
+            let real = source;
+            if (entry.isSymbolicLink()) {
+              try {
+                real = fs.realpathSync(source);
+              } catch {
+                continue;
+              }
+            }
+            if (!inside(root, real)) continue;
+            const stat = fs.statSync(real);
+            if (stat.isDirectory()) {
+              if (seen.has(real)) continue;
+              seen.add(real);
+              copy(real, target, root, seen);
+            } else if (stat.isFile()) {
+              try {
+                fs.linkSync(real, target);
+              } catch {
+                fs.copyFileSync(real, target);
+              }
+            }
+          }
+        };
+        // Package names as the audit accepts them, so none leads out of a node_modules folder (it reports the others).
+        const packages = (Array.isArray(config.resolvePackages) ? config.resolvePackages : []).filter(
+          (p) => typeof p === "string" && /^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/i.test(p),
+        );
+        for (const repo of config.repos) {
+          if (!repo || typeof repo !== "object") continue;
+          repo.path = rebase(repo.path);
+          if (typeof repo.path !== "string") continue;
+          const base = path.resolve(baseDir, repo.path);
+          if (!inside(tree, base)) continue;
+          const head = path.join(top, path.relative(tree, base));
+          for (const pkg of packages) {
+            const installed = path.join(head, "node_modules", ...pkg.split("/"));
+            const target = path.join(base, "node_modules", ...pkg.split("/"));
+            let manifest;
+            try {
+              manifest = fs.realpathSync(path.join(installed, "package.json"));
+            } catch {
+              continue; // Not installed for the head audit either.
+            }
+            // Read by the head audit only when its real path is inside the repo; the same here.
+            if (!inside(fs.realpathSync(head), manifest) || fs.existsSync(target)) continue;
+            const dir = path.dirname(manifest);
+            copy(dir, target, dir, new Set([dir]));
+          }
+        }
+        if (config.plan && typeof config.plan === "object") config.plan.file = rebase(config.plan.file);
+        fs.writeFileSync(path.join(baseDir, out), `${JSON.stringify(config, null, 2)}\n`);
+        JS
+        prepared=$?
+        set -e
+        if [ "$prepared" -ne 0 ]; then
+          reason=$(grep -m 1 -E '^(Error|[A-Za-z]*Error)' "$out/prepare.err" || tail -n 1 "$out/prepare.err")
+          echo "::notice title=Tracking audit::$(escape "Auditing $BASE_REF with $CONFIG as written, since its paths couldn't be mapped to the base commit: $reason")"
+          base_config=$config_name
+        fi
+        set +e
+        (cd "$tree/$prefix" && node "$CLI" audit --config "$base_config" --format json --out "$out/base.json" --fail-on never < /dev/null) 2> "$out/base.err"
         code=$?
         set -e
+        cat "$out/base.err" >&2
         if [ "$code" -ne 0 ] || [ ! -s "$out/base.json" ]; then
-          echo "::warning title=Tracking audit::Auditing $BASE_REF failed (exit code $code; see the output above), so every finding is reported."
+          # The CLI's error and the problems it lists (up to 20 lines from "error:" on), else the last lines it wrote.
+          reason=$(awk '!found && /^error: / { found = 1; sub(/^error: /, "") } found && n++ < 20' "$out/base.err")
+          if [ -z "$reason" ]; then
+            reason=$(tail -n 5 "$out/base.err")
+          fi
+          if [ -z "$reason" ]; then
+            reason="it wrote no report"
+          fi
+          reason=${reason//"$base_config"/"$CONFIG"}
+          echo "::warning title=Tracking audit::$(escape "Auditing $BASE_REF failed (exit code $code), so every finding is reported: $reason")"
           exit 0
         fi
         echo "file=$out/base.json" >> "$GITHUB_OUTPUT"
@@ -170,7 +353,8 @@ runs:
       env:
         CONFIG: ${{ inputs.config }}
         FAIL_ON: ${{ inputs.fail-on }}
-        VERSION: ${{ inputs.version }}
+        CLI: ${{ steps.cli.outputs.path }}
+        CLI_LABEL: ${{ steps.cli.outputs.label }}
         BASELINE: ${{ inputs.baseline }}
         BASE_FILE: ${{ steps.base.outputs.file }}
         UPLOAD_SARIF: ${{ inputs.upload-sarif }}
@@ -180,13 +364,6 @@ runs:
         echo "markdown-file=$out/report.md" >> "$GITHUB_OUTPUT"
         echo "sarif-file=$out/report.sarif" >> "$GITHUB_OUTPUT"
         echo "json-file=$out/report.json" >> "$GITHUB_OUTPUT"
-        if [ -n "$VERSION" ]; then
-          cli=(npx --yes "engineer-your-data@$VERSION")
-          source="engineer-your-data@$VERSION from npm"
-        else
-          cli=(node "$GITHUB_ACTION_PATH/ts/dist/cli.js")
-          source="the action's source"
-        fi
         baseline=()
         case "$BASELINE" in
           auto)
@@ -203,14 +380,13 @@ runs:
         esac
         set +e
         # SARIF paths are relative to the checkout, which code scanning resolves them against.
-        "${cli[@]}" audit --config "$CONFIG" --fail-on "$FAIL_ON" --sarif-root "${GITHUB_WORKSPACE:-$PWD}" "${baseline[@]}" \
+        node "$CLI" audit --config "$CONFIG" --fail-on "$FAIL_ON" --sarif-root "${GITHUB_WORKSPACE:-$PWD}" "${baseline[@]}" \
           --out "$out/report.sarif" --out "$out/report.md" --out "$out/report.json" < /dev/null
         code=$?
         set -e
         if [ "$code" -lt 2 ] && { [ ! -s "$out/report.md" ] || [ ! -s "$out/report.sarif" ]; }; then
-          # npx exits 1 when it can't install the package, and a version without
-          # the audit command starts the MCP server instead and exits 0 on EOF.
-          echo "::error title=Tracking audit::The audit from $source exited with code $code without writing a report. Check that this version is published on npm and has the audit command, or leave version empty to run the action's source."
+          # A version without the audit command starts the MCP server instead and exits 0 on EOF.
+          echo "::error title=Tracking audit::The audit from $CLI_LABEL exited with code $code without writing a report. Check that it has the audit command (engineer-your-data 0.3.0 or later), or leave version empty to run the action's source."
           code=2
         elif [ "$code" -ge 2 ]; then
           echo "::error title=Tracking audit::The audit could not run (exit code $code). See the error above."
@@ -228,7 +404,7 @@ runs:
           # Code scanning gets every finding: it compares a pull request with its base branch itself, and
           # would take findings left out by the baseline for fixed ones (closing their alerts on a branch).
           echo "Auditing again without the baseline, for code scanning:"
-          if "${cli[@]}" audit --config "$CONFIG" --fail-on never --sarif-root "${GITHUB_WORKSPACE:-$PWD}" --out "$out/all.sarif" < /dev/null && [ -s "$out/all.sarif" ]; then
+          if node "$CLI" audit --config "$CONFIG" --fail-on never --sarif-root "${GITHUB_WORKSPACE:-$PWD}" --out "$out/all.sarif" < /dev/null && [ -s "$out/all.sarif" ]; then
             mv "$out/all.sarif" "$out/report.sarif"
           else
             echo "::warning title=Tracking audit::Auditing without the baseline failed, so code scanning gets only the new findings and may show the others as fixed."
@@ -259,42 +435,93 @@ runs:
         GH_TOKEN: ${{ github.token }}
         CONFIG: ${{ inputs.config }}
         REPORT: ${{ steps.audit.outputs.markdown-file }}
+        JSON_REPORT: ${{ steps.audit.outputs.json-file }}
         BASELINE_USED: ${{ steps.audit.outputs.baseline }}
         BASE_REF: ${{ github.event.pull_request.base.ref }}
         REPO: ${{ github.repository }}
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         PR: ${{ github.event.pull_request.number }}
+        ACTOR: ${{ github.actor }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
+        # The comment is a convenience: it never fails the run, which the audit's result decides.
+        escape() {
+          local s=$1
+          s=${s//'%'/'%25'}
+          s=${s//$'\r'/'%0D'}
+          s=${s//$'\n'/'%0A'}
+          printf '%s' "$s"
+        }
+        notice() {
+          echo "::notice title=Tracking audit::$(escape "$1")"
+        }
         if [ "$HEAD_REPO" != "$REPO" ]; then
-          echo "::notice title=Tracking audit::Pull requests from forks get a read-only token, so the report is in the job summary instead of a comment."
+          notice "Pull requests from forks get a read-only token, so the report is in the job summary instead of a comment."
+          exit 0
+        fi
+        if [ "$ACTOR" = "dependabot[bot]" ]; then
+          notice "Dependabot's pull requests get a read-only token, so the report is in the job summary instead of a comment."
+          exit 0
+        fi
+        if ! command -v gh > /dev/null; then
+          notice "The GitHub CLI (gh) is not installed on this runner, so the report is in the job summary instead of a comment."
+          exit 0
+        fi
+        if ! new=$(node -e 'process.stdout.write(String(require(process.argv[1]).findings.length))' "$JSON_REPORT" 2> /dev/null); then
+          notice "The JSON report could not be read, so no comment was posted. The report is in the job summary."
           exit 0
         fi
         # One marker per config, so runs with different configs keep separate comments.
         # Only characters that are safe inside the jq string and the HTML comment.
         marker="<!-- engineer-your-data:tracking-audit config=$(printf '%s' "$CONFIG" | tr -c 'A-Za-z0-9._/-' '_') -->"
         body="$(dirname "$REPORT")/comment.md"
-        size=$(wc -c < "$REPORT" | tr -d ' ')
-        {
-          echo "$marker"
-          if [ "$BASELINE_USED" = "base" ]; then
-            printf '_Only findings this pull request adds are listed; those already on `%s` are left out._\n\n' "$BASE_REF"
-          fi
-          # GitHub rejects comments longer than 65,536 characters.
-          if [ "$size" -gt 60000 ]; then
-            LC_ALL=C awk -v max=60000 '{ n += length($0) + 1; if (n > max) exit; print }' "$REPORT"
-            printf '\n\n_Report truncated. The full report is in the [job summary](%s)._\n' "$RUN_URL"
-          else
-            cat "$REPORT"
-          fi
-        } > "$body"
+        err="$(dirname "$REPORT")/gh.err"
         # One comment per pull request and config, found by its hidden marker and updated in place on each run.
-        ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq ".[] | select(.body | startswith(\"$marker\")) | .id")
+        if ! ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq ".[] | select(.body | startswith(\"$marker\")) | .id" 2> "$err"); then
+          notice "Could not read the pull request's comments, so the report is in the job summary instead of a comment ($(head -c 500 "$err")). Commenting needs 'permissions: pull-requests: write'; set comment to false to skip it."
+          exit 0
+        fi
         id="${ids%%$'\n'*}"
-        if [ -n "$id" ]; then
-          gh api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$body" > /dev/null
+        if [ "$new" -eq 0 ]; then
+          if [ -z "$id" ]; then
+            echo "No new tracking findings, so no comment."
+            exit 0
+          fi
+          # The earlier comment's findings are gone: say so, instead of leaving them up.
+          {
+            echo "$marker"
+            echo "## Tracking audit"
+            echo
+            case "$BASELINE_USED" in
+              base) printf 'No new tracking findings: this pull request adds none (findings already on `%s` are left out).' "$BASE_REF" ;;
+              file) printf 'No new tracking findings (findings in the baseline are left out).' ;;
+              *) printf 'No tracking findings.' ;;
+            esac
+            printf ' The report is in the [job summary](%s).\n' "$RUN_URL"
+          } > "$body"
         else
-          gh api --method POST "repos/$REPO/issues/$PR/comments" -F "body=@$body" > /dev/null
+          size=$(wc -c < "$REPORT" | tr -d ' ')
+          {
+            echo "$marker"
+            if [ "$BASELINE_USED" = "base" ]; then
+              printf '_Only findings this pull request adds are listed; those already on `%s` are left out._\n\n' "$BASE_REF"
+            fi
+            # GitHub rejects comments longer than 65,536 characters.
+            if [ "$size" -gt 60000 ]; then
+              LC_ALL=C awk -v max=60000 '{ n += length($0) + 1; if (n > max) exit; print }' "$REPORT"
+              printf '\n\n_Report truncated. The full report is in the [job summary](%s)._\n' "$RUN_URL"
+            else
+              cat "$REPORT"
+            fi
+          } > "$body"
+        fi
+        if [ -n "$id" ]; then
+          request=(--method PATCH "repos/$REPO/issues/comments/$id")
+        else
+          request=(--method POST "repos/$REPO/issues/$PR/comments")
+        fi
+        if ! gh api "${request[@]}" -F "body=@$body" > /dev/null 2> "$err"; then
+          notice "Could not post the pull request comment, so the report is in the job summary instead ($(head -c 500 "$err")). Commenting needs 'permissions: pull-requests: write'; set comment to false to skip it."
         fi
 
     - name: Fail on findings

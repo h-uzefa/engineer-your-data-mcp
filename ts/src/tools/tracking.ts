@@ -3,13 +3,13 @@ import { createHash } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { TABLE_NAME, type DataEngine } from "../engine/engine.js";
+import { MAX_ROWS, TABLE_NAME, type DataEngine } from "../engine/engine.js";
 import { UserError } from "../engine/workspace.js";
 import { DEFAULT_CONFIG_FILE, loadConfig } from "../tracking/config.js";
 import { isInside, listRepoFiles } from "../tracking/extract/files.js";
-import { extractForAudit, runConfiguredAudit, type AuditDeps, type Extraction } from "../tracking/index.js";
+import { extractForAudit, namesOf, runConfiguredAudit, type AuditDeps, type Extraction, type NameRef } from "../tracking/index.js";
 import type { AuditConfig, EventNameRef, Finding, ObservedSource, TrackingCall } from "../tracking/types.js";
-import { MAX_RESULT_CHARS, limitArg, registerTool } from "./common.js";
+import { MAX_RESULT_CHARS, registerTool } from "./common.js";
 import { globToRegExp } from "./files.js";
 
 const configArg = z
@@ -23,6 +23,8 @@ const configArg = z
 const SEVERITY_ORDER: Record<Finding["severity"], number> = { error: 0, warning: 1, info: 2 };
 /** Candidate wrappers listed in an audit result, most called first. */
 const MAX_CANDIDATES = 20;
+/** Calls find_tracking_calls lists per page in full detail when no limit is given; compact pages default to MAX_ROWS. */
+const DEFAULT_CALLS = 100;
 /** Configs whose extraction is kept for the session. */
 const MAX_CACHED_CONFIGS = 8;
 const UNTRUSTED_NAMES =
@@ -91,6 +93,8 @@ export function registerTrackingTools(server: McpServer, engine: DataEngine, dep
       description: [
         "List the analytics tracking calls in the repos of a tracking audit config: where each event is sent, through which wrapper, to which destinations, with which properties.",
         "Filter by event to answer 'where is X tracked?' and by file to see what a part of the code sends.",
+        "Results come in pages: `matched` is how many calls match in all, and `next_offset`, present while more remain, is the `offset` for the next page.",
+        "`compact` lists only each call's event, kind and location, so every call of a large repo fits in a few pages.",
         "The scan is kept for the session and redone when a file in the repos or the config changes.",
       ].join(" "),
       inputSchema: z.object({
@@ -107,11 +111,31 @@ export function registerTrackingTools(server: McpServer, engine: DataEngine, dep
           .min(1)
           .optional()
           .describe("Only calls in files whose path (relative to the repo, or 'repo/path') matches this glob, e.g. 'src/billing/*', or contains this text."),
-        limit: limitArg(100),
+        compact: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Return only each call's `event` (the name, a template's pattern, the names of a conditional joined by ' | ', or the expression when unknown), `kind` (exact, template or unresolved) and `at` ('repo/file:line'). Use it to list every call; ask again with `event` or `file` for properties, wrappers and destinations.",
+          ),
+        offset: z
+          .number()
+          .int()
+          .min(0)
+          .default(0)
+          .describe("Matching calls to skip, in the order listed (repo, file, line): the previous result's `next_offset`."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_ROWS)
+          .optional()
+          .describe(
+            `Most calls to return (1-${MAX_ROWS}; default ${DEFAULT_CALLS}, or ${MAX_ROWS} with compact). Fewer come back when they don't fit in one result; \`next_offset\` says where to go on.`,
+          ),
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ config, event, file, limit }) => {
+    async ({ config, event, file, compact, offset, limit }) => {
       const loaded = await loadConfined(engine, config);
       const warnings: string[] = [];
       const { calls } = await extractions.get(loaded.file, loaded.config, warnings);
@@ -126,15 +150,44 @@ export function registerTrackingTools(server: McpServer, engine: DataEngine, dep
             a.location.line - b.location.line ||
             a.location.column - b.location.column,
         );
-      return capList(
-        { config, total_calls: calls.length, matched: matched.length, ...(warnings.length && { warnings }) },
-        "calls",
-        matched.slice(0, limit),
-        matched.length,
-        (kept, total) => `Showing ${kept} of ${total} matching calls. Narrow the search with \`event\` or \`file\`.`,
-      );
+      const page = matched.slice(offset, offset + (limit ?? (compact ? MAX_ROWS : DEFAULT_CALLS)));
+      const items: unknown[] = compact ? page.map(compactCall) : page;
+      return fitItems(items.length, (n) => {
+        const next = offset + n < matched.length ? offset + n : undefined;
+        let note: string | undefined;
+        if (next !== undefined) {
+          note =
+            `Showing matching calls ${offset + 1}-${offset + n} of ${matched.length}. Call again with offset ${next} for the next ones` +
+            `${compact ? "" : ", with compact to fit many more in each result,"} or narrow the search with \`event\` or \`file\`.`;
+        } else if (n === 0 && offset > 0 && matched.length) {
+          note = `offset ${offset} is past the last of the ${matched.length} matching calls.`;
+        }
+        return {
+          config,
+          total_calls: calls.length,
+          matched: matched.length,
+          offset,
+          ...(warnings.length && { warnings }),
+          calls: items.slice(0, n),
+          returned: n,
+          truncated: next !== undefined,
+          ...(next !== undefined && { next_offset: next }),
+          ...(note && { note }),
+        };
+      });
     },
   );
+}
+
+/** A call as compact mode lists it: what it sends and where, nothing else. */
+function compactCall(call: TrackingCall): { event: string; kind: NameRef["kind"]; at: string } {
+  const names = namesOf(call);
+  return {
+    event: names.map((n) => n.name).join(" | "),
+    // Several names only for a conditional whose branches are all known, so they share a kind.
+    kind: names[0]!.kind,
+    at: `${call.location.repo}/${call.location.file}:${call.location.line}`,
+  };
 }
 
 /**
@@ -261,17 +314,21 @@ function capList<T>(
   total: number,
   note: (kept: number, total: number) => string,
 ): Record<string, unknown> {
-  const build = (n: number) => ({
+  return fitItems(items.length, (n) => ({
     ...base,
     [key]: items.slice(0, n),
     returned: n,
     truncated: n < total,
     ...(n < total && { note: note(n, total) }),
-  });
+  }));
+}
+
+/** The result `build` makes for the most of `count` items that fits in a tool result. */
+function fitItems(count: number, build: (n: number) => Record<string, unknown>): Record<string, unknown> {
   const fits = (n: number) => JSON.stringify(build(n)).length <= MAX_RESULT_CHARS;
-  if (fits(items.length)) return build(items.length);
+  if (fits(count)) return build(count);
   let lo = 0;
-  let hi = items.length - 1;
+  let hi = count - 1;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
     if (fits(mid)) lo = mid;

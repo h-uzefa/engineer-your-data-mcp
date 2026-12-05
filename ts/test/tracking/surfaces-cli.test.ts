@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -13,6 +15,7 @@ import {
 import { NOT_A_CLEAN_PASS } from "../../src/tracking/rules/coverage.js";
 import type { AuditInput } from "../../src/tracking/rules/index.js";
 import type { AuditReport, ObservedEvent, TrackingCall } from "../../src/tracking/types.js";
+import { VERSION } from "../../src/version.js";
 import { call, coverage, fakeDeps, finding, projects, reportOf, run } from "./fixtures/surfaces/harness.js";
 
 let p: Awaited<ReturnType<typeof projects>>;
@@ -367,5 +370,66 @@ describe("exit codes", () => {
     const bad = await run(["--config", "bad.yaml"], fakeDeps().deps, dir);
     expect(bad.code).toBe(2);
     expect(bad.stderr).toContain("repos[0].exlude: unknown option (did you mean 'exclude'?)");
+  });
+});
+
+/** The built command (`npm run build`), which the server-mode checks need: src/cli.ts starts the server when imported. */
+const CLI = path.join(import.meta.dirname, "../../dist/cli.js");
+
+/** Run the built command with stdin closed, so a server it starts stops at once. */
+function cli(argv: string[]) {
+  const { WORKSPACE_PATH: _, ...env } = process.env;
+  const result = spawnSync(process.execPath, [CLI, ...argv], { encoding: "utf8", input: "", timeout: 60_000, env });
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+describe.runIf(existsSync(CLI))("server arguments", () => {
+  it.each([
+    [["audt"], "unknown command 'audt'", "audit"],
+    [["Audit", "--config", "c.yaml"], "unknown command 'Audit'", "audit --config c.yaml"],
+    [["--config", "c.yaml"], "--config is an option of the audit command", "audit --config c.yaml"],
+    [["--format=json", "--out", "r.json"], "--format is an option of the audit command", "audit --format=json --out r.json"],
+    [["calls", "--format", "csv"], "unknown command 'calls'", "audit calls --format csv"],
+    [["--workspace", "w", "audit"], "audit must be the first argument", "audit"],
+    // A whole command line quoted into one argument.
+    [["audit --help"], "'audit --help' is one argument; its words must be separate arguments", "audit --help"],
+    [["audt --config c.yaml"], "'audt --config c.yaml' is one argument", "audit --config c.yaml"],
+    [["--workspce", "/data"], "unknown option --workspce", "--workspace /data"],
+    [["--memory=4GB"], "unknown option --memory", "--memory-limit=4GB"],
+    [["--confg", "c.yaml"], "unknown option --confg", "audit --config c.yaml"],
+    [["--workspace", "my data", "--hlep"], "unknown option --hlep", "--workspace 'my data' --help"],
+  ])("exits 2 on %j with the usage and the command probably meant", (argv, message, meant) => {
+    const result = cli(argv);
+    expect(result).toMatchObject({ code: 2, stdout: "" });
+    expect(result.stderr).toContain(`engineer-your-data: ${message}`);
+    expect(result.stderr).toContain(`\nDid you mean: engineer-your-data ${meant}?\n`);
+    expect(result.stderr).toMatch(/^Usage: engineer-your-data \[--workspace <dir>\]/m);
+  });
+
+  it.each([
+    [["serve"], "unexpected argument 'serve'"],
+    [["-x"], "unknown option -x"],
+    [["--workspace"], "--workspace needs a value"],
+    [["--query-timeout", "--memory-limit", "1GB"], "--query-timeout needs a value"],
+    [["--query-timeout", "soon"], "--query-timeout must be a positive number of seconds (got 'soon')"],
+  ])("exits 2 on %j without guessing", (argv, message) => {
+    const result = cli(argv);
+    expect(result).toMatchObject({ code: 2, stdout: "" });
+    expect(result.stderr).toContain(`engineer-your-data: ${message}`);
+    expect(result.stderr).not.toContain("Did you mean");
+    expect(result.stderr).toContain("Usage: ");
+  });
+
+  it("prints help and the version", () => {
+    expect(cli(["--help"])).toMatchObject({ code: 0, stdout: expect.stringContaining("--memory-limit <size>") });
+    expect(cli(["-h"]).stdout).toContain("Usage: engineer-your-data [--workspace <dir>]");
+    expect(cli(["--version"])).toMatchObject({ code: 0, stdout: `${VERSION}\n` });
+  });
+
+  it("starts the server with its options, in either form, and stops when stdin ends", async () => {
+    const dir = await p.create({});
+    const result = cli([`--workspace=${dir}`, "--query-timeout", "30", "--memory-limit", "1GB"]);
+    expect(result, result.stderr).toMatchObject({ code: 0, stdout: "" });
+    expect(result.stderr).toContain("serving workspace");
   });
 });
