@@ -15,10 +15,12 @@ describe("tool surface", () => {
   it("exposes the expected tools with annotations", async () => {
     const { tools } = await h.client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "audit_tracking",
       "create_chart",
       "data_quality_report",
       "describe_data",
       "fetch_api_data",
+      "find_tracking_calls",
       "list_files",
       "list_tables",
       "profile_data",

@@ -1,0 +1,31 @@
+# Uses every option, to check parsing and path resolution.
+repos:
+  - name: web
+    path: app
+    include: ["src/**"]
+    exclude: ["src/legacy/**"]
+  - path: ./app/src
+plan:
+  file: plan/tracking-plan.yaml
+  format: yaml
+observed:
+  - destination: posthog
+    format: posthog
+    source: exports/posthog/*.json
+  - destination: warehouse
+    format: generic
+    source: exports/events.parquet
+    columns: { event: event_name, timestamp: sent_at, properties: props }
+wrappers:
+  - callee: analytics.logEvent
+    event: { arg: 0, property: type }
+    properties: { arg: 0 }
+    destinations: [posthog]
+destinations:
+  posthog:
+    transforms:
+      - { type: drop_properties_equal_to, field: user_id }
+      - { type: rename_events, map: { "Sign Up": "Signed Up" } }
+  warehouse: {}
+naming: Title Case
+includeTests: true
