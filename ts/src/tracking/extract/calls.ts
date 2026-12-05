@@ -3,7 +3,7 @@ import type { EventNameRef, PropertyRef, SourceLocation, TrackingCall, ValueKind
 import type { Project } from "./symbols.js";
 import { position, unwrapLocal, type CallRecord, type FileSummary, type Val } from "./values.js";
 import { objectKey } from "./analyze.js";
-import { isParamFlow, type CallSpec, type Wrapper, type Wrappers } from "./wrappers.js";
+import { igluName, isParamFlow, type CallSpec, type Wrapper, type Wrappers } from "./wrappers.js";
 
 const MAX_EXPRESSION = 200;
 const MAX_LITERAL = 200;
@@ -29,6 +29,7 @@ export function buildCall(
   rec: CallRecord,
   spec: CallSpec,
 ): TrackingCall | undefined {
+  if (spec.wrapper?.fixed) return helperCall(wrappers, file, rec, spec, spec.wrapper);
   // A relay passes on events it did not build: the whole event object comes from a function the caller passed in
   // (`capture(transform(row))` in a job exporting rows to a customer's own analytics project), or the event is replayed
   // from the wrapper's own queue (`const e = this.queue.shift(); this.track(e.name)`), whose callers were reported.
@@ -53,6 +54,7 @@ export function buildCall(
     // Written in place, the name is what the key holds; a constant event definition stays a reference.
     if (ev.k === "obj" && named) ev = named;
     event = eventName(project, file, ev, spec.event.nameKeys ?? [], (v: Val) => collapse(source.slice(v.s, v.e)));
+    if (spec.event.iglu) event = schemaName(event);
   }
 
   let props: Val | undefined;
@@ -91,6 +93,43 @@ export function buildCall(
     propertiesOpen: open,
     isTest: file.isTest,
   };
+}
+
+/**
+ * A call of a per-event helper (`orderCompleted({ total })` from Segment Typewriter): the event is the one the helper
+ * sends, defined in its body; the properties are what the caller passes where the helper forwards them, plus the keys
+ * the helper writes itself (Avo's `{ "User Email": userEmail }`, filled from the caller's argument when it maps one).
+ */
+function helperCall(wrappers: Wrappers, file: FileSummary, rec: CallRecord, spec: CallSpec, helper: Wrapper): TrackingCall {
+  const fixed = helper.fixed!;
+  const event: EventNameRef = { kind: "reference", expression: `(sent by ${helper.display})`, name: fixed.name, definedAt: locationOf(fixed.file, fixed.at) };
+  const forwarded = helper.properties && wrappers.valueAt(file, rec.args, helper.properties);
+  const { properties, open } = propertiesOf(wrappers, file, forwarded, undefined);
+  for (const a of helper.added) {
+    if (properties.some((p) => p.name === a.name)) continue;
+    const val = a.val ?? (a.param && wrappers.valueAt(file, rec.args, a.param));
+    if (val) properties.push(propertyRef(a.name, unwrapLocal(val)));
+  }
+  const location = locationOf(file, rec.at);
+  return {
+    id: callId(location),
+    location,
+    callee: rec.callee,
+    via: [...spec.via],
+    destinations: [...new Set(spec.destinations)].sort(),
+    event,
+    properties,
+    propertiesOpen: open || !!helper.propertiesOpen,
+    isTest: file.isTest,
+  };
+}
+
+/** Snowplow self-describing events are named by their schema: `iglu:com.acme/signed_up/jsonschema/1-0-0` is `signed_up`. */
+function schemaName(event: EventNameRef): EventNameRef {
+  if (event.kind === "literal") return { ...event, name: igluName(event.name) ?? event.name };
+  if (event.kind === "reference" && event.name !== undefined) return { ...event, name: igluName(event.name) ?? event.name };
+  if (event.kind === "template") return { ...event, pattern: igluName(event.pattern) ?? event.pattern };
+  return event;
 }
 
 function eventName(project: Project, file: FileSummary, val: Val, nameKeys: string[], text: (v: Val) => string): EventNameRef {

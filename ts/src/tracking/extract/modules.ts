@@ -18,6 +18,8 @@ interface Package {
   dir: string;
   entries: string[];
   subpaths: Map<string, string>;
+  /** An installed package (`resolvePackages`): its source is preferred over built output, declarations come last. */
+  installed?: boolean;
 }
 
 export interface ResolverInput {
@@ -27,6 +29,8 @@ export interface ResolverInput {
   files: Iterable<string>;
   packageJsons: string[];
   tsconfigs: string[];
+  /** package.json files of installed packages whose source may be read (`resolvePackages`), after the workspace's own. */
+  installed?: string[];
 }
 
 const JS_EXT = /\.(js|jsx|mjs|cjs)$/;
@@ -75,7 +79,8 @@ export class ModuleResolver {
   static async create(input: ResolverInput): Promise<ModuleResolver> {
     const resolver = new ModuleResolver(input.roots, input.files);
     resolver.realRoots = await Promise.all(input.roots.map((r) => realpath(r).catch(() => r)));
-    for (const file of input.packageJsons) await resolver.loadPackage(file);
+    for (const file of input.packageJsons) await resolver.loadPackage(file, false);
+    for (const file of input.installed ?? []) await resolver.loadPackage(file, true);
     // tsconfig.json first; siblings like tsconfig.app.json (Vite) or tsconfig.base.json add their aliases.
     const ordered = [...input.tsconfigs].sort((a, b) => Number(!/[tj]sconfig\.json$/.test(a)) - Number(!/[tj]sconfig\.json$/.test(b)) || (a < b ? -1 : 1));
     for (const file of ordered) {
@@ -105,7 +110,21 @@ export class ModuleResolver {
     return result;
   }
 
-  private compute(fromFile: string, dir: string, spec: string): string | undefined {
+  /**
+   * {@link resolve} for finding which repos import from which before anything is parsed: not cached (every import
+   * of every repo would stay in memory), and without the path-suffix guess, which never leaves the importing repo.
+   */
+  resolveAcross(fromFile: string, spec: string): string | undefined {
+    return this.compute(fromFile, path.dirname(fromFile), spec, false);
+  }
+
+  /** Forget resolved imports, e.g. once the repos that used them are done. */
+  clearCache(): void {
+    this.cache.clear();
+    this.suffixCache.clear();
+  }
+
+  private compute(fromFile: string, dir: string, spec: string, suffix = true): string | undefined {
     if (spec.startsWith("./") || spec.startsWith("../") || spec === "." || spec === "..") return this.probe(path.resolve(dir, spec));
     if (spec.startsWith("/") || /^[a-z]+:/.test(spec)) return undefined;
     const config = this.configFor(dir);
@@ -128,7 +147,7 @@ export class ModuleResolver {
     }
     const pkg = this.resolvePackage(spec);
     if (pkg) return pkg;
-    return this.bySuffix(fromFile, spec);
+    return suffix ? this.bySuffix(fromFile, spec) : undefined;
   }
 
   private resolvePackage(spec: string): string | undefined {
@@ -137,6 +156,7 @@ export class ModuleResolver {
     const pkg = this.packages.get(parts.slice(0, nameLength).join("/"));
     if (!pkg) return undefined;
     const sub = parts.slice(nameLength).join("/");
+    if (pkg.installed) return this.resolveInstalled(pkg, sub);
     if (!sub) {
       for (const entry of pkg.entries) {
         const found = this.probe(path.join(pkg.dir, entry)) ?? this.probe(path.join(pkg.dir, entry.replace(DIST_DIR, "src/").replace(/\.d\.[cm]?ts$|\.[cm]?js$/, "")));
@@ -150,6 +170,49 @@ export class ModuleResolver {
       if (found) return found;
     }
     return this.probe(path.join(pkg.dir, sub)) ?? this.probe(path.join(pkg.dir, "src", sub));
+  }
+
+  /**
+   * An installed package's entry (or `sub` path): its source when it ships one (`src/`, or `.ts` next to the built
+   * file), else the built JavaScript, else the type declarations, which still hold `declare const X = "..."` and enums.
+   */
+  private resolveInstalled(pkg: Package, sub: string): string | undefined {
+    const targets = sub ? [pkg.subpaths.get(`./${sub}`) ?? `./${sub}`] : [...pkg.entries, "./index"];
+    const sources: string[] = [];
+    const built: string[] = [];
+    const declarations: string[] = [];
+    for (const t of targets) {
+      const bare = t.replace(/\.d\.[cm]?ts$|\.[cm]?[jt]sx?$/, "");
+      sources.push(path.join(pkg.dir, bare.replace(DIST_DIR, "src/")), path.join(pkg.dir, "src", bare.replace(/^(\.\/)?/, "")));
+      (/\.d\.[cm]?ts$/.test(t) ? declarations : built).push(path.join(pkg.dir, t));
+      declarations.push(path.join(pkg.dir, `${bare}.d.ts`));
+    }
+    if (!sub) sources.push(path.join(pkg.dir, "src", "index"));
+    for (const base of sources) {
+      const found = this.probeSource(base);
+      if (found) return found;
+    }
+    for (const base of [...built, ...declarations]) {
+      const found = this.probe(base) ?? this.probeDeclaration(base);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  /** TypeScript source only: `base.ts`, `base.tsx` or `base/index.ts`. */
+  private probeSource(base: string): string | undefined {
+    for (const ext of [".ts", ".tsx", ".mts", ".cts"]) {
+      if (this.files.has(base + ext)) return base + ext;
+      const index = path.join(base, `index${ext}`);
+      if (this.files.has(index)) return index;
+    }
+    return undefined;
+  }
+
+  private probeDeclaration(base: string): string | undefined {
+    const stem = base.replace(/\.d\.[cm]?ts$|\.[cm]?js$/, "");
+    for (const candidate of [`${stem}.d.ts`, `${stem}.d.mts`, `${stem}.d.cts`, path.join(stem, "index.d.ts")]) if (this.files.has(candidate)) return candidate;
+    return undefined;
   }
 
   /** Bundler aliases (Vite, webpack) we can't read: accept a unique file whose path ends with the specifier. */
@@ -189,7 +252,8 @@ export class ModuleResolver {
       const index = path.join(base, `index${ext}`);
       if (this.files.has(index)) return index;
     }
-    return undefined;
+    // Declarations are only known inside installed packages (`resolvePackages`), whose built output may have no other.
+    return this.probeDeclaration(base);
   }
 
   private configFor(dir: string): CompilerPaths | undefined {
@@ -216,7 +280,7 @@ export class ModuleResolver {
     return found ?? undefined;
   }
 
-  private async loadPackage(file: string): Promise<void> {
+  private async loadPackage(file: string, installed: boolean): Promise<void> {
     let json: Record<string, unknown>;
     try {
       json = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
@@ -224,7 +288,7 @@ export class ModuleResolver {
       this.warnings.push(`${file}: unreadable package.json (${(err as Error).message})`);
       return;
     }
-    if (typeof json.name !== "string" || this.packages.has(json.name)) return;
+    if (!json || typeof json !== "object" || typeof json.name !== "string" || this.packages.has(json.name)) return;
     const entries: string[] = [];
     const subpaths = new Map<string, string>();
     for (const field of ["source", "module", "types", "typings", "main"]) if (typeof json[field] === "string") entries.push(json[field] as string);
@@ -248,7 +312,7 @@ export class ModuleResolver {
         if (k === ".") entries.unshift(target);
         else if (k.startsWith("./")) subpaths.set(k, target);
       }
-    this.packages.set(json.name, { dir: path.dirname(file), entries, subpaths });
+    this.packages.set(json.name, { dir: path.dirname(file), entries, subpaths, ...(installed && { installed }) });
   }
 
   private async loadTsconfig(file: string, seen: Set<string>): Promise<CompilerPaths | undefined> {

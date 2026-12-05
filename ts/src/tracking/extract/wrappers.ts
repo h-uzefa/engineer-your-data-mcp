@@ -1,17 +1,30 @@
 import type { AuditConfig } from "../types.js";
 import { objectKey } from "./analyze.js";
-import { isServerPackage, isSinkMethod, objectKeys, sdkForName, sdkForPackage, type Destination } from "./sdks.js";
+import { GTAG, isServerPackage, isSinkMethod, objectKeys, sdkForName, sdkForPackage, sinkLayout, type Destination } from "./sdks.js";
 import type { Project } from "./symbols.js";
 import { paramKey, unwrapLocal, type CallRecord, type FileSummary, type FnInfo, type Receiver, type Returned, type Target, type Val } from "./values.js";
 
 export interface ArgPath {
   arg: number;
   property?: string;
+  /** A key below `property`: Snowplow's `{ event: { schema, data } }`. */
+  sub?: string;
 }
 
-/** Where the event name sits; `nameKeys` are properties read when an event *object* is passed (`event.name`). */
+/**
+ * Where the event name sits; `nameKeys` are properties read when an event *object* is passed (`event.name`).
+ * `iglu`: the value is an Iglu schema URI whose name part is the event name (Snowplow self-describing events).
+ */
 export interface EventPath extends ArgPath {
   nameKeys?: string[];
+  iglu?: boolean;
+}
+
+/** The one event a per-event helper sends, resolved where the helper defines it. */
+export interface FixedEvent {
+  name: string;
+  file: FileSummary;
+  at: number;
 }
 
 export interface Wrapper {
@@ -33,6 +46,16 @@ export interface Wrapper {
   fallback: Val[];
   /** Property keys the wrapper (or one it calls) adds to what its callers pass (`{ ...props, source }`). */
   added: AddedProperty[];
+  /**
+   * A per-event helper (Segment Typewriter, Avo Codegen, or a one-call function in app code): it always sends this
+   * event, so `event` is unused, and its callers are the call sites. `properties` is then the caller's argument it
+   * forwards as the properties, and `added` the keys it writes itself, which are the event's own properties.
+   */
+  fixed?: FixedEvent;
+  /** Helper: offsets of the calls in its body that send the event, reported only when nothing calls the helper. */
+  sends?: number[];
+  /** Helper: it also sends properties it doesn't name (a spread of a computed object), so its callers' lists are open. */
+  propertiesOpen?: boolean;
 }
 
 /**
@@ -112,9 +135,10 @@ export class Wrappers {
     return [...this.byFn.values()];
   }
 
-  /** Method and function names any wrapper or configured callee can be called by. */
+  /** Method and function names any wrapper, helper or configured callee can be called by. */
   names(): Set<string> {
     const names = new Set<string>(this.byName.keys());
+    for (const w of this.byFn.values()) if (w.fixed && w.name) names.add(w.name);
     for (const c of this.configured) names.add(c.callee.split(".").pop()!);
     return names;
   }
@@ -128,6 +152,9 @@ export class Wrappers {
    * when it gave up before reaching the fixed point.
    */
   discover(files: FileSummary[]): boolean {
+    // Discovery may run again once more of the files' calls are read; it always starts over from the files.
+    this.classes.clear();
+    this.reindex(new Map());
     for (const f of files) for (const [cls, supers] of f.classes) this.classes.set(cls, [...(this.classes.get(cls) ?? []), ...supers]);
     const candidates = files.filter((f) => !f.isTest && f.fns.size);
     for (let round = 0; round < MAX_ROUNDS; round++) {
@@ -149,20 +176,26 @@ export class Wrappers {
     let best: { rank: number; spec: CallSpec; event: EventPath; properties?: ArgPath; fallback: Val[]; added: AddedProperty[] } | undefined;
     const destinations = new Set<string>();
     let properties: ArgPath | undefined;
+    const helper: HelperEvidence[] = [];
     for (const rec of fn.flows) {
       this.self = { file, fnId: fn.id };
       const spec = this.match(file, rec, false);
       this.self = undefined;
       // Direct recursion still resolves to itself.
       if (!spec || (spec.wrapper?.file === file && spec.wrapper.fnId === fn.id)) continue;
-      const ev = this.valueAt(file, rec.args, spec.event);
+      const ev = spec.wrapper?.fixed ? undefined : this.valueAt(file, rec.args, spec.event);
       const flow = ev && paramFlow(ev, fn.id);
-      if (!flow || flow.path.length > 1) continue;
+      if (!flow || flow.path.length > 1) {
+        const h = this.helperEvidence(file, fn, rec, spec, ev);
+        if (h) helper.push(h);
+        continue;
+      }
       const props = spec.properties && this.valueAt(file, rec.args, spec.properties);
       const pflow = props && propsFlow(props, fn.id);
       properties ??= pflow;
       for (const d of spec.destinations) destinations.add(d);
       const event: EventPath = { arg: flow.index, property: flow.path[0] };
+      if (spec.event.iglu) event.iglu = true;
       const nameKeys = flow.path.length === 0 ? [...new Set([...flow.nameKeys, ...(spec.event.nameKeys ?? [])])] : flow.nameKeys;
       if (nameKeys.length) event.nameKeys = nameKeys;
       // Sent when the argument is left out: the parameter's default, or the values next to it (`name || "X"`).
@@ -174,7 +207,7 @@ export class Wrappers {
       const fallback = others.some(nameLike) ? others.filter((l) => !(l.k === "str" && l.v === "")) : [];
       if (!best || spec.rank > best.rank) best = { rank: spec.rank, spec, event, properties: pflow, fallback, added: this.addedBy(file, fn, rec, spec, props) };
     }
-    if (!best) return undefined;
+    if (!best) return this.helperOf(file, fn, helper);
     return {
       name: fn.name,
       owner: fn.owner,
@@ -204,7 +237,9 @@ export class Wrappers {
       else out.push({ name, by, val });
     };
     const obj = props && unwrapLocal(props);
-    if (obj?.k === "obj") for (const [name, val] of obj.props) own(name, val, fn.display);
+    // `dataLayer.push({ event, ...data })`: the properties are the object holding the name, which is not one of them.
+    const sameObject = spec.properties?.property === undefined && spec.properties?.arg === spec.event.arg ? spec.event.property : undefined;
+    if (obj?.k === "obj") for (const [name, val] of obj.props) if (name !== sameObject) own(name, val, fn.display);
     for (const inner of spec.wrapper?.added ?? []) {
       if (out.some((a) => a.name === inner.name)) continue;
       if (inner.val) out.push(inner);
@@ -216,6 +251,60 @@ export class Wrappers {
     return out;
   }
 
+  /**
+   * A call in `fn` sending one fixed event (a string or constant name, or another helper's event) with properties
+   * taken from `fn`'s parameters, when `fn` may be a per-event helper: the file says it is generated, or the call is
+   * `fn`'s whole body. An ordinary function that also does other things and happens to send a fixed event is not one.
+   */
+  private helperEvidence(file: FileSummary, fn: FnInfo, rec: CallRecord, spec: CallSpec, ev: Val | undefined): HelperEvidence | undefined {
+    if (!fn.name || (!file.generated && fn.sole !== rec.at)) return undefined;
+    let fixed = spec.wrapper?.fixed;
+    if (!fixed) {
+      if (!ev || isParamFlow(ev)) return undefined;
+      const s = this.project.stringOf(file, ev);
+      if (!s) return undefined;
+      fixed = { name: spec.event.iglu ? (igluName(s.value) ?? s.value) : s.value, file: s.file, at: s.at };
+    }
+    const props = spec.properties && this.valueAt(file, rec.args, spec.properties);
+    const forward = props && propsFlow(props, fn.id);
+    // In app code the helper must pass a parameter on as the properties (`(props) => track("X", props)`, or a spread of
+    // it): a function building its own object from its arguments (`({ id }) => track("X", { project_id: id })`) is an
+    // ordinary function whose call site is its body. A generated file's helper may map keys (Avo) or take nothing.
+    if (!file.generated && !forward) return undefined;
+    const added = this.addedBy(file, fn, rec, spec, props);
+    // Keys it sends without naming them: a spread of something other than the forwarded parameter, or a value it computes.
+    const obj = props && this.object(file, props);
+    const open = obj
+      ? obj.open || obj.spreads.some((sp) => !isParamFlow(sp))
+      : props !== undefined && !forward && unwrapLocal(props).k !== "null";
+    return { fixed, spec, at: rec.at, forward, added, open: open || !!spec.wrapper?.propertiesOpen };
+  }
+
+  /** `fn` as a per-event helper, when every helper-like call in it sends the same event. */
+  private helperOf(file: FileSummary, fn: FnInfo, evidence: HelperEvidence[]): Wrapper | undefined {
+    const first = evidence[0];
+    if (!first || new Set(evidence.map((h) => h.fixed.name)).size !== 1) return undefined;
+    const added: AddedProperty[] = [];
+    for (const h of evidence) for (const a of h.added) if (!added.some((x) => x.name === a.name)) added.push(a);
+    return {
+      name: fn.name,
+      owner: fn.owner,
+      ownerTypes: fn.ownerTypes,
+      display: fn.display,
+      file,
+      fnId: fn.id,
+      event: { arg: -1 },
+      properties: evidence.find((h) => h.forward)?.forward,
+      destinations: new Set(evidence.flatMap((h) => [...h.spec.destinations])),
+      via: [fn.display, ...first.spec.via],
+      fallback: [],
+      added,
+      fixed: first.fixed,
+      sends: evidence.map((h) => h.at),
+      ...(evidence.some((h) => h.open) && { propertiesOpen: true }),
+    };
+  }
+
   private reindex(wrappers: Map<string, Wrapper>): void {
     this.byFn.clear();
     this.byName.clear();
@@ -223,6 +312,11 @@ export class Wrappers {
     this.byFile.clear();
     for (const [key, w] of wrappers) {
       this.byFn.set(key, w);
+      // Helpers are matched only where a call is bound to them (an import, a local function, `this`), never by name.
+      if (w.fixed) {
+        if (w.name) for (const owner of new Set([w.owner, ...(w.ownerTypes ?? [])])) if (owner) push(this.byOwner, `${owner}.${w.name}`, w);
+        continue;
+      }
       push(this.byFile, w.file.abs, w);
       if (!w.name) continue;
       push(this.byName, w.name, w);
@@ -280,24 +374,25 @@ export class Wrappers {
   /** {@link match} without configured wrappers. */
   private discovered(file: FileSummary, rec: CallRecord, final: boolean): CallSpec | undefined {
     const t = rec.target;
-    if (t.k === "sdk") return this.sdkSpec(file, rec, t.dest, t.gtag, 3);
+    if (t.k === "sdk") return this.sdkSpec(file, rec, t.dest, t.sink, t.fn, 3);
     if (t.k === "member") {
       const client = this.importedClient(file, t);
-      if (client) return isSinkMethod(client.dest, t.method) ? this.sdkSpec(file, rec, client.dest, false, 3, client.server) : undefined;
+      if (client) return isSinkMethod(client.dest, t.method) ? this.sdkSpec(file, rec, client.dest, t.method, false, 3, client.server) : undefined;
       // `getPostHog().capture(...)` or `const ph = makeClient()` with the factory imported from a module where it returns a client.
       const made = this.factoryReturn(file, t.recv);
-      if (made?.sdk) return isSinkMethod(made.sdk, t.method) ? this.sdkSpec(file, rec, made.sdk, false, 3, made.server) : undefined;
+      if (made?.sdk) return isSinkMethod(made.sdk, t.method) ? this.sdkSpec(file, rec, made.sdk, t.method, false, 3, made.server) : undefined;
     }
     if (t.k === "ident" && t.bind.k === "method" && t.bind.source) {
       // `capture: PostHog["capture"]`, typed as an SDK client's method.
       const dest = sdkForPackage(t.bind.source);
-      if (dest) return isSinkMethod(dest, t.bind.method) ? this.sdkSpec(file, rec, dest, false, 3, isServerPackage(t.bind.source)) : undefined;
+      if (dest)
+        return isSinkMethod(dest, t.bind.method) ? this.sdkSpec(file, rec, dest, t.bind.method, false, 3, isServerPackage(t.bind.source)) : undefined;
     }
     const precise = this.precise(file, t);
     if (precise) return precise === "none" ? undefined : specOf(precise, 2);
     if (t.k === "member") {
       const dest = this.sdkByEvidence(file, t);
-      const spec = dest && this.sdkSpec(file, rec, dest, false, 2);
+      const spec = dest && this.sdkSpec(file, rec, dest, t.method, false, 2);
       // An SDK imported somewhere in the file is weak evidence: when the call doesn't fit that SDK
       // (`instance.track(EVENTS.X)` passing an event definition), let the name-based match have a go.
       if (spec && this.valueAt(file, rec.args, spec.event) !== undefined) return spec;
@@ -384,19 +479,46 @@ export class Wrappers {
     return r.file.returns.get(r.val.id);
   }
 
-  /** `server`: the client is the server SDK flavour, whose calls take one object; defaults to what this file imports. */
+  /**
+   * How a call of SDK sink `sink` (a method, or with `fn` an imported function) reads its arguments. `server`: the
+   * client is the server SDK flavour, whose calls take one object; defaults to what this file imports.
+   */
   private sdkSpec(
     file: FileSummary,
     rec: CallRecord,
     dest: Destination,
-    gtag: boolean,
+    sink: string,
+    fn: boolean,
     rank: number,
     server = file.sdkServer.has(dest),
   ): CallSpec | undefined {
-    if (gtag) {
+    if (fn && sink === GTAG) {
       const first = rec.args[0] && unwrapLocal(rec.args[0]);
       if (!first || first.k !== "str" || first.v !== "event") return undefined;
       return { event: { arg: 1 }, properties: { arg: 2 }, destinations: [dest], via: [], rank };
+    }
+    const layout = sinkLayout(dest, sink, fn);
+    if (layout.form === "positional")
+      return { event: { arg: layout.event }, properties: { arg: layout.properties }, destinations: [dest], via: [], rank };
+    if (layout.form === "object") {
+      const arg = rec.args[0];
+      if (!arg || arg.k === "spread") return undefined;
+      const obj = this.object(file, arg);
+      // Only an object (or, in a wrapper's body, a parameter holding one) is such an event.
+      if (!obj && unwrapLocal(arg).k !== "param") return undefined;
+      let event: EventPath = { arg: 0, property: layout.event, ...(layout.eventSub !== undefined && { sub: layout.eventSub }) };
+      let properties: ArgPath = { arg: 0, ...(layout.properties !== undefined && { property: layout.properties }), ...(layout.propertiesSub !== undefined && { sub: layout.propertiesSub }) };
+      // React Native's `trackSelfDescribingEvent({ schema, data })` takes the inner object itself.
+      if (obj && layout.eventSub !== undefined && objectKey(obj, layout.event) === undefined && objectKey(obj, layout.eventSub) !== undefined) {
+        event = { arg: 0, property: layout.eventSub };
+        properties = { arg: 0, ...(layout.propertiesSub !== undefined && { property: layout.propertiesSub }) };
+      }
+      if (layout.iglu) event.iglu = true;
+      // `dataLayer.push({ ecommerce: null })` is not an event: the name key must be there. Nor is the GTM snippet's
+      // own `{ "gtm.start": ..., event: "gtm.js" }`: GTM's `gtm.*` events are its built-in ones.
+      const name = obj && objectKey(obj, event.property!);
+      if (obj && (!name || (dest === "gtm" && name.k === "str" && name.v.startsWith("gtm.")))) return undefined;
+      return { event, properties, destinations: [dest], via: [], rank };
     }
     const arg = rec.args[0];
     const first = arg && unwrapLocal(arg.k === "spread" ? arg.val : arg);
@@ -639,7 +761,8 @@ export class Wrappers {
       }
     }
     if (!v || p.property === undefined) return v;
-    return this.propertyOf(file, v, p.property, 0);
+    const prop = this.propertyOf(file, v, p.property, 0);
+    return prop && p.sub !== undefined ? this.propertyOf(file, prop, p.sub, 0) : prop;
   }
 
   /** Property `key` of a value: an object literal, a constant, a parameter, or each branch of a conditional. */
@@ -682,10 +805,35 @@ function specOf(w: Wrapper, rank: number): CallSpec {
   return { event: w.event, properties: w.properties, destinations: w.destinations, via: w.via, wrapper: w, rank };
 }
 
+/** A call that would make its function a per-event helper (see `helperEvidence`). */
+interface HelperEvidence {
+  fixed: FixedEvent;
+  spec: CallSpec;
+  at: number;
+  forward?: ArgPath;
+  added: AddedProperty[];
+  open: boolean;
+}
+
+/** The name part of an Iglu schema URI, `iglu:com.acme/signed_up/jsonschema/1-0-0` → `signed_up`. */
+export function igluName(uri: string): string | undefined {
+  return /^iglu:[^/]+\/([^/]+)\/[^/]+\/[^/]+$/.exec(uri)?.[1];
+}
+
 /** What a wrapper resolves to, for detecting the end of discovery. */
 function fingerprint(w: Wrapper | undefined): string {
   return w
-    ? JSON.stringify([w.event, w.properties, [...w.destinations].sort(), w.via, w.fallback.map((f) => [f.k, f.s, f.e]), w.added.map((a) => [a.name, a.param])])
+    ? JSON.stringify([
+        w.event,
+        w.properties,
+        [...w.destinations].sort(),
+        w.via,
+        w.fallback.map((f) => [f.k, f.s, f.e]),
+        w.added.map((a) => [a.name, a.param]),
+        w.fixed && [w.fixed.name, w.fixed.file.abs, w.fixed.at],
+        w.sends,
+        w.propertiesOpen,
+      ])
     : "";
 }
 

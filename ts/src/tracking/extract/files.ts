@@ -1,12 +1,22 @@
-import { readdir, realpath, stat } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { parseSync } from "oxc-parser";
 
-/** Directories that never hold first-party source worth scanning (hidden ones like .git, .next are skipped too). */
-const SKIPPED_DIRS = new Set(["node_modules", "dist", "build", "vendor", "coverage"]);
+/**
+ * Directories that never hold first-party source worth scanning: dependencies, build and export output,
+ * generated code. Hidden ones (.git, .next, .output, .turbo) are skipped too. An `include` glob naming one
+ * of them as a path segment (`src/generated/**`) has it walked after all.
+ */
+const SKIPPED_DIRS = new Set(["node_modules", "dist", "build", "vendor", "coverage", "out", "storybook-static", "generated"]);
 export const SOURCE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"];
 const SOURCE_EXT = new Set(SOURCE_EXTENSIONS);
+/** Languages that commonly hold tracking code the extractor doesn't read, counted so a thin result is explained. */
+const UNSUPPORTED_EXT = new Set([".py", ".rb", ".go", ".java", ".kt", ".swift", ".m", ".cs", ".php", ".dart", ".rs", ".scala", ".ex", ".exs"]);
 export const MAX_FILE_BYTES = 1_000_000;
+const GIT_TIMEOUT_MS = 60_000;
+const GIT_MAX_BUFFER = 256 * 1024 * 1024;
+const STAT_BATCH = 256;
 
 export interface SourceFile {
   /** Absolute path. */
@@ -26,73 +36,290 @@ export interface RepoFiles {
   /** tsconfig*.json / jsconfig*.json files, for path aliases. */
   tsconfigs: string[];
   skipped: { file: string; reason: string }[];
+  /** Files in languages the extractor doesn't read, by extension, within the include/exclude globs. */
+  unsupported: Record<string, number>;
+  /** How the files were listed: `git ls-files` in a git checkout, else a walk honouring .gitignore files. */
+  lister: "git" | "walk";
+  /** Problems listing the repo that may change what was scanned, e.g. git failing in a checkout. */
+  warnings: string[];
+}
+
+/** A listed file, before the size and symlink checks. */
+interface Entry {
+  abs: string;
+  rel: string;
+  name: string;
 }
 
 /**
- * List the source files of one repo. Symlinked files are followed only when
- * they resolve inside the repo; symlinked directories are never followed,
- * which also rules out cycles.
+ * List the source files of one repo. In a git checkout the files are what `git ls-files` lists (tracked plus
+ * untracked, without what .gitignore excludes), so ignored build output and copies are skipped; elsewhere the
+ * directory is walked, honouring the .gitignore files in it. Either way dependency, build and hidden folders are
+ * skipped, symlinked files are followed only when they resolve inside the repo, and symlinked directories are
+ * never followed, which also rules out cycles.
  */
 export async function listRepoFiles(root: string, include?: string[], exclude?: string[]): Promise<RepoFiles> {
   const realRoot = await realpath(root);
   const includes = include?.length ? include.map(globToRegExp) : undefined;
   const excludes = (exclude ?? []).map(globToRegExp);
-  const out: RepoFiles = { scanned: [], all: new Map(), packageJsons: [], tsconfigs: [], skipped: [] };
+  // Default-skipped folders an include glob names explicitly, e.g. `src/generated/**`.
+  const forced = new Set((include ?? []).flatMap((g) => g.split("/")).filter((s) => SKIPPED_DIRS.has(s) || /^\.[^.*]/.test(s)));
+  const skipDir = (name: string) => (SKIPPED_DIRS.has(name) || name.startsWith(".")) && !forced.has(name);
+  const out: RepoFiles = { scanned: [], all: new Map(), packageJsons: [], tsconfigs: [], skipped: [], unsupported: {}, lister: "walk", warnings: [] };
 
-  const walk = async (dir: string): Promise<void> => {
-    let entries;
+  let entries: Entry[] | undefined;
+  if (await insideGitCheckout(realRoot)) {
     try {
-      entries = await readdir(dir, { withFileTypes: true });
+      entries = await gitEntries(root, skipDir, out);
+      out.lister = "git";
+    } catch (err) {
+      out.warnings.push(`${root}: \`git ls-files\` failed (${(err as Error).message}); listed the folder instead, honouring .gitignore files`);
+    }
+  }
+  entries ??= await walkEntries(root, skipDir, out);
+
+  const inGlobs = (rel: string) => (!includes || includes.some((re) => re.test(rel))) && !excludes.some((re) => re.test(rel));
+  for (let i = 0; i < entries.length; i += STAT_BATCH) {
+    const batch = entries.slice(i, i + STAT_BATCH);
+    const checked = await Promise.all(batch.map((e) => checkEntry(e, realRoot)));
+    checked.forEach((result, j) => {
+      const e = batch[j]!;
+      if (typeof result === "string") {
+        out.skipped.push({ file: e.rel, reason: result });
+        return;
+      }
+      if (result === undefined) return;
+      if (e.name === "package.json") out.packageJsons.push(e.abs);
+      else if (/^[tj]sconfig(\.[\w-]+)?\.json$/.test(e.name)) out.tsconfigs.push(e.abs);
+      if (!isSourceName(e.name)) {
+        const ext = path.extname(e.name).toLowerCase();
+        if (UNSUPPORTED_EXT.has(ext) && inGlobs(e.rel)) out.unsupported[ext] = (out.unsupported[ext] ?? 0) + 1;
+        return;
+      }
+      if (result.size > MAX_FILE_BYTES) {
+        out.skipped.push({ file: e.rel, reason: "larger than 1 MB" });
+        return;
+      }
+      const file = { abs: e.abs, rel: e.rel, size: result.size };
+      out.all.set(e.abs, file);
+      if (inGlobs(e.rel)) out.scanned.push(file);
+    });
+  }
+  return out;
+}
+
+/** Only files the extractor reads or counts are checked on disk. */
+async function checkEntry(e: Entry, realRoot: string): Promise<{ size: number } | string | undefined> {
+  const wanted =
+    isSourceName(e.name) || e.name === "package.json" || /^[tj]sconfig(\.[\w-]+)?\.json$/.test(e.name) || UNSUPPORTED_EXT.has(path.extname(e.name).toLowerCase());
+  return wanted ? fileInfo(e.abs, realRoot) : undefined;
+}
+
+/**
+ * Size of a regular file (following a symlink only when it stays inside `realRoot`), a reason to skip it,
+ * or undefined for anything else.
+ */
+async function fileInfo(abs: string, realRoot: string): Promise<{ size: number } | string | undefined> {
+  try {
+    const info = await lstat(abs);
+    if (info.isSymbolicLink()) {
+      let target: string;
+      try {
+        target = await realpath(abs);
+      } catch {
+        return "broken symlink";
+      }
+      if (!isInside(realRoot, target)) return "symlink leaves the repo";
+      const t = await stat(target);
+      return t.isFile() ? { size: t.size } : undefined;
+    }
+    return info.isFile() ? { size: info.size } : undefined;
+  } catch (err) {
+    // Listed by git but deleted in the working tree: nothing to read.
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    return `unreadable: ${(err as Error).message}`;
+  }
+}
+
+/** Whether `dir` is inside a git working tree: a `.git` folder or file here or in a parent. */
+async function insideGitCheckout(dir: string): Promise<boolean> {
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (await lstat(path.join(d, ".git")).then(() => true, () => false)) return true;
+    if (path.dirname(d) === d) return false;
+  }
+}
+
+/**
+ * Files git lists below `root`: tracked ones and untracked ones .gitignore doesn't exclude, with the default
+ * skipped folders left out. Run without a shell, with fsmonitor off so no configured command runs.
+ * Submodules (listed as folders) are walked.
+ */
+async function gitEntries(root: string, skipDir: (name: string) => boolean, out: RepoFiles): Promise<Entry[]> {
+  const stdout = await new Promise<Buffer>((resolve, reject) => {
+    execFile(
+      "git",
+      ["-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+      { cwd: root, encoding: "buffer", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } },
+      (err, data, stderr) => {
+        if (err) reject(new Error(stderr.toString("utf8").trim().split("\n")[0] || err.message));
+        else resolve(data);
+      },
+    );
+  });
+  const seen = new Set<string>();
+  const entries: Entry[] = [];
+  const submodules: string[] = [];
+  for (const raw of stdout.toString("utf8").split("\0")) {
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    const parts = raw.split("/");
+    if (parts.slice(0, -1).some(skipDir)) continue;
+    const abs = path.join(root, ...parts);
+    entries.push({ abs, rel: raw, name: parts.at(-1)! });
+  }
+  // A submodule is listed as one entry that is a folder (never a symlink to one): walk it like a plain folder.
+  const dirs = await Promise.all(entries.map((e) => (path.extname(e.name) ? false : lstat(e.abs).then((s) => s.isDirectory(), () => false))));
+  const files = entries.filter((e, i) => {
+    if (dirs[i] && !skipDir(e.name)) submodules.push(e.abs);
+    return !dirs[i];
+  });
+  for (const dir of submodules) files.push(...(await walkEntries(root, skipDir, out, dir)));
+  return files.sort((a, b) => comparePaths(a.rel, b.rel));
+}
+
+/**
+ * Files below `start` (default `root`), walked in name order, skipping what the .gitignore files on the way
+ * (root and nested) exclude, as far as their common patterns go: globs, `**`, `/` anchors, trailing-slash folders
+ * and `!` negation.
+ */
+async function walkEntries(root: string, skipDir: (name: string) => boolean, out: RepoFiles, start = root): Promise<Entry[]> {
+  const entries: Entry[] = [];
+  const walk = async (dir: string, rules: IgnoreRules[]): Promise<void> => {
+    let list;
+    try {
+      list = await readdir(dir, { withFileTypes: true });
     } catch (err) {
       out.skipped.push({ file: toRel(root, dir) || ".", reason: `unreadable directory: ${(err as Error).message}` });
       return;
     }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const entry of entries) {
+    const here = list.some((e) => e.name === ".gitignore" && e.isFile()) ? await readIgnore(path.join(dir, ".gitignore"), toRel(root, dir), out) : undefined;
+    const active = here ? [...rules, here] : rules;
+    list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of list) {
       const abs = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (!SKIPPED_DIRS.has(entry.name) && !entry.name.startsWith(".")) await walk(abs);
-        continue;
-      }
-      let isFile = entry.isFile();
-      if (entry.isSymbolicLink()) {
-        try {
-          const target = await realpath(abs);
-          if (!isInside(realRoot, target)) {
-            out.skipped.push({ file: toRel(root, abs), reason: "symlink leaves the repo" });
-            continue;
-          }
-          isFile = (await stat(target)).isFile();
-        } catch {
-          out.skipped.push({ file: toRel(root, abs), reason: "broken symlink" });
-          continue;
-        }
-      }
-      if (!isFile) continue;
-      if (entry.name === "package.json") out.packageJsons.push(abs);
-      else if (/^[tj]sconfig(\.[\w-]+)?\.json$/.test(entry.name)) out.tsconfigs.push(abs);
-      if (!isSourceName(entry.name)) continue;
       const rel = toRel(root, abs);
-      let size: number;
-      try {
-        size = (await stat(abs)).size;
-      } catch (err) {
-        out.skipped.push({ file: rel, reason: `unreadable: ${(err as Error).message}` });
+      if (entry.isDirectory()) {
+        if (!skipDir(entry.name) && !ignored(active, rel, true)) await walk(abs, active);
         continue;
       }
-      if (size > MAX_FILE_BYTES) {
-        out.skipped.push({ file: rel, reason: "larger than 1 MB" });
-        continue;
-      }
-      const file = { abs, rel, size };
-      out.all.set(abs, file);
-      if (includes && !includes.some((re) => re.test(rel))) continue;
-      if (excludes.some((re) => re.test(rel))) continue;
-      out.scanned.push(file);
+      if (ignored(active, rel, false)) continue;
+      if (entry.isFile() || entry.isSymbolicLink()) entries.push({ abs, rel, name: entry.name });
     }
   };
-  await walk(root);
-  return out;
+  await walk(start, []);
+  return entries;
+}
+
+interface IgnoreRule {
+  re: RegExp;
+  negate: boolean;
+  dirOnly: boolean;
+}
+
+/** The rules of one .gitignore, matched against paths relative to its folder (`base`, repo-relative). */
+interface IgnoreRules {
+  base: string;
+  rules: IgnoreRule[];
+}
+
+async function readIgnore(file: string, base: string, out: RepoFiles): Promise<IgnoreRules | undefined> {
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (err) {
+    out.warnings.push(`${file}: unreadable .gitignore (${(err as Error).message})`);
+    return undefined;
+  }
+  const rules = parseGitignore(text);
+  return rules.length ? { base, rules } : undefined;
+}
+
+/** The common subset of .gitignore syntax: comments, `!` negation, `\` escapes of a leading `#`/`!`, trailing-slash folders. */
+export function parseGitignore(text: string): IgnoreRule[] {
+  const rules: IgnoreRule[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.replace(/(?<!\\)\s+$/, "");
+    if (!line || line.startsWith("#")) continue;
+    const negate = line.startsWith("!");
+    if (negate) line = line.slice(1);
+    line = line.replace(/^\\([#!])/, "$1");
+    const dirOnly = line.endsWith("/");
+    if (!line.replace(/\/+$/, "")) continue;
+    rules.push({ re: globToRegExp(line), negate, dirOnly });
+  }
+  return rules;
+}
+
+/** Whether the last rule matching `rel` (repo-relative) excludes it; deeper .gitignore files come later and win. */
+function ignored(sets: readonly IgnoreRules[], rel: string, isDir: boolean): boolean {
+  let result = false;
+  for (const set of sets) {
+    if (set.base && !rel.startsWith(`${set.base}/`)) continue;
+    const sub = set.base ? rel.slice(set.base.length + 1) : rel;
+    for (const rule of set.rules) if ((!rule.dirOnly || isDir) && rule.re.test(sub)) result = !rule.negate;
+  }
+  return result;
+}
+
+/** Order of a directory walk that sorts each folder's entries by name: by path segment, not by whole string. */
+function comparePaths(a: string, b: string): number {
+  const pa = a.split("/");
+  const pb = b.split("/");
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+    if (pa[i] !== pb[i]) return pa[i]! < pb[i]! ? -1 : 1;
+  }
+  return pa.length - pb.length;
+}
+
+const MAX_PACKAGE_FILES = 5000;
+
+/**
+ * Source and declaration files of an installed package (`resolvePackages`), read for constants and never executed:
+ * `dir` is the package's folder under the repo's node_modules, `root` the repo (paths are relative to it). Its own
+ * node_modules and hidden folders are left out, and so is anything a symlink leads to outside `dir`.
+ */
+export async function listPackageFiles(root: string, dir: string): Promise<{ files: SourceFile[]; truncated: boolean; unreadable: string[] }> {
+  const realDir = await realpath(dir);
+  const files: SourceFile[] = [];
+  const unreadable: string[] = [];
+  let truncated = false;
+  const walk = async (d: string): Promise<void> => {
+    let list;
+    try {
+      list = await readdir(d, { withFileTypes: true });
+    } catch (err) {
+      unreadable.push(`${toRel(root, d)} (${(err as Error).message})`);
+      return;
+    }
+    list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of list) {
+      if (files.length >= MAX_PACKAGE_FILES) {
+        truncated = true;
+        return;
+      }
+      const abs = path.join(d, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules" && !entry.name.startsWith(".")) await walk(abs);
+        continue;
+      }
+      const declaration = /\.d\.[cm]?ts$/.test(entry.name);
+      if (!declaration && !isSourceName(entry.name)) continue;
+      const info = await fileInfo(abs, realDir);
+      if (typeof info === "object" && info.size <= MAX_FILE_BYTES) files.push({ abs, rel: toRel(root, abs), size: info.size });
+    }
+  };
+  await walk(dir);
+  return { files, truncated, unreadable };
 }
 
 function isSourceName(name: string): boolean {

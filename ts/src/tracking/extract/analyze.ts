@@ -18,17 +18,20 @@ import {
   type TSTypeAnnotation,
   type VariableDeclarator,
 } from "oxc-parser";
+import type { FindingRule } from "../types.js";
 import { extractScripts } from "./files.js";
-import { GTAG, isServerPackage, isSinkFunction, isSinkMethod, sdkForGlobal, sdkForPackage, type Destination } from "./sdks.js";
+import { analyticsPackage, GTAG, isServerPackage, isSinkFunction, isSinkMethod, sdkForGlobal, sdkForPackage, type Destination } from "./sdks.js";
 import {
   lineStartsOf,
   paramKey,
+  position,
   type CallRecord,
   type ExportEntry,
   type FileSummary,
   type FnInfo,
   type IdentBind,
   type Receiver,
+  type Suppression,
   type Target,
   type TopBinding,
   type Val,
@@ -52,6 +55,40 @@ export interface AnalyzeOptions {
   want?: (target: Target, name: string) => boolean;
   /** Vue and Svelte: analyse the markup event handlers it accepts too (see `extractScripts`). */
   handlers?: (expression: string) => boolean;
+  /** "index": also record calls that look like tracking (see {@link FileSummary.candidates}). */
+  candidates?: boolean;
+  /**
+   * "index": callees a declared wrapper matches. Other calls to a function of the same file that passes nothing on
+   * are dropped from the summary, since they can't make the caller a wrapper.
+   */
+  declared?: (callee: string) => boolean;
+  /**
+   * "index": which calls inside functions to keep in `fns`; the others are only noted in `deferred`. Lets the first
+   * index pass keep just the calls that can reach a sink, and read a file again when it turns out to call a wrapper.
+   */
+  keepFlow?: (rec: CallRecord) => boolean;
+}
+
+/** The name a call is made by, as wrappers are matched: the method, the function, or the import it is bound to. */
+export function calledNames(target: Target): string[] {
+  switch (target.k) {
+    case "sdk":
+      return [target.sink];
+    case "member":
+      return [target.method];
+    case "ident":
+      return target.bind.k === "import" ? [target.name, target.bind.imported] : target.bind.k === "method" ? [target.name, target.bind.method] : [target.name];
+    default:
+      return [];
+  }
+}
+
+/** A call whose callee may be bound, through an import or a factory, to a function of another module under another name. */
+function boundElsewhere(target: Target): boolean {
+  if (target.k === "ident") return target.bind.k === "import" || target.bind.k === "result" || target.bind.k === "method";
+  if (target.k !== "member") return false;
+  const r = target.recv;
+  return r.k === "import" || r.k === "local" || ((r.k === "hint" || r.k === "other") && r.source !== undefined);
 }
 
 export type AnalyzeResult = { ok: true; summary: FileSummary } | { ok: false; error: string };
@@ -62,7 +99,7 @@ export function analyzeFile(file: FileRef, text: string, options: AnalyzeOptions
   let filename = file.abs;
   if (/\.(vue|svelte)$/.test(file.abs)) {
     const scripts = extractScripts(text, options.handlers, file.abs.endsWith(".vue") ? "vue" : "svelte");
-    if (!scripts) return { ok: true, summary: emptySummary(file, text) };
+    if (!scripts) return { ok: true, summary: emptySummary(file, text, false) };
     code = scripts.code;
     filename = `${file.abs}.${scripts.lang}`;
   }
@@ -82,7 +119,7 @@ export function analyzeFile(file: FileRef, text: string, options: AnalyzeOptions
   }
   const errors = result.errors.filter((e) => e.severity === "Error");
   if (errors.length) return { ok: false, error: errors[0]!.message };
-  const analyzer = new Analyzer(file, code, options);
+  const analyzer = new Analyzer(file, code, options, isGeneratedHeader(code));
   try {
     analyzer.run(result.program.body);
   } catch (err) {
@@ -91,13 +128,15 @@ export function analyzeFile(file: FileRef, text: string, options: AnalyzeOptions
     const message = (err as Error).message;
     return { ok: false, error: err instanceof RangeError ? `too deeply nested to analyse (${message})` : `could not analyse: ${message}` };
   }
+  if (options.mode === "calls") readSuppressions(analyzer.summary, code, result.comments);
   return { ok: true, summary: analyzer.summary };
 }
 
-function emptySummary(file: FileRef, text: string): FileSummary {
+function emptySummary(file: FileRef, text: string, generated: boolean): FileSummary {
   return {
     ...file,
     lineStarts: lineStartsOf(text),
+    generated,
     top: new Map(),
     exports: new Map(),
     stars: [],
@@ -105,9 +144,73 @@ function emptySummary(file: FileRef, text: string): FileSummary {
     calls: [],
     sdkImports: new Set(),
     sdkServer: new Set(),
+    analytics: new Map(),
+    candidates: [],
+    suppressions: new Map(),
     classes: new Map(),
     returns: new Map(),
   };
+}
+
+/** Comments before the first statement that say the file is generated (Segment Typewriter, Avo, GraphQL codegen...). */
+const GENERATED_MARK = /@generated\b|\bauto-?generated\b|\bautomatically generated\b|\bdo not edit\b|\bgenerated (?:by|with|from)\b/i;
+
+export function isGeneratedHeader(code: string): boolean {
+  const head = /^(?:#![^\n]*\n)?(?:\s*(?:\/\/[^\n]*|\/\*[\s\S]*?\*\/))+/.exec(code.slice(0, 4000).replace(/^\s+/, ""));
+  return !!head && GENERATED_MARK.test(head[0]);
+}
+
+/** Every rule name, so a misspelt name in a `tracking-audit-ignore` comment is reported instead of silencing nothing. */
+export const RULE_NAMES: Readonly<Record<FindingRule, true>> = {
+  unplanned_event: true,
+  planned_not_in_code: true,
+  property_unplanned: true,
+  property_missing: true,
+  property_type_mismatch: true,
+  planned_not_observed: true,
+  observed_not_in_code: true,
+  observed_property_type_drift: true,
+  deprecated_event_sent: true,
+  naming_convention: true,
+  near_duplicate_names: true,
+  inconsistent_properties: true,
+  unresolved_event_name: true,
+};
+
+const SUPPRESS_MARK = /(?:^|[\s*])tracking-audit-ignore(?![\w-])([^\n]*)/;
+
+/**
+ * `// tracking-audit-ignore` (every rule) or `// tracking-audit-ignore naming_convention, unplanned_event`, also
+ * inside a block comment. Words after the names that aren't rule names (a reason) are reported, not guessed at.
+ */
+export function parseSuppression(comment: string): Suppression | undefined {
+  const m = SUPPRESS_MARK.exec(comment);
+  if (!m) return undefined;
+  // Words after the marker, up to anything that isn't a list of names (`--` and a reason, say).
+  const list = /^[\s,]*((?:[A-Za-z_][\w-]*[\s,]*)*)/.exec(m[1] ?? "")![1]!;
+  const names = list.split(/[\s,]+/).filter(Boolean);
+  if (!names.length) return { rules: ["*"], unknown: [] };
+  const rules = names.filter((n): n is FindingRule => Object.hasOwn(RULE_NAMES, n));
+  return { rules, unknown: names.filter((n) => !Object.hasOwn(RULE_NAMES, n)) };
+}
+
+/**
+ * Suppression comments by the line they end on: one applies to a call on that line, and, when it stands on its own
+ * line, to a call on the next (a trailing comment after one call never silences the call below it).
+ */
+function readSuppressions(summary: FileSummary, code: string, comments: readonly { value: string; start: number; end: number }[]): void {
+  for (const c of comments) {
+    if (!c.value.includes("tracking-audit-ignore")) continue;
+    const s = parseSuppression(c.value);
+    if (!s) continue;
+    const start = position(summary.lineStarts, c.start);
+    const eol = code.indexOf("\n", c.end);
+    const before = code.slice(c.start - start.column + 1, c.start);
+    const after = code.slice(c.end, eol === -1 ? code.length : eol);
+    // JSX writes it as `{/* tracking-audit-ignore */}`.
+    if (/^\s*\{?\s*$/.test(before) && /^\s*\}?\s*$/.test(after)) s.ownLine = true;
+    summary.suppressions.set(position(summary.lineStarts, Math.max(0, c.end - 1)).line, s);
+  }
 }
 
 // ── Scopes ─────────────────────────────────────────────────────────────────
@@ -154,7 +257,34 @@ interface FnMeta {
   owner?: string;
   ownerTypes?: string[];
   display: string;
+  sole?: number;
 }
+
+/** Callee names that read as sending an event (`trackEvent`, `logEvent`, `sendTelemetryEvent`, `publishUserEvent`). */
+const CANDIDATE_NAME =
+  /^(?:track[A-Z]\w*|(?:log|send|record|report)(?:[A-Z]\w*)?Event|(?:log|send|track|record)Analytics\w*|publish\w*Event)$/;
+/** One-word names that are tracking only with more evidence: `logger.track` and `router.capture` are not. */
+const CANDIDATE_WORD = /^(?:track|capture)$/;
+/** Receivers or import paths that read like analytics code. */
+const ANALYTICS_RECEIVER = /analytic|telemetr|tracking|tracker|metrics?[-_]?events?|posthog|mixpanel|amplitude|rudder/i;
+/** Methods of an analytics receiver that send events; `identify`, `page`, `reset`, `init`... don't. */
+const SENDING_METHOD = /^(?:track|capture|log|send|record|report|publish|emit|fire|trigger)|^event$/i;
+/** Receivers whose `track`/`capture`/`logEvent` are something else: loggers, routers, emitters, error reporters, tests. */
+const OTHER_RECEIVER =
+  /^(?:logger|log|console|router|route|history|navigation|navigator|emitter|eventemitter|eventbus|bus|events?|socket|io|ws|span|tracer|sentry|bugsnag|rollbar|datadog|dd|newrelic|expect|jest|vi|cy|sinon|spy|mock)$/i;
+/** Keys of an object argument that carry an event name: `logEvent({ type: "X", ... })`. */
+const NAME_KEYS = ["type", "event", "name", "action", "eventName", "eventType", "event_type", "event_name"];
+/** A name with several words (`Signed Up`, `signed_up`, `auth:login`, `SignedUp`), not a lone word like `failed`. */
+const MULTIWORD = /[ _:./-]|[a-z][A-Z]/;
+/** Objects and imports named like an event registry: `TELEMETRY_EVENTS`, `AnalyticsEvents`, `./tracking/events`. */
+const REGISTRY = /event|analytic|tracking|telemetr/i;
+
+/**
+ * How much an argument must look like an event name to make a call a candidate: "any" name-like value (the receiver
+ * is analytics code), a string or an event-"registry" constant (the callee is named like tracking), or only a
+ * "multiword" string or a registry constant (a bare `track` or `capture`).
+ */
+type Strictness = "any" | "registry" | "multiword";
 
 const TS_EXPRESSIONS = new Set([
   "TSAsExpression",
@@ -166,6 +296,8 @@ const TS_EXPRESSIONS = new Set([
 ]);
 const MAX_DEPTH = 12;
 const MAX_ARGS = 6;
+/** In the index pass, longer strings are summarised as an unknown string: no event name is that long. */
+const MAX_STRING = 1000;
 /** Calls whose result is the object passed in: lets `Object.freeze({...})` and `defineEvents({...})` registries resolve. */
 const PASS_THROUGH = /^(Object\.(freeze|seal)|define[A-Z]\w*)$/;
 /** Utility types whose members are those of their first type argument (narrowed, but never renamed). */
@@ -190,15 +322,40 @@ class Analyzer {
     file: FileRef,
     code: string,
     private readonly options: AnalyzeOptions,
+    generated: boolean,
   ) {
-    this.summary = emptySummary(file, code);
+    this.summary = emptySummary(file, code, generated);
   }
 
   run(body: Statement[]): void {
     this.hoist(body, this.module);
     for (const stmt of body) this.visit(stmt, this.module);
+    // The calls pass reads only the calls: constants and exports come from the index pass's summary.
+    if (this.options.mode === "calls") return;
     this.collectTop();
     this.collectExports(body);
+    this.pruneFlows();
+  }
+
+  /**
+   * Drop calls to functions of this file that pass nothing on (have no flows left), to a fixed point: wrapper
+   * discovery could never read them, and flows are most of what a kept summary holds. Calls a declared wrapper
+   * matches stay, since the declaration makes them sinks.
+   */
+  private pruneFlows(): void {
+    const fns = this.summary.fns;
+    const declared = this.options.declared;
+    const dead = (rec: CallRecord) =>
+      rec.target.k === "ident" && rec.target.bind.k === "local" && !fns.get(rec.target.bind.fnId)?.flows.length && !declared?.(rec.callee);
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const [id, fn] of fns) {
+        if (!fn.flows.some(dead)) continue;
+        fn.flows = fn.flows.filter((rec) => !dead(rec));
+        if (!fn.flows.length) fns.delete(id);
+        changed = true;
+      }
+    }
   }
 
   // ── Declarations ─────────────────────────────────────────────────────────
@@ -214,8 +371,9 @@ class Analyzer {
       if (!decl) continue;
       switch (decl.type) {
         case "VariableDeclaration":
-          // `declare const analytics: ...` describes a global; it stays free so globals are recognised.
-          if (decl.declare) break;
+          // `declare const analytics: ...` describes a global; it stays free so globals are recognised. A declaration
+          // with a value (`export declare const SIGNED_UP = "Signed Up"` in a package's .d.ts) is a constant.
+          if (decl.declare && decl.declarations.every((d) => !d.init)) break;
           for (const d of decl.declarations) this.bindDeclarator(d, decl.kind === "const", scope);
           break;
         case "FunctionDeclaration":
@@ -516,6 +674,8 @@ class Analyzer {
   }
 
   private noteImport(source: string): void {
+    const pkg = analyticsPackage(source);
+    if (pkg) this.summary.analytics.set(pkg.name, pkg.destination);
     const dest = sdkForPackage(source);
     if (!dest) return;
     this.summary.sdkImports.add(dest);
@@ -713,7 +873,7 @@ class Analyzer {
   ): void {
     const id = fn.start;
     const ownerTypes = thisCtx?.cls && thisCtx.cls.name === owner && thisCtx.cls.types.length ? thisCtx.cls.types : undefined;
-    this.meta.set(id, { name, owner, ownerTypes, display: owner && name ? `${owner}.${name}` : (name ?? "(anonymous)") });
+    this.meta.set(id, { name, owner, ownerTypes, display: owner && name ? `${owner}.${name}` : (name ?? "(anonymous)"), sole: soleCall(fn) });
     const inner = this.child(scope);
     this.bindParams(fn, inner, contextual);
     const isArrow = fn.type === "ArrowFunctionExpression";
@@ -792,7 +952,7 @@ class Analyzer {
     }
     for (const p of ctx.pending) {
       const f = ctx.fields.get(p.field);
-      if (f?.sdk && isSinkMethod(f.sdk, p.method)) p.rec.target = { k: "sdk", dest: f.sdk, gtag: false };
+      if (f?.sdk && isSinkMethod(f.sdk, p.method)) p.rec.target = { k: "sdk", dest: f.sdk, sink: p.method, fn: false };
       else
         p.rec.target = {
           k: "member",
@@ -824,7 +984,7 @@ class Analyzer {
         const obj = unwrap(callee.object);
         const recvText = exprText(obj);
         const cls = this.thisStack.at(-1)?.cls;
-        if (method === GTAG && isGlobalObject(obj, scope, this)) target = { k: "sdk", dest: "ga4", gtag: true };
+        if (method === GTAG && isGlobalObject(obj, scope, this)) target = { k: "sdk", dest: "ga4", sink: GTAG, fn: true };
         else if (cls && obj.type === "MemberExpression" && unwrap(obj.object).type === "ThisExpression" && memberName(obj) !== undefined) {
           pendingField = memberName(obj);
           target = { k: "member", method, recvText, recv: { k: "other", context: recvText } };
@@ -832,11 +992,12 @@ class Analyzer {
           const dest = this.sdkOf(obj, scope);
           target =
             dest && isSinkMethod(dest, method)
-              ? { k: "sdk", dest, gtag: false }
+              ? { k: "sdk", dest, sink: method, fn: false }
               : { k: "member", method, recvText, recv: this.receiverOf(obj, scope, recvText) };
         }
       }
     }
+    if (this.options.candidates && target.k !== "sdk") this.noteCandidate(node, callee, name, scope);
     const rec = this.record(name, target, node.arguments.length > 0, () => ({
       at: node.start,
       callee: exprText(callee),
@@ -893,7 +1054,15 @@ class Analyzer {
     const rec = build();
     const ids = new Set<number>();
     for (const a of rec.args) paramFns(a, ids, 0);
+    // In a generated file, a function sending a fixed event without parameters is still a per-event helper.
+    if (!ids.size && this.summary.generated) ids.add(this.fnStack.at(-1)!);
     if (!ids.size) return undefined;
+    if (this.options.keepFlow && !this.options.keepFlow(rec)) {
+      const deferred = (this.summary.deferred ??= { names: new Set(), bound: false });
+      for (const n of calledNames(rec.target)) deferred.names.add(n);
+      if (boundElsewhere(rec.target)) deferred.bound = true;
+      return rec;
+    }
     for (const id of ids) this.fnInfo(id).flows.push(rec);
     return rec;
   }
@@ -905,19 +1074,108 @@ class Analyzer {
       info = { id, name: meta.name, owner: meta.owner, ownerTypes: meta.ownerTypes, display: meta.display, at: id, flows: [] };
       const defaults = this.paramDefaults.get(id);
       if (defaults) info.defaults = defaults;
+      if (meta.sole !== undefined) info.sole = meta.sole;
       this.summary.fns.set(id, info);
     }
     return info;
   }
 
+  /**
+   * A call that looks like tracking but may not be recognised: a tracking-like name (`trackEvent`, `logEvent`), or a
+   * sending method of an analytics receiver (`platform.analytics.logEvent`), or `track`/`capture` with a multi-word
+   * name, never on a logger, router or emitter; and an event-like argument: a string, template or constant first, or
+   * an object argument with a `type`/`event`/`name`/`action` key holding one. Calls whose arguments come from the
+   * enclosing function's parameters are a wrapper's plumbing, not candidates.
+   */
+  private noteCandidate(node: CallExpression, callee: Expression, name: string, scope: Scope): void {
+    if (!name || node.arguments.length === 0) return;
+    const strongName = CANDIDATE_NAME.test(name);
+    const word = CANDIDATE_WORD.test(name);
+    let receiverText = "";
+    let source = "";
+    if (callee.type === "MemberExpression") {
+      receiverText = exprText(callee.object);
+      const last = receiverText.replace(/\(\)$/, "").split(".").pop() ?? "";
+      if (OTHER_RECEIVER.test(last)) return;
+    }
+    const root = rootIdent(callee);
+    const rb = root ? this.lookup(scope, root) : undefined;
+    if (rb?.k === "import") source = rb.source!;
+    const receiver = ANALYTICS_RECEIVER.test(receiverText) || ANALYTICS_RECEIVER.test(source);
+    const viaReceiver = receiver && SENDING_METHOD.test(name);
+    if (!strongName && !word && !viaReceiver) return;
+    // An analytics receiver makes any name-like value evidence; a tracking-like name, a string or an event-registry
+    // constant (`trackDotShown(SOURCES.SIDEBAR)` passes a property, not a name); a bare `track`/`capture`, only a
+    // multi-word string or a registry constant.
+    const strict: Strictness = viaReceiver ? "any" : strongName ? "registry" : "multiword";
+    const args = node.arguments.slice(0, MAX_ARGS);
+    let found: { arg: number; key?: string } | undefined;
+    const first = args[0];
+    if (first && first.type !== "SpreadElement" && this.eventLike(first, scope, strict)) found = { arg: 0 };
+    else
+      for (let i = 0; i < args.length && !found; i++) {
+        const a = args[i]!;
+        const obj = a.type === "SpreadElement" ? undefined : unwrap(a);
+        if (obj?.type !== "ObjectExpression") continue;
+        for (const p of obj.properties) {
+          if (p.type !== "Property" || p.computed) continue;
+          const key = keyName(p.key, false);
+          if (key !== undefined && NAME_KEYS.includes(key) && this.eventLike(p.value, scope, strict)) {
+            found = { arg: i, key };
+            break;
+          }
+        }
+      }
+    if (!found) return;
+    this.summary.candidates.push({
+      at: node.start,
+      callee: exprText(callee),
+      arg: found.arg,
+      ...(found.key !== undefined && { key: found.key }),
+      receiver,
+      second: found.key === undefined && node.arguments.length > found.arg + 1,
+    });
+  }
+
+  /**
+   * Whether an argument reads as an event name: a string, a template with text, a member of a constant, an import or an
+   * unknown global (`EVENTS.SIGNED_UP`), a constant holding a string; never a parameter, a call result or other value.
+   * See {@link Strictness} for what each level accepts.
+   */
+  private eventLike(node: Node, scope: Scope, strict: Strictness): boolean {
+    const e = isExpression(node) ? unwrap(node) : undefined;
+    if (!e) return false;
+    switch (e.type) {
+      case "Literal":
+        return typeof e.value === "string" && looksLikeName(e.value) && (strict !== "multiword" || MULTIWORD.test(e.value));
+      case "TemplateLiteral":
+        return strict !== "multiword" && e.quasis.some((q) => /[A-Za-z]/.test(q.value.cooked ?? q.value.raw));
+      case "MemberExpression": {
+        const root = rootIdent(e);
+        if (!root || e.computed) return false;
+        const b = this.lookup(scope, root);
+        if (b && b.k !== "import" && b.k !== "const" && b.k !== "class") return false;
+        return strict === "any" || REGISTRY.test(exprText(e.object));
+      }
+      case "Identifier": {
+        const b = this.lookup(scope, e.name);
+        if (b?.k === "import") return strict === "any" || REGISTRY.test(`${e.name} ${b.source}`);
+        const init = b?.k === "const" && b.init && b.init.type !== "TSEnumDeclaration" ? unwrap(b.init) : undefined;
+        return strict !== "multiword" && init?.type === "Literal" && typeof init.value === "string" && looksLikeName(init.value);
+      }
+      default:
+        return false;
+    }
+  }
+
   private identTarget(name: string, scope: Scope): Target {
     const b = this.lookup(scope, name);
-    if (!b) return name === GTAG ? { k: "sdk", dest: "ga4", gtag: true } : { k: "ident", name, bind: { k: "free" } };
+    if (!b) return name === GTAG ? { k: "sdk", dest: "ga4", sink: GTAG, fn: true } : { k: "ident", name, bind: { k: "free" } };
     let bind: IdentBind = { k: "other" };
     switch (b.k) {
       case "import": {
         const dest = sdkForPackage(b.source!);
-        if (dest && isSinkFunction(dest, b.imported!)) return { k: "sdk", dest, gtag: false };
+        if (dest && isSinkFunction(dest, b.imported!)) return { k: "sdk", dest, sink: b.imported!, fn: true };
         bind = { k: "import", source: b.source!, imported: b.imported! };
         break;
       }
@@ -1022,6 +1280,9 @@ class Analyzer {
       }
       case "NewExpression":
         return this.sdkOf(e.callee, scope, depth + 1);
+      // `const dl = (window.dataLayer = window.dataLayer || [])`: the assigned global.
+      case "AssignmentExpression":
+        return (e.left.type === "MemberExpression" || e.left.type === "Identifier" ? this.sdkOf(e.left, scope, depth + 1) : undefined) ?? this.sdkOf(e.right, scope, depth + 1);
       case "ConditionalExpression":
         return this.sdkOf(e.consequent, scope, depth + 1) ?? this.sdkOf(e.alternate, scope, depth + 1);
       case "LogicalExpression":
@@ -1098,7 +1359,8 @@ class Analyzer {
     switch (node.type) {
       case "Literal": {
         const v = node.value;
-        if (typeof v === "string") return { k: "str", v, s, e };
+        // Kept summaries hold prompts, SQL and inlined data as "some string": no event name is that long.
+        if (typeof v === "string") return v.length > MAX_STRING && this.options.mode === "index" ? { k: "dyn", kind: "string", s, e } : { k: "str", v, s, e };
         if (typeof v === "number") return { k: "num", v, s, e };
         if (typeof v === "boolean") return { k: "bool", v, s, e };
         if (v === null && !("regex" in node && node.regex)) return { k: "null", s, e };
@@ -1106,6 +1368,7 @@ class Analyzer {
       }
       case "TemplateLiteral": {
         const quasis = node.quasis.map((q) => q.value.cooked ?? q.value.raw);
+        if (this.options.mode === "index" && quasis.reduce((n, q) => n + q.length, 0) > MAX_STRING) return { k: "dyn", kind: "string", s, e };
         if (!node.expressions.length) return { k: "str", v: quasis[0] ?? "", s, e };
         return { k: "tpl", quasis, exprs: node.expressions.map((x) => this.summarize(x, scope, depth + 1)), s, e };
       }
@@ -1327,7 +1590,11 @@ class Analyzer {
     for (const stmt of body) {
       switch (stmt.type) {
         case "ExportNamedDeclaration": {
-          if (stmt.exportKind === "type") break;
+          // `export declare const X = "..."` and `export declare enum` (a package's .d.ts) count as "type" exports,
+          // but hold values; type aliases and interfaces don't.
+          const d = stmt.declaration;
+          const declaredValue = d?.type === "TSEnumDeclaration" || (d?.type === "VariableDeclaration" && d.declarations.some((x) => x.init));
+          if (stmt.exportKind === "type" && !declaredValue) break;
           if (stmt.declaration) for (const n of declaredNames(stmt.declaration)) exports.set(n, { k: "local", name: n });
           for (const spec of stmt.specifiers) {
             if (spec.exportKind === "type") continue;
@@ -1387,6 +1654,27 @@ function componentOf(node: Expression): Fn | undefined {
   if (!arg || arg.type === "SpreadElement") return undefined;
   const fn = unwrap(arg);
   return isFunction(fn) ? fn : undefined;
+}
+
+/** The call a function's body consists of: `(p) => track("X", p)`, `{ return track("X", p); }`, `{ await track(...) }`. */
+function soleCall(fn: Fn): number | undefined {
+  const body = fn.body;
+  if (!body) return undefined;
+  let expr: Expression | null | undefined;
+  if (body.type !== "BlockStatement") expr = body;
+  else if (body.body.length === 1) {
+    const stmt = body.body[0]!;
+    expr = stmt.type === "ExpressionStatement" ? stmt.expression : stmt.type === "ReturnStatement" ? stmt.argument : undefined;
+  }
+  if (!expr) return undefined;
+  let e = unwrapAwait(expr);
+  if (e.type === "UnaryExpression" && e.operator === "void") e = unwrapAwait(e.argument);
+  return e.type === "CallExpression" ? e.start : undefined;
+}
+
+/** A string that could be an event name: short, starting with a letter, words and separators only; not a URL or path. */
+function looksLikeName(s: string): boolean {
+  return /^[A-Za-z$][\w $:.#/-]{1,119}$/.test(s) && !/^(?:https?|mailto|data):|\/\/|\s\s|\s$/.test(s);
 }
 
 function isDeclaration(node: Node): boolean {
@@ -1652,24 +1940,32 @@ export function objectKey(obj: Val & { k: "obj" }, key: string): Val | undefined
   return undefined;
 }
 
-/** Ids of functions whose parameters appear in a value (where an event name or properties could come from). */
-function paramFns(v: Val, out: Set<number>, depth: number): void {
+/**
+ * Ids of functions whose parameters a call argument can pass on as an event name or properties: the parameter itself
+ * or one property of it (`p`, `p.name`), directly, through a conditional, or as a value or spread of an object literal
+ * up to two levels deep (`{ event: name }`, Snowplow's `{ event: { schema: name } }`). Deeper paths (`p.a.b`) never
+ * make a wrapper, so the call is not kept for them: these calls are most of what the index pass would otherwise hold.
+ */
+function paramFns(v: Val, out: Set<number>, nesting: number, depth = 0): void {
   if (depth > 10) return;
   switch (v.k) {
     case "param":
+      if (v.path.length <= 1) out.add(v.fn);
+      break;
     case "rest":
       out.add(v.fn);
       break;
     case "local":
     case "spread":
-      paramFns(v.val, out, depth + 1);
+      paramFns(v.val, out, nesting, depth + 1);
       break;
     case "alt":
-      for (const o of v.options) paramFns(o, out, depth + 1);
+      for (const o of v.options) paramFns(o, out, nesting, depth + 1);
       break;
     case "obj":
-      for (const p of v.props.values()) paramFns(p, out, depth + 1);
-      for (const p of v.spreads) paramFns(p, out, depth + 1);
+      if (nesting >= 2) break;
+      for (const p of v.props.values()) paramFns(p, out, nesting + 1, depth + 1);
+      for (const p of v.spreads) paramFns(p, out, nesting + 1, depth + 1);
       break;
   }
 }
