@@ -1,0 +1,231 @@
+import type { Finding, NamingStyle, TrackingCall } from "../types.js";
+import { compareText, count, finding, groupBy, list, num, type Context } from "./context.js";
+import { NAMING_STYLES, NameIndex, code, isReserved, nameKey, patternMatcher, stylesOf, toStyle } from "./names.js";
+
+/** Fewer distinct names than this give too little evidence to infer a repo's style. */
+export const MIN_NAMES_TO_INFER_STYLE = 5;
+/** Near-duplicate groups reported, those with the most call sites first; the rest are counted. */
+export const MAX_NEAR_DUPLICATE_GROUPS = 50;
+
+/** Code-only checks: naming_convention, near_duplicate_names, inconsistent_properties, unresolved_event_name. */
+export function hygieneRules(ctx: Context): Finding[] {
+  return [...namingRules(ctx), ...nearDuplicateRules(ctx), ...inconsistentPropertyRules(ctx), ...unresolvedRules(ctx)];
+}
+
+/**
+ * Each repo is held to the configured style, or else to the style most of
+ * its distinct names follow (when one covers more than half). Repos often
+ * differ, e.g. a backend in snake_case and a frontend in Title Case.
+ */
+function namingRules(ctx: Context): Finding[] {
+  // byName is sorted, so names within each repo are too.
+  const byRepo = new Map<string, Map<string, TrackingCall[]>>();
+  for (const [name, calls] of ctx.byName) {
+    if (isReserved(name)) continue;
+    for (const [repo, repoCalls] of groupBy(calls, (c) => c.location.repo)) {
+      const names = byRepo.get(repo) ?? new Map<string, TrackingCall[]>();
+      names.set(name, repoCalls);
+      byRepo.set(repo, names);
+    }
+  }
+
+  const findings: Finding[] = [];
+  for (const repo of [...byRepo.keys()].sort(compareText)) {
+    const names = byRepo.get(repo)!;
+    const styles = new Map([...names.keys()].map((n) => [n, stylesOf(n)]));
+    let expected: NamingStyle;
+    let basis: string;
+    if (ctx.config.naming) {
+      expected = ctx.config.naming;
+      basis = `the configured naming style, ${expected}`;
+    } else {
+      if (names.size < MIN_NAMES_TO_INFER_STYLE) continue;
+      const tally = NAMING_STYLES.map((style) => ({ style, n: [...styles.values()].filter((s) => s.includes(style)).length }))
+        .filter((t) => t.n > 0)
+        .sort((a, b) => b.n - a.n);
+      const top = tally[0];
+      if (!top || top.n * 2 <= names.size) {
+        findings.push(
+          finding("naming_convention", {
+            message: `Event names in ${code(repo)} mix naming styles${tally.length ? `: ${list(tally.map((t) => `${t.style} (${num(t.n)})`))}` : ""}; none covers more than half of its ${num(names.size)} names.`,
+            fix: "Choose one style and set `naming` in the audit config; every name that does not follow it is then reported.",
+          }),
+        );
+        continue;
+      }
+      expected = top.style;
+      basis = `${expected}, the style of ${num(top.n)} of ${num(names.size)} event names in ${code(repo)}`;
+    }
+
+    for (const [name, calls] of names) {
+      if (styles.get(name)!.includes(expected)) continue;
+      const renamed = toStyle(name, expected);
+      findings.push(
+        finding("naming_convention", {
+          event: name,
+          message: `${code(name)} does not follow ${basis}.`,
+          fix: stylesOf(renamed).includes(expected) ? `Rename it to ${code(renamed)}.` : `Rename it to follow ${expected}.`,
+          calls,
+        }),
+      );
+    }
+  }
+  return findings;
+}
+
+/**
+ * Names that differ only in case, spacing or punctuation, or by a small typo,
+ * grouped across all repos (one finding per group, not per pair).
+ *
+ * Names with the same key always group. Typo links only merge two groups when
+ * every name in one is a typo away from every name in the other, so chains
+ * (A~B, B~C, C~D…) never snowball into one meaningless group.
+ */
+function nearDuplicateRules(ctx: Context): Finding[] {
+  const names = [...ctx.byName.keys()].filter((n) => !isReserved(n) && nameKey(n));
+  const byKey = groupBy(names, nameKey);
+  const keys = [...byKey.keys()].sort(compareText);
+  const index = new NameIndex(names);
+  const pair = (a: string, b: string) => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
+  const linked = new Set<string>();
+  const links: [string, string][] = [];
+  for (const a of keys) {
+    for (const { name, distance } of index.similar(byKey.get(a)![0]!)) {
+      const b = nameKey(name);
+      if (distance === 0 || b < a || linked.has(pair(a, b))) continue;
+      linked.add(pair(a, b));
+      links.push([a, b]);
+    }
+  }
+  const clusterOf = new Map(keys.map((k) => [k, [k]]));
+  for (const [a, b] of links) {
+    const ca = clusterOf.get(a)!;
+    const cb = clusterOf.get(b)!;
+    if (ca === cb || !ca.every((x) => cb.every((y) => linked.has(pair(x, y))))) continue;
+    const merged = [...ca, ...cb];
+    for (const k of merged) clusterOf.set(k, merged);
+  }
+
+  const calls = (name: string) => ctx.byName.get(name)!.length;
+  const groups = [...new Set(clusterOf.values())]
+    .map((cluster) => cluster.flatMap((k) => byKey.get(k)!))
+    .filter((members) => members.length > 1)
+    .map((members) => {
+      // Prefer the planned name, then the one with most call sites.
+      const variants = [...members].sort(
+        (a, b) => Number(ctx.plan?.has(b) ?? 0) - Number(ctx.plan?.has(a) ?? 0) || calls(b) - calls(a) || compareText(a, b),
+      );
+      return { variants, total: members.reduce((sum, n) => sum + calls(n), 0) };
+    })
+    .sort((a, b) => b.total - a.total || compareText(a.variants[0]!, b.variants[0]!));
+
+  const findings = groups.slice(0, MAX_NEAR_DUPLICATE_GROUPS).map(({ variants }) => {
+    const [keep, ...rename] = variants as [string, ...string[]];
+    const exact = new Set(variants.map(nameKey)).size === 1;
+    const why = exact ? "differ only in case, spacing or punctuation" : "differ by a small edit";
+    const shown = variants.map((n) => `${code(n)} (${count(calls(n), "call site")})`);
+    const reason = ctx.plan?.has(keep)
+      ? " (the planned name)"
+      : calls(keep) > calls(rename[0]!)
+        ? " (the name with the most call sites)"
+        : "";
+    return finding("near_duplicate_names", {
+      event: keep,
+      message: `${list(shown, 6)} ${why}, so one event is likely tracked under ${num(variants.length)} names.`,
+      fix: `Use ${code(keep)} everywhere${reason} and rename ${list(rename.map(code))}, unless they really are different events.`,
+      calls: rename.flatMap((n) => ctx.byName.get(n)!),
+    });
+  });
+  const hidden = groups.length - findings.length;
+  if (hidden > 0) {
+    findings.push(
+      finding("near_duplicate_names", {
+        message: `${count(hidden, "more group")} of near-duplicate names ${hidden === 1 ? "is" : "are"} not listed; only the ${num(MAX_NEAR_DUPLICATE_GROUPS)} groups with the most call sites are.`,
+        fix: "Resolve the listed groups, then run the audit again to see the rest.",
+      }),
+    );
+  }
+  return findings;
+}
+
+/**
+ * Call sites of one event that send different property sets. Planned events
+ * are skipped: the plan, not the majority of call sites, says what is right,
+ * and the plan rules already compare every call against it.
+ */
+function inconsistentPropertyRules(ctx: Context): Finding[] {
+  const findings: Finding[] = [];
+  for (const [name, calls] of ctx.byName) {
+    if (ctx.plan?.has(name)) continue;
+    const closed = calls.filter((c) => !c.propertiesOpen);
+    if (closed.length < 2) continue;
+    const sets = new Map<string, { props: string[]; calls: TrackingCall[] }>();
+    for (const call of closed) {
+      const props = [...new Set(call.properties.map((p) => p.name).filter((p) => !p.startsWith("$")))].sort(compareText);
+      const key = props.join("\u0000");
+      const set = sets.get(key) ?? { props, calls: [] };
+      set.calls.push(call);
+      sets.set(key, set);
+    }
+    if (sets.size < 2) continue;
+
+    const variants = [...sets.values()].sort((a, b) => b.calls.length - a.calls.length || compareText(a.props.join(), b.props.join()));
+    const all = [...new Set(variants.flatMap((v) => v.props))].sort(compareText);
+    const differing = all.filter((p) => !variants.every((v) => v.props.includes(p)));
+    const shown = variants
+      .slice(0, 4)
+      .map((v) => `${v.props.length ? list(v.props.map(code), 8) : "no properties"} (${count(v.calls.length, "call site")})`);
+    if (variants.length > 4) shown.push(`${num(variants.length - 4)} more`);
+    findings.push(
+      finding("inconsistent_properties", {
+        event: name,
+        ...(differing.length === 1 ? { property: differing[0]! } : {}),
+        message: `${code(name)} is sent with ${num(variants.length)} different property sets across ${count(closed.length, "call site")}: ${shown.join("; ")}.`,
+        fix: `Send the same properties from every call site (${list(differing.map(code), 8)} ${differing.length === 1 ? "differs" : "differ"}), or use separate events if the calls mean different things.`,
+        calls: variants.slice(1).flatMap((v) => v.calls),
+      }),
+    );
+  }
+  return findings;
+}
+
+/**
+ * Calls whose event name is unknown, one finding per callee and expression.
+ * Without a plan, template names are reported here too: only a plan gives
+ * their pattern something to match against.
+ */
+function unresolvedRules(ctx: Context): Finding[] {
+  const pending = [...ctx.unresolved, ...(ctx.plan ? [] : ctx.templates.map((t) => t.call))];
+  const groups = groupBy(pending, (call) => `${call.callee}\u0000${expressionOf(call)}`);
+  return [...groups.values()].map((calls) => {
+    const call = calls[0]!;
+    const expr = code(expressionOf(call));
+    const callee = code(call.callee);
+    const where = count(calls.length, "call site");
+    const event = call.event;
+    if (event.kind === "reference") {
+      return finding("unresolved_event_name", {
+        message: `${expr} passed to ${callee} did not resolve to a string at ${where}, so ${calls.length === 1 ? "it is" : "they are"} not checked.`,
+        fix: `Define ${expr} with a string value in an audited repo; if it comes from a shared package, add that repo to the audit config.`,
+        calls,
+      });
+    }
+    // Catch-all templates (`${name}`) land in `unresolved`; the rest only reach here without a plan.
+    if (event.kind === "template" && patternMatcher(event.pattern)) {
+      return finding("unresolved_event_name", {
+        message: `${callee} builds its event name from the template ${expr} (pattern ${code(event.pattern)}) at ${where}; without a tracking plan it is only matched against exported data.`,
+        fix: "Add a tracking plan so the pattern is checked against planned names, or send one literal name per event.",
+        calls,
+      });
+    }
+    return finding("unresolved_event_name", {
+      message: `The event name ${expr} passed to ${callee} could not be resolved at ${where}, so ${calls.length === 1 ? "it is" : "they are"} not checked.`,
+      fix: "Pass a string literal, or a constant defined with a string value in an audited repo.",
+      calls,
+    });
+  });
+}
+
+function expressionOf(call: TrackingCall): string {
+  return call.event.kind === "literal" ? call.event.name : call.event.expression;
+}
