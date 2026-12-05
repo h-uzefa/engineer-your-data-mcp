@@ -14,7 +14,7 @@ Tracking drifts: an event is renamed in code but not in the plan, a property cha
 - **Plan** (optional): a YAML tracking plan in your repo, or an export from Avo, Segment Protocols, Amplitude or Mixpanel Lexicon (beta).
 - **Data** (optional): raw event exports, read locally with DuckDB (the vendor export layouts are beta).
 
-Code alone already finds naming outliers, near-duplicate event names, call sites of one event sending different properties, and names that can't be resolved. A plan adds unplanned events, planned events no code sends, and missing or mistyped properties. Exported data adds planned events that never arrived, events that arrive but no code sends, and properties arriving with mixed types.
+Code alone already finds naming outliers, near-duplicate event names and names that can't be resolved, and, once you switch that rule on, call sites of one event sending different properties. A plan adds unplanned events, planned events no code sends, and missing or mistyped properties. Exported data adds planned events that never arrived, events that arrive but no code sends, and properties arriving with mixed types.
 
 ### Quick start
 
@@ -34,6 +34,8 @@ npx engineer-your-data@0.3 audit calls --format csv --out calls.csv        # eve
 ```
 
 Exit codes: `0` passed, `1` findings at or above `--fail-on`, `2` usage or config error.
+
+Accuracy is measured against call sites labelled by hand in open-source repos. On the blind set, labelled before the audit ever ran on it, a first run with no configuration finds 63.0% of the labelled tracking calls, and every call it reports in the labelled files is real; declaring the wrappers its report suggests raises that to 90.4%. See [Accuracy](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/README.md#accuracy) for every set and what the numbers leave out.
 
 The commands are pinned to `@0.3` because the audit first ships in 0.3.0; drop the pin once 0.3 is the `latest` release on npm.
 
@@ -93,7 +95,7 @@ claude mcp add engineer-your-data -- npx -y engineer-your-data@0.3 --workspace /
 }
 ```
 
-The workspace is the only folder the server can touch. Besides the data tools (`describe_data`, `query`, `profile_data`, `data_quality_report`, `validate_schema`, `create_chart` and more), it exposes the audit as `audit_tracking` and `find_tracking_calls`, so you can ask "where do we track `Checkout Completed`?" or "audit our tracking against the plan". For those, point the workspace at a folder that contains your repos and the audit config.
+The workspace is the only folder the server can touch. Besides the data tools (`describe_data`, `query`, `profile_data`, `data_quality_report`, `validate_schema`, `create_chart` and more), it exposes the audit as `audit_tracking` and `find_tracking_calls`, so you can ask "where do we track `Checkout Completed`?" or "audit our tracking against the plan". `find_tracking_calls` returns its results in pages, with a compact mode that lists every call of a large repo in a few pages. For those, point the workspace at a folder that contains your repos and the audit config.
 
 ## Documentation
 
