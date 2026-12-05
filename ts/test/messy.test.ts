@@ -80,7 +80,8 @@ describe("output limits", () => {
     const rows = await h.call("read_rows", { source: "wide.csv", limit: 1000 });
     expect(rows.truncated).toBe(true);
     expect(rows.note).toMatch(/fit in the response/);
-  });
+    // Four passes over a 400-column CSV: ~1.3 s locally, but shared CI runners have exceeded the 5 s default.
+  }, 30_000);
 
   it("shortens huge text cells", async () => {
     const rows = await h.call("read_rows", { source: "long_text.csv" });
