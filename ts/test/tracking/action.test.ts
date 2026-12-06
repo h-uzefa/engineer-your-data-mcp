@@ -869,15 +869,16 @@ describe("dogfood workflow (.github/workflows/action-dogfood.yml)", () => {
     for (const event of ["push", "pull_request"]) {
       expect(workflow.on[event]?.paths, event).toEqual(["action.yml", "ts/**", ".github/workflows/action-dogfood.yml"]);
     }
-    expect(workflow.permissions).toEqual({ contents: "read", "pull-requests": "write", "security-events": "write" });
+    // No security-events: it uploads no SARIF, so the fixture's deliberate findings never become alerts here.
+    expect(workflow.permissions).toEqual({ contents: "read", "pull-requests": "write" });
   });
 
-  it("builds the CLI of this commit and runs this commit's action with it, uploading SARIF and commenting", () => {
+  it("builds the CLI of this commit and runs this commit's action with it, commenting but not uploading SARIF", () => {
     const build = job.steps.findIndex((s) => s.name === "Build the CLI");
     expect(job.steps[build]).toMatchObject({ "working-directory": "ts", run: expect.stringContaining("npm run build") });
     expect(job.steps.indexOf(actionStep())).toBeGreaterThan(build);
     const inputs = Object.fromEntries(Object.entries(actionStep().with!).map(([k, v]) => [k, String(v)]));
-    expect(inputs).toEqual({ config: fixture(), "cli-path": "ts/dist/cli.js", "fail-on": "error", "upload-sarif": "auto", comment: "true" });
+    expect(inputs).toEqual({ config: fixture(), "cli-path": "ts/dist/cli.js", "fail-on": "error", "upload-sarif": "false", comment: "true" });
     // Every input it passes is one the action declares.
     for (const input of Object.keys(inputs)) expect(Object.keys(parse(readFileSync(path.join(ROOT, "action.yml"), "utf8")).inputs)).toContain(input);
     expect(existsSync(path.join(ROOT, fixture()))).toBe(true);
@@ -889,7 +890,15 @@ describe("dogfood workflow (.github/workflows/action-dogfood.yml)", () => {
     const r = await runner({});
     await cp(path.join(ROOT, path.dirname(fixture())), path.join(r.workspace, path.dirname(fixture())), { recursive: true });
     const audit = (env: Record<string, string>) =>
-      r.exec(script("Run the tracking audit"), { CONFIG: fixture(), FAIL_ON: "error", UPLOAD_SARIF: "auto", BASELINE: "auto", BASE_FILE: "", ...SOURCE_CLI, ...env });
+      r.exec(script("Run the tracking audit"), {
+        CONFIG: fixture(),
+        FAIL_ON: "error",
+        UPLOAD_SARIF: String(actionStep().with!["upload-sarif"]),
+        BASELINE: "auto",
+        BASE_FILE: "",
+        ...SOURCE_CLI,
+        ...env,
+      });
     const check = async (event: string) => {
       const out = await r.outputs();
       const env = { EXIT_CODE: out["exit-code"]!, MARKDOWN: out["markdown-file"]!, SARIF: out["sarif-file"]!, JSON: out["json-file"]!, GITHUB_EVENT_NAME: event };
@@ -901,7 +910,7 @@ describe("dogfood workflow (.github/workflows/action-dogfood.yml)", () => {
     const push = await check("push");
     expect(push, push.stdout + push.stderr).toMatchObject({ code: 0 });
 
-    // A pull request whose base branch has the same fixture: nothing new, while code scanning still gets everything.
+    // A pull request whose base branch has the same fixture: nothing new, in the JSON and the SARIF report alike.
     const known = (await r.outputs())["json-file"]!;
     await writeFile(path.join(r.dir, "github-output"), "");
     expect(audit({ BASE_FILE: known }).code).toBe(0);

@@ -1,8 +1,10 @@
 name: action-dogfood
 
 # Runs the GitHub Action of this commit (uses: ./) with the CLI built from this commit against a small
-# fixture project whose findings are known, the way users run it: SARIF upload, pull request comment and
-# baseline included. It passes on pushes (every finding reported) and on pull requests (only new ones).
+# fixture project whose findings are known, the way users run it: pull request comment and baseline included.
+# It passes on pushes (every finding reported) and on pull requests (only new ones). It doesn't upload SARIF:
+# the fixture's findings are deliberate, and code scanning would list them as open alerts on this repository.
+# action.test.ts covers the SARIF that the upload gets.
 on:
   push:
     paths: ["action.yml", "ts/**", ".github/workflows/action-dogfood.yml"]
@@ -12,7 +14,6 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  security-events: write
 
 jobs:
   dogfood:
@@ -36,7 +37,7 @@ jobs:
           config: ts/test/tracking/fixtures/action-dogfood/tracking.config.yaml
           cli-path: ts/dist/cli.js
           fail-on: error
-          upload-sarif: auto
+          upload-sarif: false
           comment: true
       - name: Check the reports
         env:
@@ -60,13 +61,14 @@ jobs:
           const fs = require("node:fs");
           const [json, sarif] = process.argv.slice(2);
           const expected = ["property_unplanned:Report Exported", "unplanned_event:Report Shared"];
-          // Code scanning gets every finding. The JSON report has them all on a push, and on a pull request only
-          // those it adds (none, unless it changes the fixture), with the base branch's audit as the baseline.
-          const uploaded = JSON.parse(fs.readFileSync(sarif, "utf8")).runs[0].results.map((r) => r.ruleId).sort();
+          // The JSON report has every finding on a push, and on a pull request only those it adds (none, unless it
+          // changes the fixture), with the base branch's audit as the baseline. With nothing uploaded, the SARIF
+          // report follows the same baseline.
+          const inSarif = JSON.parse(fs.readFileSync(sarif, "utf8")).runs[0].results.map((r) => r.ruleId).sort();
           const reported = JSON.parse(fs.readFileSync(json, "utf8")).findings.map((f) => `${f.rule}:${f.event}`).sort();
           const problems = [];
-          const want = expected.map((e) => e.split(":")[0]).sort();
-          if (JSON.stringify(uploaded) !== JSON.stringify(want)) problems.push(`SARIF results ${JSON.stringify(uploaded)}, expected ${JSON.stringify(want)}`);
+          const want = reported.map((f) => f.split(":")[0]).sort();
+          if (JSON.stringify(inSarif) !== JSON.stringify(want)) problems.push(`SARIF results ${JSON.stringify(inSarif)}, expected ${JSON.stringify(want)}`);
           const unexpected = reported.filter((f) => !expected.includes(f));
           if (unexpected.length) problems.push(`unexpected findings ${JSON.stringify(unexpected)}`);
           if (process.env.GITHUB_EVENT_NAME === "push" && JSON.stringify(reported) !== JSON.stringify(expected)) {
