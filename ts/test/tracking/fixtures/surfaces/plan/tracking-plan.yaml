@@ -1,0 +1,5 @@
+events:
+  - name: Checkout Completed
+    properties:
+      - { name: total, type: number, required: true }
+      - { name: coupon, type: string, required: false }

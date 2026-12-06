@@ -1,0 +1,48 @@
+# Tracking plan for the web app and the public API.
+# Event names are "Object Action" in Title Case.
+events:
+  - name: Signup Completed
+    description: A user finished the signup form and verified their email.
+    owner: growth
+    destinations: [segment, mixpanel]
+    properties:
+      - name: plan
+        type: string
+        required: true
+        enum: [free, pro, enterprise]
+        description: Plan chosen at signup.
+      - name: referrer
+        type: string
+        description: Where the user came from, if known.
+      - name: invited
+        type: boolean
+        required: true
+
+  - name: Workflow Created
+    description: A workflow was saved for the first time.
+    owner: editor-team
+    properties:
+      - name: workflow_id
+        type: string
+        required: true
+      - name: node_count
+        type: number
+        required: true
+      - name: node_types
+        type: array
+        description: Node types used, in canvas order.
+      - name: template
+        type: object
+
+  - name: Workflow Shared
+    status: deprecated
+    description: Replaced by "Workflow Shared With User".
+    owner: editor-team
+    destinations: [segment]
+    properties:
+      - name: workflow_id
+        type: string
+        required: true
+      - name: share_level
+        type: number
+        enum: [1, 2, 3]

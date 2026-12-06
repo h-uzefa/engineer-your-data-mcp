@@ -1,0 +1,230 @@
+{
+  "repo": "langfuse",
+  "url": "https://github.com/langfuse/langfuse",
+  "sha": "3f5a1bec99be5aadb5b46d95e91bd380faf77052",
+  "coverage": "sample",
+  "wrappers": [
+    { "callee": "capture", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "captureMemberInviteEvent", "event": { "arg": 1 }, "properties": { "arg": 2 } },
+    { "callee": "captureSignupStep", "event": { "arg": 1 }, "properties": { "arg": 2 } }
+  ],
+  "files": [
+    {
+      "file": "web/src/features/command-k-menu/CommandMenu.tsx",
+      "calls": [
+        { "line": 295, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": [], "note": "properties from getRecentPickAnalytics(entry)" },
+        { "line": 321, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": ["type", "title", "url", "hasSearch"] },
+        { "line": 526, "callee": "capture", "kind": "literal", "name": "user_settings:theme_changed", "properties": ["theme", "source"] },
+        { "line": 630, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": ["type", "title", "url"] },
+        { "line": 673, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": ["type", "title", "url"] },
+        { "line": 740, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": ["type", "title", "url"] },
+        { "line": 796, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": ["type"] },
+        { "line": 830, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": ["type"] },
+        { "line": 875, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": ["type", "title", "url"] },
+        { "line": 927, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": ["type", "title", "url"] },
+        { "line": 981, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": ["type", "title", "url"] },
+        { "line": 1032, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:navigated", "properties": ["type", "title", "url"] },
+        { "line": 1081, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:search_entered", "properties": [], "note": "properties from getSearchAnalytics(value)" },
+        { "line": 1125, "callee": "capture", "kind": "literal", "name": "cmd_k_menu:opened", "properties": ["source"] }
+      ],
+      "note": "capture is bound by const capture = usePostHogClientCapture() in each component"
+    },
+    {
+      "file": "web/src/features/auth/SignInPage.tsx",
+      "calls": [
+        { "line": 170, "callee": "capture", "kind": "dynamic", "name": null, "properties": ["provider"], "note": "clickEvent is a local ternary of two literals" },
+        { "line": 348, "callee": "capture", "kind": "dynamic", "name": null, "properties": ["provider"] },
+        { "line": 364, "callee": "capture", "kind": "dynamic", "name": null, "properties": ["provider"] },
+        { "line": 384, "callee": "capture", "kind": "dynamic", "name": null, "properties": ["provider"] },
+        { "line": 408, "callee": "capture", "kind": "dynamic", "name": null, "properties": ["provider"] },
+        { "line": 428, "callee": "capture", "kind": "dynamic", "name": null, "properties": ["provider"] },
+        { "line": 635, "callee": "capture", "kind": "literal", "name": "sign_in:button_click", "properties": ["provider"] },
+        { "line": 794, "callee": "capture", "kind": "literal", "name": "sign_in:button_click", "properties": ["provider"] }
+      ]
+    },
+    {
+      "file": "web/src/components/table/table-view-presets/components/data-table-view-presets-drawer.tsx",
+      "calls": [
+        { "line": 233, "callee": "capture", "kind": "dynamic", "name": null, "properties": ["tableName"], "note": "ternary of two literals" },
+        { "line": 404, "callee": "capture", "kind": "literal", "name": "saved_views:view_selected", "properties": ["tableName", "viewId"] },
+        { "line": 415, "callee": "capture", "kind": "literal", "name": "saved_views:system_preset_selected", "properties": ["tableName", "presetId"] },
+        { "line": 429, "callee": "capture", "kind": "literal", "name": "saved_views:create", "properties": ["tableName"] },
+        { "line": 451, "callee": "capture", "kind": "literal", "name": "saved_views:update_config", "properties": ["tableName", "viewId"] },
+        { "line": 494, "callee": "capture", "kind": "literal", "name": "saved_views:update_name", "properties": ["tableName", "viewId"] },
+        { "line": 518, "callee": "capture", "kind": "literal", "name": "saved_views:delete", "properties": ["tableName", "viewId"] },
+        { "line": 530, "callee": "capture", "kind": "literal", "name": "saved_views:permalink_generate", "properties": ["tableName", "viewId"] },
+        { "line": 790, "callee": "capture", "kind": "literal", "name": "saved_views:update_form_open", "properties": ["tableName", "viewId"] },
+        { "line": 938, "callee": "capture", "kind": "literal", "name": "saved_views:delete_form_open", "properties": ["tableName", "viewId"] },
+        { "line": 979, "callee": "capture", "kind": "literal", "name": "saved_views:create_form_open", "properties": ["tableName"] }
+      ]
+    },
+    {
+      "file": "web/src/features/scores/lib/annotationAnalytics.ts",
+      "calls": [
+        { "line": 121, "callee": "capture", "kind": "literal", "name": "score:form_abandoned", "properties": ["durationMs"], "note": "capture is a parameter of createAnnotationAnalytics; also spreads metadata and fieldCounts" },
+        { "line": 135, "callee": "capture", "kind": "dynamic", "name": null, "properties": [], "note": "ternary of two literals; properties are spreads only" },
+        { "line": 192, "callee": "capture", "kind": "literal", "name": "score:value_set", "properties": ["dataType", "isCorrection"] },
+        { "line": 231, "callee": "capture", "kind": "template", "name": null, "properties": [], "note": "`score:${kind}`" }
+      ]
+    },
+    {
+      "file": "web/src/features/filters/hooks/useFilterBuilderAnalytics.ts",
+      "calls": [
+        { "line": 13, "callee": "capture", "kind": "literal", "name": "table:filter_builder_open", "properties": [] },
+        { "line": 17, "callee": "capture", "kind": "literal", "name": "table:filter_builder_close", "properties": ["filterCount"] },
+        { "line": 27, "callee": "capture", "kind": "dynamic", "name": null, "properties": ["surface"], "note": "ternary of two literals" }
+      ]
+    },
+    {
+      "file": "web/src/features/public-api/components/CreateApiKeyButton.tsx",
+      "calls": [
+        { "line": 57, "callee": "capture", "kind": "template", "name": null, "properties": ["role", "expiresAt"], "note": "`${props.scope}_settings:api_key_create`" },
+        { "line": 73, "callee": "capture", "kind": "template", "name": null, "properties": ["role", "expiresAt"] }
+      ]
+    },
+    {
+      "file": "web/src/features/public-api/components/CreateLLMApiKeyForm.tsx",
+      "calls": [
+        { "line": 945, "callee": "capture", "kind": "dynamic", "name": null, "properties": [], "note": "ternary of two literals" },
+        { "line": 952, "callee": "capture", "kind": "dynamic", "name": null, "properties": [] }
+      ]
+    },
+    {
+      "file": "web/src/features/evals/components/InnerEvaluatorForm.tsx",
+      "calls": [
+        { "line": 609, "callee": "capture", "kind": "dynamic", "name": null, "properties": [], "note": "ternary of two literals" }
+      ]
+    },
+    {
+      "file": "web/src/features/datasets/components/DatasetForm.tsx",
+      "calls": [
+        { "line": 215, "callee": "capture", "kind": "dynamic", "name": null, "properties": [], "note": "ternary of two literals" }
+      ]
+    },
+    {
+      "file": "web/src/features/playground/page/components/JumpToPlaygroundDropdownMenuController.tsx",
+      "calls": [
+        { "line": 156, "callee": "capture", "kind": "dynamic", "name": null, "properties": ["playgroundMode"], "note": "props.analyticsEventName, set by JSX callers" }
+      ]
+    },
+    {
+      "file": "web/src/components/ActionButton.tsx",
+      "calls": [
+        { "line": 99, "callee": "capture", "kind": "dynamic", "name": null, "properties": [], "note": "trackingEventName is a component prop set by JSX callers" }
+      ]
+    },
+    {
+      "file": "web/src/features/rbac/server/memberInviteEvents.ts",
+      "calls": [
+        { "line": 71, "callee": "captureMemberInviteEvent", "kind": "literal", "name": "members:invite_created", "properties": [] },
+        { "line": 83, "callee": "captureMemberInviteEvent", "kind": "literal", "name": "members:invite_accepted", "properties": [] },
+        { "line": 98, "callee": "captureMemberInviteEvent", "kind": "literal", "name": "members:invite_revoked", "properties": [] }
+      ],
+      "note": "local wrapper with the event name in argument 1; getServerPosthog().capture at line 62 forwards it and is not a call site"
+    },
+    {
+      "file": "web/src/features/auth/lib/signupSteps.ts",
+      "calls": [
+        { "line": 77, "callee": "captureSignupStep", "kind": "literal", "name": "sign_up:webhook_sent", "properties": ["result"] }
+      ],
+      "note": "getServerPosthog().capture at line 29 forwards captureSignupStep's parameter and is not a call site"
+    },
+    {
+      "file": "web/src/features/telemetry/index.ts",
+      "calls": [
+        { "line": 333, "callee": "posthog.capture", "kind": "literal", "name": "telemetry", "properties": ["langfuseVersion", "userDomains", "totalProjects", "totalGatewayKeys", "totalGatewayGuardrails", "gatewayGuardrailsByType", "gatewayGuardrailsByAction", "traces", "scores", "observations", "datasets", "datasetItems", "datasetRuns", "datasetRunItems", "assistantRuns", "topicFacetSummaries", "gatewayRequests", "startTimeframe", "endTimeframe", "eeLicenseKey", "langfuseCloudRegion", "writeMode", "clickhouseVersion", "$set"], "note": "posthog is a ServerPosthog; capture({ distinctId, event, properties })" }
+      ]
+    },
+    {
+      "file": "web/src/features/posthog-analytics/server/publicShareEvents.ts",
+      "calls": [
+        { "line": 16, "callee": "getServerPosthog().capture", "kind": "literal", "name": "public_share:changed", "properties": [], "note": "properties is a parameter" }
+      ]
+    },
+    {
+      "file": "web/src/features/posthog-analytics/server/backendActivity.ts",
+      "calls": [
+        { "line": 77, "callee": "capture", "kind": "reference", "name": "backend:activity", "properties": ["activityScope", "cloudRegion", "organizationId", "userId"], "note": "capture is an injected ServerPosthog['capture']; BACKEND_ACTIVITY_EVENT is a module const" }
+      ],
+      "note": "getServerPosthog().capture(event) at line 98 forwards a parameter and is not a call site"
+    },
+    {
+      "file": "web/src/features/traces/fns/getAttributeRowActions.ts",
+      "calls": [
+        { "line": 51, "callee": "capture", "kind": "literal", "name": "trace_detail:attribute_table_action", "properties": ["table", "action"], "note": "capture is a destructured parameter typed as the hook's return" }
+      ]
+    },
+    {
+      "file": "web/src/pages/_app.tsx",
+      "calls": [
+        { "line": 160, "callee": "posthog.capture", "kind": "literal", "name": "$pageview", "properties": [] }
+      ]
+    },
+    {
+      "file": "web/src/components/table/DataTablePagination.tsx",
+      "calls": [
+        { "line": 175, "callee": "capture", "kind": "literal", "name": "table:pagination_page_size_select", "properties": ["pageSize"] },
+        { "line": 251, "callee": "capture", "kind": "literal", "name": "table:pagination_button_click", "properties": ["type"] },
+        { "line": 266, "callee": "capture", "kind": "literal", "name": "table:pagination_button_click", "properties": ["type"] },
+        { "line": 280, "callee": "capture", "kind": "literal", "name": "table:pagination_button_click", "properties": ["type"] },
+        { "line": 295, "callee": "capture", "kind": "literal", "name": "table:pagination_button_click", "properties": ["type"] }
+      ]
+    },
+    {
+      "file": "web/src/components/deleteButton.tsx",
+      "calls": [
+        { "line": 283, "callee": "capture", "kind": "literal", "name": "monitors:delete_form_open", "properties": ["source"] },
+        { "line": 288, "callee": "capture", "kind": "literal", "name": "monitors:delete_monitor_button_click", "properties": ["source"] },
+        { "line": 347, "callee": "capture", "kind": "literal", "name": "eval_config:delete_form_open", "properties": ["source"] },
+        { "line": 352, "callee": "capture", "kind": "literal", "name": "eval_config:delete_evaluator_button_click", "properties": ["source"] },
+        { "line": 401, "callee": "capture", "kind": "literal", "name": "eval_config:delete_form_open", "properties": ["source"] },
+        { "line": 406, "callee": "capture", "kind": "literal", "name": "eval_config:delete_evaluator_button_click", "properties": ["source"] }
+      ]
+    },
+    {
+      "file": "web/src/features/posthog-analytics/usePostHogClientCapture.ts",
+      "note": "wrapper body: posthog.capture(eventName, properties, options) forwards the caller's name",
+      "calls": []
+    },
+    {
+      "file": "web/src/features/evals/v2/hooks/useEvalCapture.ts",
+      "note": "wrapper body: capture(event, ...) forwards the caller's name",
+      "calls": []
+    },
+    {
+      "file": "web/src/features/topics/useTopicsCapture.ts",
+      "note": "wrapper body: capture(event, payload) forwards the caller's name",
+      "calls": []
+    },
+    {
+      "file": "web/src/ee/features/billing/server/billingEvents.ts",
+      "note": "wrapper body: both capture calls forward the caller's event",
+      "calls": []
+    },
+    {
+      "file": "packages/shared/src/server/repositories/__tests__/goldenHarness.ts",
+      "note": "look-alike: a local capture(name, opts) records ClickHouse queries in a test harness",
+      "calls": []
+    },
+    {
+      "file": "web/src/hooks/usePanZoomGestures.ts",
+      "note": "look-alike: capture(element, pointerId) is pointer capture",
+      "calls": []
+    },
+    {
+      "file": "packages/shared/src/server/services/BufferedStreamUploader.ts",
+      "note": "look-alike: this.errors.capture(err) collects errors",
+      "calls": []
+    },
+    {
+      "file": "worker/src/features/posthog/handlePostHogIntegrationProjectJob.ts",
+      "note": "look-alike: exports customers' trace data to their own PostHog project; not the product's instrumentation",
+      "calls": []
+    },
+    {
+      "file": "web/src/__tests__/server/unit/backendActivity.servertest.ts",
+      "note": "test with a mocked ServerPosthog whose capture() is a method definition; no calls",
+      "calls": []
+    }
+  ]
+}

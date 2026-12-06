@@ -1,0 +1,267 @@
+{
+  "repo": "appsmith",
+  "url": "https://github.com/appsmithorg/appsmith",
+  "sha": "c15a27bc4f65be1d86e4af8186fcf9618a0ad058",
+  "coverage": "sample",
+  "wrappers": [
+    { "callee": "AnalyticsUtil.logEvent", "event": { "arg": 0 }, "properties": { "arg": 1 } }
+  ],
+  "files": [
+    {
+      "file": "app/client/src/ce/utils/AnalyticsUtil.test.ts",
+      "calls": [
+        { "line": 79, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "PAGE_LOAD", "properties": [] },
+        { "line": 89, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": [] },
+        { "line": 105, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CREATE_APP", "properties": [] },
+        { "line": 118, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": [] },
+        { "line": 120, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CREATE_APP", "properties": [] },
+        { "line": 130, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": [] },
+        { "line": 131, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "APP_VIEWED_WITH_NAVBAR", "properties": [] },
+        { "line": 155, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": [] },
+        { "line": 175, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": [] },
+        { "line": 190, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CREATE_APP", "properties": [] },
+        { "line": 197, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CREATE_APP", "properties": [] },
+        { "line": 216, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CREATE_APP", "properties": [] },
+        { "line": 230, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": [] },
+        { "line": 232, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": [] },
+        { "line": 238, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": [] }
+      ],
+      "note": "test file"
+    },
+    {
+      "file": "app/client/src/ce/sagas/DatasourcesSagas.ts",
+      "calls": [
+        { "line": 628, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "SAVE_DATA_SOURCE", "properties": ["datasourceId", "datasourceName", "environmentId", "environmentName", "pluginName", "pluginPackageName", "isFormValid", "editedFields", "connectionMethod"] },
+        { "line": 835, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DATASOURCE_AUTH_COMPLETE", "properties": ["applicationId", "datasourceId", "environmentId", "environmentName", "pageId", "oAuthPassOrFailVerdict", "workspaceId", "datasourceName", "pluginName"] },
+        { "line": 977, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "TEST_DATA_SOURCE_FAILED", "properties": ["datasourceId", "environmentId", "environmentName", "pluginName", "errorMessages", "messages"] },
+        { "line": 1009, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "TEST_DATA_SOURCE_SUCCESS", "properties": ["datasourceName", "datasoureId", "environmentId", "environmentName", "pluginName"] },
+        { "line": 1043, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "TEST_DATA_SOURCE_FAILED", "properties": ["datasoureId", "environmentId", "environmentName", "pluginName", "errorMessages"] },
+        { "line": 1240, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "SAVE_DATA_SOURCE", "properties": ["datasourceId", "datasourceName", "environmentId", "environmentName", "pluginName", "pluginPackageName", "isFormValid", "editedFields", "connectionMethod"] },
+        { "line": 1642, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DATASOURCE_SCHEMA_FETCH", "properties": ["datasourceId", "pluginName", "environmentId", "environmentName", "errorMessage", "isSuccess", "source"] },
+        { "line": 1780, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DATASOURCE_SCHEMA_FETCH", "properties": ["datasourceId", "pluginName", "environmentId", "environmentName", "errorMessage", "isSuccess", "source"] },
+        { "line": 1931, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DATASOURCE_AUTH_COMPLETE", "properties": ["applicationId", "pageId", "datasourceId", "environmentId", "environmentName", "oAuthPassOrFailVerdict", "workspaceId", "datasourceName", "pluginName"] },
+        { "line": 2259, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DISCARD_DATASOURCE_CHANGES", "properties": ["pluginName", "editedFields"] }
+      ],
+      "note": "AnalyticsUtil is imported from ee/utils/AnalyticsUtil, which re-exports ce/utils/AnalyticsUtil (baseUrl import)"
+    },
+    {
+      "file": "app/client/src/pages/Editor/FirstTimeUserOnboarding/Checklist.tsx",
+      "calls": [
+        { "line": 336, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "SIGNPOSTING_INFO_CLICK", "properties": ["step"] },
+        { "line": 390, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "SIGNPOSTING_MODAL_CONNECT_WIDGET_CLICK", "properties": [] },
+        { "line": 468, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "SIGNPOSTING_MODAL_CLOSE_CLICK", "properties": [] },
+        { "line": 504, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "SIGNPOSTING_MODAL_CREATE_DATASOURCE_CLICK", "properties": ["from"] },
+        { "line": 529, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "SIGNPOSTING_MODAL_CREATE_QUERY_CLICK", "properties": ["from"] },
+        { "line": 542, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "NAVIGATE_TO_CREATE_NEW_DATASOURCE_PAGE", "properties": ["entryPoint"] },
+        { "line": 556, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "SIGNPOSTING_MODAL_ADD_WIDGET_CLICK", "properties": ["from"] },
+        { "line": 591, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "SIGNPOSTING_MODAL_PUBLISH_CLICK", "properties": ["from"] }
+      ]
+    },
+    {
+      "file": "app/client/src/pages/Editor/PropertyPane/PropertyControl.tsx",
+      "calls": [
+        { "line": 223, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_TOGGLE_JS_PROP", "properties": ["widgetType", "widgetName", "propertyName", "propertyState"] },
+        { "line": 515, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": ["widgetType", "widgetName", "updates", "isUpdatedViaKeyboard", "isUpdatedFromSearchResult"] },
+        { "line": 581, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": ["widgetType", "widgetName", "propertyName", "updatedValue", "isUpdatedViaKeyboard", "isUpdatedFromSearchResult"] },
+        { "line": 718, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CUSTOM_WIDGET_EDIT_EVENT_SAVE_CLICKED", "properties": ["widgetId"] },
+        { "line": 733, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CUSTOM_WIDGET_EDIT_EVENT_CANCEL_CLICKED", "properties": ["widgetId"] },
+        { "line": 1072, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CUSTOM_WIDGET_EDIT_EVENT_CLICKED", "properties": ["widgetId"] },
+        { "line": 1105, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CUSTOM_WIDGET_DELETE_EVENT_CLICKED", "properties": ["widgetId"] }
+      ]
+    },
+    {
+      "file": "app/client/src/sagas/JSLibrarySaga.ts",
+      "calls": [
+        { "line": 69, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "INSTALL_LIBRARY", "properties": ["url", "success", "applicationid"] },
+        { "line": 181, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DEFINITIONS_GENERATION", "properties": ["url", "success"] },
+        { "line": 192, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DEFINITIONS_GENERATION", "properties": ["url", "success"] },
+        { "line": 230, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "INSTALL_LIBRARY", "properties": ["url", "namespace", "success", "applicationId"] },
+        { "line": 269, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "UNINSTALL_LIBRARY", "properties": ["url", "success"] },
+        { "line": 321, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "UNINSTALL_LIBRARY", "properties": ["url", "success"] },
+        { "line": 339, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "UNINSTALL_LIBRARY", "properties": ["url", "success"] }
+      ]
+    },
+    {
+      "file": "app/client/src/components/editorComponents/CodeEditor/index.tsx",
+      "calls": [
+        { "line": 414, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "PRETTIFY_AND_SAVE_KEYBOARD_SHORTCUT", "properties": [] },
+        { "line": 434, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "PRETTIFY_CODE_KEYBOARD_SHORTCUT", "properties": [] },
+        { "line": 734, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "PEEK_OVERLAY_OPENED", "properties": ["property"] },
+        { "line": 1085, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "EDIT_ACTION_CLICK", "properties": ["actionId", "datasourceId", "pluginName", "actionType", "isMock", "from"] }
+      ]
+    },
+    {
+      "file": "app/client/src/pages/AppIDE/components/AppSettings/components/NavigationSettings/utils.ts",
+      "calls": [
+        { "line": 62, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "APP_NAVIGATION_SHOW_NAV", "properties": ["show"] },
+        { "line": 67, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "APP_NAVIGATION_ORIENTATION", "properties": ["orientation"] },
+        { "line": 72, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "APP_NAVIGATION_VARIANT", "properties": ["variant"] },
+        { "line": 77, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "APP_NAVIGATION_BACKGROUND_COLOR", "properties": ["background_color"] },
+        { "line": 82, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "APP_NAVIGATION_SHOW_SIGN_IN", "properties": ["show_sign_in"] },
+        { "line": 87, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "APP_NAVIGATION_SHOW_SHARE_APP", "properties": ["show_share_app"] },
+        { "line": 92, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "APP_NAVIGATION_SHOW_ALL_APPS", "properties": ["show_all_apps"] }
+      ]
+    },
+    {
+      "file": "app/client/src/ce/pages/Applications/CreateNewAppsOption.tsx",
+      "calls": [
+        { "line": 95, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CREATE_APP_FROM_DATA", "properties": [] },
+        { "line": 119, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "ONBOARDING_FLOW_CLICK_SKIP_BUTTON_DATASOURCE_FORM_PAGE", "properties": ["pluginId"] },
+        { "line": 126, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "ONBOARDING_FLOW_CLICK_SKIP_BUTTON_START_FROM_DATA_PAGE", "properties": [] },
+        { "line": 158, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "ONBOARDING_FLOW_CLICK_BACK_BUTTON_DATASOURCE_FORM_PAGE", "properties": ["pluginId"] },
+        { "line": 188, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "ONBOARDING_CREATE_APP_FLOW", "properties": [] }
+      ]
+    },
+    {
+      "file": "app/client/src/sagas/ActionExecution/PluginActionSaga.ts",
+      "calls": [
+        { "line": 592, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "EXECUTE_ACTION", "properties": [], "note": "properties is an identifier" },
+        { "line": 638, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "EXECUTE_ACTION_FAILURE", "properties": [], "note": "properties are spreads only" },
+        { "line": 967, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "EXECUTE_ACTION_FAILURE", "properties": ["actionId", "actionName", "environmentId", "environmentName", "pageName", "apiType", "datasourceId", "pluginName", "isMock", "actionConfig", "source"] },
+        { "line": 985, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "EXECUTE_ACTION", "properties": ["actionId", "actionName", "environmentId", "environmentName", "pageName", "responseTime", "apiType", "datasourceId", "pluginName", "isMock", "actionConfig", "source", "runBehaviour"] },
+        { "line": 1142, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "EXECUTE_ACTION", "properties": ["type", "name", "pageId", "appMode", "appId", "onPageLoad", "appName", "environmentId", "environmentName", "isExampleApp", "pluginName", "datasourceId", "isMock", "actionId", "inputParams", "source", "runBehaviour"] },
+        { "line": 1249, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "EXECUTE_ACTION_FAILURE", "properties": ["type", "name", "pageId", "appMode", "appId", "onPageLoad", "appName", "environmentId", "environmentName", "isExampleApp", "pluginName", "datasourceId", "isMock", "actionId", "inputParams", "source"] },
+        { "line": 1581, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "FILE_UPLOAD_COMPLETE", "properties": ["totalSize", "fileSizes", "numberOfFiles", "fileTypes", "status", "statusCode", "pluginName", "pluginType", "timeTaken"] }
+      ]
+    },
+    {
+      "file": "app/client/src/sagas/WidgetOperationSagas.tsx",
+      "calls": [
+        { "line": 1121, "callee": "AnalyticsUtil.logEvent", "kind": "dynamic", "name": null, "properties": ["widgetName", "widgetType"], "note": "local const holding a ternary of two literals" },
+        { "line": 1360, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_GROUP", "properties": ["widgetName", "widgetType"] },
+        { "line": 1365, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PASTE", "properties": ["widgetName", "widgetType"] },
+        { "line": 1788, "callee": "AnalyticsUtil.logEvent", "kind": "reference", "name": "WIDGET_CUT_VIA_SHORTCUT", "properties": ["widgetName", "widgetType"], "note": "local const eventName = \"WIDGET_CUT_VIA_SHORTCUT\"" }
+      ]
+    },
+    {
+      "file": "app/client/src/sagas/ReplaySaga.ts",
+      "calls": [
+        { "line": 227, "callee": "AnalyticsUtil.logEvent", "kind": "dynamic", "name": null, "properties": ["paths", "timeTaken"], "note": "event is destructured from a worker response" }
+      ]
+    },
+    {
+      "file": "app/client/src/sagas/WidgetDeletionSagas.ts",
+      "calls": [
+        { "line": 335, "callee": "AnalyticsUtil.logEvent", "kind": "dynamic", "name": null, "properties": ["widgetName", "widgetType", "templateTitle"], "note": "local const holding a ternary of two literals" }
+      ]
+    },
+    {
+      "file": "app/client/src/pages/Templates/TemplatesLayoutWithFilters.tsx",
+      "calls": [
+        { "line": 67, "callee": "AnalyticsUtil.logEvent", "kind": "dynamic", "name": null, "properties": ["id", "title"], "note": "component prop set by JSX callers" }
+      ]
+    },
+    {
+      "file": "app/client/src/pages/AdminSettings/Authentication/AuthPage.tsx",
+      "calls": [
+        { "line": 118, "callee": "AnalyticsUtil.logEvent", "kind": "dynamic", "name": null, "properties": ["method"], "note": "ternary of two literals" }
+      ]
+    },
+    {
+      "file": "app/client/src/pages/UserAuth/ThirdPartyAuth.tsx",
+      "calls": [
+        { "line": 66, "callee": "AnalyticsUtil.logEvent", "kind": "dynamic", "name": null, "properties": ["loginMethod"], "note": "let variable reassigned between two literals" }
+      ]
+    },
+    {
+      "file": "app/client/src/pages/Editor/IntegrationEditor/PremiumDatasources/Helpers.ts",
+      "calls": [
+        { "line": 10, "callee": "AnalyticsUtil.logEvent", "kind": "dynamic", "name": null, "properties": ["integration_name"], "note": "ternary of literals" },
+        { "line": 25, "callee": "AnalyticsUtil.logEvent", "kind": "dynamic", "name": null, "properties": ["integration_name", "email"] },
+        { "line": 45, "callee": "AnalyticsUtil.logEvent", "kind": "dynamic", "name": null, "properties": ["integration_name", "email"], "note": "nested ternary of three literals" }
+      ]
+    },
+    {
+      "file": "app/client/src/utils/hooks/useOnUpgrade.ts",
+      "calls": [
+        { "line": 36, "callee": "AnalyticsUtil.logEvent", "kind": "dynamic", "name": null, "properties": [], "note": "logEventName || \"ADMIN_SETTINGS_UPGRADE\"" }
+      ]
+    },
+    {
+      "file": "app/client/src/widgets/TableWidgetV2/component/cellComponents/HTMLCell/utils.tsx",
+      "calls": [
+        { "line": 6, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "TABLE_WIDGET_V2_HTML_CELL_USAGE", "properties": ["tags"] }
+      ]
+    },
+    {
+      "file": "app/client/src/widgets/JSONFormWidget/widget/helper.ts",
+      "calls": [
+        { "line": 295, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "WIDGET_PROPERTY_UPDATE", "properties": ["widgetType", "widgetName", "propertyName", "updatedValue", "metaInfo"] }
+      ]
+    },
+    {
+      "file": "app/client/src/pages/AppIDE/components/UIEntityListTree/hooks/useSwitchToWidget.ts",
+      "calls": [
+        { "line": 24, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "ENTITY_EXPLORER_CLICK", "properties": ["type", "fromUrl", "toUrl", "name"] }
+      ]
+    },
+    {
+      "file": "app/client/src/AppErrorBoundry.tsx",
+      "calls": [
+        { "line": 38, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "APP_CRASH", "properties": ["error", "errorInfo"] }
+      ],
+      "note": "appsmithTelemetry.captureException at line 35 is error reporting, not an event"
+    },
+    {
+      "file": "app/client/src/pages/common/datasourceAuth/index.tsx",
+      "calls": [
+        { "line": 234, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DATASOURCE_AUTH_COMPLETE", "properties": ["applicationId", "datasourceId", "pageId", "oAuthPassOrFailVerdict", "workspaceId", "datasourceName", "pluginName"] },
+        { "line": 280, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "TEST_DATA_SOURCE_CLICK", "properties": ["pageId", "appId", "datasourceId", "environmentId", "environmentName", "pluginName"] },
+        { "line": 294, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "SAVE_DATA_SOURCE_CLICK", "properties": ["pageId", "appId", "environmentId", "environmentName", "pluginName", "pluginPackageName"] },
+        { "line": 355, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DATASOURCE_AUTHORIZE_CLICK", "properties": ["dsName", "workspaceId", "pluginName", "scopeValue"] },
+        { "line": 388, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "ONBOARDING_FLOW_DATASOURCE_FORM_CANCEL_CLICK", "properties": [] }
+      ]
+    },
+    {
+      "file": "app/client/src/pages/AdminSettings/Branding/SettingsForm.tsx",
+      "calls": [
+        { "line": 100, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "BRANDING_PROPERTY_UPDATE", "properties": ["propertyName"] },
+        { "line": 142, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "BRANDING_PROPERTY_UPDATE", "properties": ["propertyName"] },
+        { "line": 169, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "BRANDING_PROPERTY_UPDATE", "properties": ["propertyName"] },
+        { "line": 206, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "BRANDING_PROPERTY_UPDATE", "properties": ["propertyName"] },
+        { "line": 245, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "BRANDING_PROPERTY_UPDATE", "properties": ["propertyName"] }
+      ]
+    },
+    {
+      "file": "app/client/src/sagas/ActionSagas.ts",
+      "calls": [
+        { "line": 348, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "CREATE_ACTION", "properties": ["id", "actionName", "pageName"], "note": "also spreads action.payload.eventData" },
+        { "line": 617, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DELETE_API", "properties": ["apiName", "pageName", "apiID"] },
+        { "line": 627, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DELETE_SAAS", "properties": ["apiName", "pageName", "apiID"] },
+        { "line": 635, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DELETE_QUERY", "properties": ["queryName"] },
+        { "line": 726, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "MOVE_API", "properties": ["apiName", "pageName", "apiID"] },
+        { "line": 838, "callee": "AnalyticsUtil.logEvent", "kind": "literal", "name": "DUPLICATE_ACTION", "properties": ["actionName", "parentEntityId", "parentEntityKey", "pageName", "actionId", "originalActionId", "actionType"] }
+      ]
+    },
+    {
+      "file": "app/client/src/ce/utils/AnalyticsUtil.tsx",
+      "note": "wrapper body: segmentAnalytics.track(eventName, ...) in logEvent forwards the caller's name",
+      "calls": []
+    },
+    {
+      "file": "app/client/src/ce/sagas/userSagas.tsx",
+      "note": "look-alike: AnalyticsUtil.initialize / avoidTracking / reset, no events",
+      "calls": []
+    },
+    {
+      "file": "app/client/src/pages/AppViewer/index.tsx",
+      "note": "look-alike: AnalyticsUtil.setAppMode only",
+      "calls": []
+    },
+    {
+      "file": "app/client/src/layoutSystems/anvil/integrations/sagas/anvilWidgetAdditionSagas/helpers.ts",
+      "note": "look-alike: AppsmithConsole.info({...}) writes to the in-app debugger console",
+      "calls": []
+    },
+    {
+      "file": "app/client/src/utils/Analytics/mixpanel.ts",
+      "note": "look-alike: Segment middleware that inspects payload.obj.type === \"track\"; sends no events",
+      "calls": []
+    },
+    {
+      "file": "app/client/src/ce/utils/analyticsUtilTypes.ts",
+      "note": "event-name union types only; no calls",
+      "calls": []
+    }
+  ]
+}

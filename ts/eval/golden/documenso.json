@@ -1,0 +1,131 @@
+{
+  "repo": "documenso",
+  "url": "https://github.com/documenso/documenso",
+  "sha": "c1ab97e729916bab8794be59ac16c0e0598ae0a8",
+  "coverage": "all",
+  "wrappers": [
+    { "callee": "analytics.capture", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "captureServerEvent", "event": { "arg": 0, "property": "event" }, "properties": { "arg": 0, "property": "properties" } },
+    { "callee": "this.captureEvent", "event": { "arg": 0 } }
+  ],
+  "files": [
+    {
+      "file": "packages/trpc/server/api-token-router/create-api-token.ts",
+      "calls": [
+        { "line": 34, "callee": "captureServerEvent", "kind": "literal", "name": "App: API Token Created", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/trpc/server/webhook-router/router.ts",
+      "calls": [
+        { "line": 72, "callee": "captureServerEvent", "kind": "literal", "name": "App: Webhook Created", "properties": ["triggerCount"] }
+      ]
+    },
+    {
+      "file": "packages/trpc/server/template-router/router.ts",
+      "calls": [
+        { "line": 726, "callee": "captureServerEvent", "kind": "literal", "name": "App: Template Direct Link Enabled", "properties": ["envelopeId"] }
+      ]
+    },
+    {
+      "file": "packages/lib/server-only/telemetry/telemetry-client.ts",
+      "calls": [
+        { "line": 118, "callee": "this.captureEvent", "kind": "literal", "name": "telemetry_selfhoster_startup", "properties": [] },
+        { "line": 122, "callee": "this.captureEvent", "kind": "literal", "name": "telemetry_selfhoster_heartbeat", "properties": [] }
+      ],
+      "note": "this.client.capture at line 131 forwards the private wrapper's parameter and is not a call site"
+    },
+    {
+      "file": "apps/remix/app/entry.client.tsx",
+      "calls": [
+        { "line": 89, "callee": "posthog.capture", "kind": "literal", "name": "$hydration_recoverable_error", "properties": ["message", "componentStack"] }
+      ]
+    },
+    {
+      "file": "apps/remix/app/components/forms/signup.tsx",
+      "calls": [
+        { "line": 155, "callee": "analytics.capture", "kind": "literal", "name": "App: User Sign Up", "properties": ["email", "timestamp", "custom_campaign_params"] }
+      ]
+    },
+    {
+      "file": "apps/remix/app/components/general/claim-account.tsx",
+      "calls": [
+        { "line": 104, "callee": "analytics.capture", "kind": "literal", "name": "App: User Claim Account", "properties": ["email", "timestamp"] }
+      ]
+    },
+    {
+      "file": "apps/remix/app/routes/embed+/v2+/authoring+/envelope.edit.$id.tsx",
+      "calls": [
+        { "line": 108, "callee": "captureServerEvent", "kind": "literal", "name": "App: Embed Session Started", "properties": ["type", "version", "envelopeId"] }
+      ]
+    },
+    {
+      "file": "apps/remix/app/routes/embed+/_v0+/direct.$token.tsx",
+      "calls": [
+        { "line": 108, "callee": "captureServerEvent", "kind": "literal", "name": "App: Embed Session Started", "properties": ["type", "version", "recipientId", "envelopeId"] },
+        { "line": 231, "callee": "captureServerEvent", "kind": "literal", "name": "App: Embed Session Started", "properties": ["type", "version", "recipientId", "envelopeId"] }
+      ]
+    },
+    {
+      "file": "apps/remix/app/routes/embed+/_v0+/sign.$token.tsx",
+      "calls": [
+        { "line": 179, "callee": "captureServerEvent", "kind": "literal", "name": "App: Embed Session Started", "properties": ["type", "version", "recipientId", "envelopeId"] },
+        { "line": 357, "callee": "captureServerEvent", "kind": "literal", "name": "App: Embed Session Started", "properties": ["type", "version", "recipientId", "envelopeId"] }
+      ]
+    },
+    {
+      "file": "apps/remix/app/routes/embed+/v2+/authoring+/envelope.create._index.tsx",
+      "calls": [
+        { "line": 97, "callee": "captureServerEvent", "kind": "literal", "name": "App: Embed Session Started", "properties": ["type", "version"] }
+      ]
+    },
+    {
+      "file": "apps/remix/app/routes/embed+/v1+/multisign+/_index.tsx",
+      "calls": [
+        { "line": 58, "callee": "captureServerEvent", "kind": "literal", "name": "App: Embed Session Started", "properties": ["type", "version"] },
+        { "line": 92, "callee": "captureServerEvent", "kind": "literal", "name": "App: Embed Session Started", "properties": ["type", "version", "envelopeId"] }
+      ]
+    },
+    {
+      "file": "apps/remix/app/routes/embed+/v1+/authoring+/_layout.tsx",
+      "calls": [
+        { "line": 61, "callee": "captureServerEvent", "kind": "literal", "name": "App: Embed Session Started", "properties": ["type", "version", "resource", "mode"] }
+      ]
+    },
+    {
+      "file": "packages/lib/client-only/hooks/use-analytics.ts",
+      "note": "wrapper body: posthog.capture(event, properties) forwards the caller's name; captureException is error reporting",
+      "calls": []
+    },
+    {
+      "file": "packages/lib/server-only/analytics/capture-server-event.ts",
+      "note": "wrapper body: posthog.capture({ event, ... }) forwards the caller's name",
+      "calls": []
+    },
+    {
+      "file": "packages/lib/client-only/providers/envelope-editor-provider.tsx",
+      "note": "look-alike: analytics.captureException(err, ...) is error reporting, not a named event",
+      "calls": []
+    },
+    {
+      "file": "apps/remix/app/root.tsx",
+      "note": "look-alike: analytics.captureException in the error boundary",
+      "calls": []
+    },
+    {
+      "file": "apps/remix/app/components/general/pdf-viewer/pdf-viewer.tsx",
+      "note": "look-alike: analytics.captureException",
+      "calls": []
+    },
+    {
+      "file": "apps/remix/app/utils/analytics.ts",
+      "note": "look-alike: 'analytics' means the reporting dashboard date ranges",
+      "calls": []
+    },
+    {
+      "file": "apps/remix/app/routes/_redirects+/ingest.$.tsx",
+      "note": "look-alike: reverse proxy for PostHog requests, sends no events itself",
+      "calls": []
+    }
+  ]
+}

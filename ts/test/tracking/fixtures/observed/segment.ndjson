@@ -1,0 +1,4 @@
+{"type":"identify","userId":"u1","traits":{"email":"a@example.test"},"timestamp":"2024-03-01T09:59:00.000Z","messageId":"m0"}
+{"type":"track","event":"Order Completed","properties":{"order_id":"o1","revenue":42.5,"products":[{"sku":"A"}],"coupon":null},"context":{"library":{"name":"analytics.js"}},"timestamp":"2024-03-01T10:00:00.000Z","receivedAt":"2024-03-01T10:00:01.000Z","messageId":"m1","userId":"u1"}
+{"type":"page","name":"Home","properties":{"path":"/"},"timestamp":"2024-03-01T10:01:00.000Z","messageId":"m2","userId":"u1"}
+{"type":"track","event":"Order Completed","properties":{"order_id":"o2","revenue":"10"},"context":{"library":{"name":"analytics-node"}},"timestamp":"2024-03-02T10:00:00.000Z","receivedAt":"2024-03-02T10:00:00.500Z","messageId":"m3","userId":"u2"}

@@ -1,0 +1,285 @@
+{
+  "repo": "n8n",
+  "url": "https://github.com/n8n-io/n8n",
+  "sha": "51b3b102b0b00638ad73c1b46c15c649f0475489",
+  "coverage": "sample",
+  "wrappers": [
+    { "callee": "telemetry.track", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "this.telemetry.track", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "useTelemetry().track", "event": { "arg": 0 }, "properties": { "arg": 1 } }
+  ],
+  "files": [
+    {
+      "file": "packages/cli/src/telemetry/index.ts",
+      "calls": [
+        { "line": 300, "callee": "this.track", "kind": "literal", "name": "pulse", "properties": [] },
+        { "line": 307, "callee": "this.track", "kind": "reference", "name": "Public API usage", "properties": ["user_id", "total_calls", "first", "endpoints", "endpoints_by_client", "routes", "user_agents", "clients"], "note": "TELEMETRY_EVENT.PUBLIC_API.PUBLIC_API_USAGE is a defineTelemetryEvents entry; the sent name is its .name" },
+        { "line": 329, "callee": "this.track", "kind": "reference", "name": "Internal API usage", "properties": ["total_calls", "first", "routes", "clients"] },
+        { "line": 361, "callee": "this.track", "kind": "literal", "name": "Workflow execution count", "properties": ["event_version", "workflow_id", "trigger_counts"] },
+        { "line": 413, "callee": "this.track", "kind": "literal", "name": "Workflow execution with end-user credentials", "properties": [] },
+        { "line": 421, "callee": "this.track", "kind": "literal", "name": "Workflow execution errored", "properties": [] }
+      ],
+      "note": "the Telemetry service wraps RudderStack and PostHog; this.postHog?.track(payload) and this.rudderStack.track(...) in track() forward its parameter and are not call sites"
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/app/plugins/telemetry/index.ts",
+      "calls": [
+        { "line": 82, "callee": "this.track", "kind": "literal", "name": "Session started", "properties": ["session_id"] },
+        { "line": 207, "callee": "this.track", "kind": "literal", "name": "User toggled n8n reference option", "properties": ["node", "toValue"] },
+        { "line": 219, "callee": "this.track", "kind": "literal", "name": "User enabled advanced HITL", "properties": ["node_type"] }
+      ],
+      "note": "this.rudderStack.track(eventName, ...) and usePostHog().capture(eventName, ...) in track() forward its parameter and are not call sites"
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/app/composables/useCanvasOperations.ts",
+      "calls": [
+        { "line": 360, "callee": "telemetry.track", "kind": "literal", "name": "User tidied up canvas", "properties": ["source", "target", "nodes_count"] },
+        { "line": 727, "callee": "trackEmptyGroupEvent", "kind": "reference", "name": "User deleted last node from group", "properties": [], "note": "local wrapper trackEmptyGroupEvent(event, properties) forwards to telemetry.track at line 333" },
+        { "line": 780, "callee": "trackEmptyGroupEvent", "kind": "reference", "name": "User deleted group", "properties": ["was_empty"] },
+        { "line": 843, "callee": "telemetry.track", "kind": "literal", "name": "User deleted workflow note", "properties": ["workflow_id"] },
+        { "line": 848, "callee": "telemetry.track", "kind": "literal", "name": "User deleted node", "properties": ["node_type", "workflow_id"] },
+        { "line": 1535, "callee": "telemetry.track", "kind": "literal", "name": "User inserted workflow note", "properties": ["workflow_id"] },
+        { "line": 1574, "callee": "telemetry.track", "kind": "reference", "name": "User added agent node", "properties": ["agent_source", "agent_id", "workflow_id", "node_id", "node_version"] },
+        { "line": 2570, "callee": "trackEmptyGroupEvent", "kind": "reference", "name": "User connected empty group", "properties": ["was_first_connection"] },
+        { "line": 3420, "callee": "telemetry.track", "kind": "literal", "name": "User pasted nodes", "properties": ["workflow_id", "node_graph_string"] },
+        { "line": 3425, "callee": "telemetry.track", "kind": "literal", "name": "User duplicated nodes", "properties": ["workflow_id", "node_graph_string"] },
+        { "line": 3430, "callee": "telemetry.track", "kind": "literal", "name": "User imported workflow", "properties": ["source", "workflow_id", "node_graph_string"] },
+        { "line": 3755, "callee": "telemetry.track", "kind": "literal", "name": "User copied nodes", "properties": ["node_types", "workflow_id"] },
+        { "line": 3831, "callee": "telemetry.track", "kind": "literal", "name": "User clicked chat open button", "properties": [] },
+        { "line": 4109, "callee": "trackEmptyGroupEvent", "kind": "reference", "name": "User filled empty group", "properties": ["node_count_after", "connection_count_before_fill"] },
+        { "line": 4131, "callee": "telemetry.track", "kind": "literal", "name": "User inserted workflow template", "properties": ["source", "template_id", "wf_template_repo_session_id"] }
+      ],
+      "note": "telemetry.track(event, properties) at line 333 forwards trackEmptyGroupEvent's parameter and is not a call site"
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/app/composables/useHistoryHelper.ts",
+      "calls": [
+        { "line": 90, "callee": "telemetry.track", "kind": "template", "name": null, "properties": ["commands_length", "commands"], "note": "`User hit ${type}`" },
+        { "line": 92, "callee": "telemetry.track", "kind": "template", "name": null, "properties": ["commands_length", "commands"] },
+        { "line": 102, "callee": "telemetry?.track", "kind": "literal", "name": "User hit undo in NDV", "properties": ["node_type"] }
+      ]
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/app/views/WorkflowsView.vue",
+      "calls": [
+        { "line": 754, "callee": "telemetry.track", "kind": "reference", "name": "User deleted folder", "properties": ["resource_type", "folder_id", "deleted_sub_folders", "deleted_sub_workflows"] },
+        { "line": 1227, "callee": "telemetry.track", "kind": "literal", "name": "User clicked add workflow button", "properties": ["source"] },
+        { "line": 1234, "callee": "telemetry.track", "kind": "literal", "name": "User clicked empty page option", "properties": ["option"] },
+        { "line": 1334, "callee": "telemetry.track", "kind": "reference", "name": "User changed will not execute filter", "properties": ["selected_causes"] },
+        { "line": 1854, "callee": "telemetry.track", "kind": "reference", "name": "User created folder", "properties": ["resource_type", "folder_id"] },
+        { "line": 1919, "callee": "telemetry.track", "kind": "reference", "name": "User renamed folder", "properties": ["resource_type", "folder_id"] },
+        { "line": 2205, "callee": "telemetry.track", "kind": "reference", "name": "User moved content", "properties": ["resource_type", "workflow_id", "source_folder_id", "destination_folder_id"] },
+        { "line": 2271, "callee": "telemetry.track", "kind": "reference", "name": "User renamed folder", "properties": ["resource_type", "folder_id"] }
+      ]
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/app/components/layouts/ResourcesListLayout.vue",
+      "calls": [
+        { "line": 387, "callee": "telemetry.track", "kind": "template", "name": null, "properties": ["filters_set", "filter_values"], "note": "`User set filters in ${props.resourceKey} list`; two more keys are computed" },
+        { "line": 432, "callee": "telemetry.track", "kind": "template", "name": null, "properties": ["sorting"] }
+      ]
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/features/ai/instanceAi/instanceAiMcp.telemetry.ts",
+      "calls": [
+        { "line": 17, "callee": "telemetry.track", "kind": "reference", "name": "Instance AI tools list opened", "properties": ["source"] },
+        { "line": 20, "callee": "telemetry.track", "kind": "reference", "name": "Instance AI mcp settings opened", "properties": ["server_slug", "source"] },
+        { "line": 26, "callee": "telemetry.track", "kind": "reference", "name": "Instance AI mcp first credential connection start", "properties": ["server_slug"] },
+        { "line": 31, "callee": "telemetry.track", "kind": "reference", "name": "Instance AI mcp credential dropdown opened", "properties": ["server_slug"] },
+        { "line": 36, "callee": "telemetry.track", "kind": "reference", "name": "Instance AI mcp existing credential selected", "properties": ["server_slug"] },
+        { "line": 41, "callee": "telemetry.track", "kind": "reference", "name": "Instance AI mcp new credential connection start", "properties": ["server_slug"] },
+        { "line": 46, "callee": "telemetry.track", "kind": "reference", "name": "User updated Instance AI MCP tool permissions", "properties": ["server_slug", "read_permission", "write_permission", "tool_override_count"] }
+      ]
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/features/ai/assistant-at-mentions/assistantAtMentions.telemetry.ts",
+      "calls": [
+        { "line": 31, "callee": "telemetry.track", "kind": "reference", "name": "User opened AI Assistant mention picker", "properties": ["thread_id", "source"] },
+        { "line": 42, "callee": "telemetry.track", "kind": "reference", "name": "User dismissed AI Assistant mention picker", "properties": ["thread_id", "source", "reason", "mode", "query_length", "result_count", "ambiguous_result_count", "submenu_open_count"] },
+        { "line": 70, "callee": "telemetry.track", "kind": "reference", "name": "User searched AI Assistant mentions without results", "properties": ["thread_id", "source", "query", "query_length", "matched_node_type", "artifact_count"] },
+        { "line": 94, "callee": "telemetry.track", "kind": "reference", "name": "User selected AI Assistant mention", "properties": ["thread_id", "kind", "mode", "source", "result_position", "query_length", "already_artifact", "artifact_origin"] },
+        { "line": 107, "callee": "telemetry.track", "kind": "reference", "name": "User removed AI Assistant mention", "properties": ["thread_id", "kind"] }
+      ]
+    },
+    {
+      "file": "packages/modules/mcp/frontend/src/composables/useMcp.ts",
+      "calls": [
+        { "line": 9, "callee": "telemetry.track", "kind": "reference", "name": "User gave MCP access to workflow", "properties": ["workflow_id"] },
+        { "line": 15, "callee": "telemetry.track", "kind": "reference", "name": "User gave MCP access to agent", "properties": ["agent_id"] },
+        { "line": 19, "callee": "telemetry.track", "kind": "reference", "name": "User toggled MCP access", "properties": ["state"] },
+        { "line": 26, "callee": "telemetry.track", "kind": "reference", "name": "User toggled auto-expose new workflows to MCP", "properties": ["enabled", "source"] },
+        { "line": 30, "callee": "telemetry.track", "kind": "reference", "name": "User clicked connect MCP client", "properties": ["source"] },
+        { "line": 34, "callee": "telemetry.track", "kind": "reference", "name": "User viewed all MCP clients", "properties": [] },
+        { "line": 44, "callee": "telemetry.track", "kind": "reference", "name": "User revoked MCP client access", "properties": ["client_id", "client_brand", "client_type", "revoked_for_other"] }
+      ]
+    },
+    {
+      "file": "packages/cli/src/modules/mcp/tools/update-user-preference.tool.ts",
+      "calls": [
+        { "line": 97, "callee": "telemetry.track", "kind": "reference", "name": "Preference write rejected", "properties": ["user_id", "surface", "reason"], "note": "telemetry is a TelemetryProxy parameter; scope_type and text_length come through conditional spreads" },
+        { "line": 107, "callee": "telemetry.track", "kind": "reference", "name": "User called mcp tool", "properties": [], "note": "USER_CALLED_MCP_TOOL_EVENT, a string const imported from ../mcp.constants" },
+        { "line": 167, "callee": "telemetry.track", "kind": "reference", "name": "Preference write rejected", "properties": ["user_id", "surface", "reason", "scope_type", "text_length"] },
+        { "line": 175, "callee": "telemetry.track", "kind": "reference", "name": "User called mcp tool", "properties": [] },
+        { "line": 189, "callee": "telemetry.track", "kind": "reference", "name": "Assistant saved preference", "properties": ["user_id", "surface", "scope_type", "text_length", "replaced_existing"] },
+        { "line": 199, "callee": "telemetry.track", "kind": "reference", "name": "Preference confirmation resolved", "properties": ["user_id", "surface", "outcome", "scope_type", "text_length"] },
+        { "line": 208, "callee": "telemetry.track", "kind": "reference", "name": "User updated preference", "properties": ["user_id", "scope_type", "text_length", "scope_changed", "surface"] },
+        { "line": 219, "callee": "telemetry.track", "kind": "reference", "name": "Preference scope accepted", "properties": ["user_id", "surface", "offered_scope", "accepted_scope", "scope_changed"] },
+        { "line": 228, "callee": "telemetry.track", "kind": "reference", "name": "User called mcp tool", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/cli/src/modules/instance-ai/instance-ai.service.ts",
+      "calls": [
+        { "line": 2019, "callee": "this.telemetry?.track", "kind": "literal", "name": "instance_ai_workflow_verification_obligation", "properties": ["event", "thread_id", "run_id", "task_id", "work_item_id", "workflow_id", "policy", "status", "readiness_status", "setup_status", "has_evidence", "evidence_success", "blocking_reason"] },
+        { "line": 2986, "callee": "this.telemetry.track", "kind": "reference", "name": "Preferences applied to a turn", "properties": [] },
+        { "line": 3072, "callee": "this.telemetry.track", "kind": "literal", "name": "Builder sent message", "properties": ["thread_id", "is_intermediate"] },
+        { "line": 3253, "callee": "this.telemetry.track", "kind": "literal", "name": "Builder sent message", "properties": ["thread_id"] },
+        { "line": 3258, "callee": "this.telemetry.track", "kind": "literal", "name": "Builder satisfied user intent", "properties": ["thread_id"] },
+        { "line": 4174, "callee": "this.telemetry.track", "kind": "literal", "name": "Builder sent message", "properties": ["thread_id", "is_intermediate"] },
+        { "line": 4370, "callee": "this.telemetry.track", "kind": "literal", "name": "Builder sent message", "properties": ["thread_id"] },
+        { "line": 4375, "callee": "this.telemetry.track", "kind": "literal", "name": "Builder satisfied user intent", "properties": ["thread_id"] },
+        { "line": 4887, "callee": "this.telemetry.track", "kind": "literal", "name": "instance_ai_run_finished", "properties": ["thread_id", "run_id", "status"] },
+        { "line": 4897, "callee": "this.telemetry.track", "kind": "literal", "name": "Builder generation errored", "properties": ["thread_id", "run_id"] },
+        { "line": 5004, "callee": "this.telemetry.track", "kind": "literal", "name": "Instance AI Browser Use credential setup completed", "properties": ["user_id", "credential_type", "status", "is_valid", "is_new", "setup_method", "thread_id", "run_id", "duration_ms"] }
+      ]
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/app/components/NpsSurvey.vue",
+      "calls": [
+        { "line": 56, "callee": "telemetry.track", "kind": "literal", "name": "User responded value survey score", "properties": ["instance_id", "nps"] },
+        { "line": 67, "callee": "telemetry.track", "kind": "literal", "name": "User responded value survey feedback", "properties": ["instance_id", "feedback", "nps"] },
+        { "line": 80, "callee": "telemetry.track", "kind": "literal", "name": "User responded value survey score", "properties": ["instance_id", "nps"] },
+        { "line": 94, "callee": "telemetry.track", "kind": "literal", "name": "User responded value survey feedback", "properties": ["instance_id", "nps", "feedback"] },
+        { "line": 121, "callee": "telemetry.track", "kind": "literal", "name": "User shown value survey", "properties": ["instance_id"] }
+      ]
+    },
+    {
+      "file": "packages/modules/insights/frontend/src/components/InsightsSummary.vue",
+      "calls": [
+        { "line": 79, "callee": "telemetry.track", "kind": "template", "name": null, "properties": ["referrer"], "note": "`User clicked ${summaryTitles.value[insightType]}`" }
+      ]
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/app/composables/useWorkflowInitialization.ts",
+      "calls": [
+        { "line": 391, "callee": "telemetry.track", "kind": "template", "name": null, "properties": ["workflow_id"] }
+      ]
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/experiments/utils.ts",
+      "calls": [
+        { "line": 91, "callee": "useTelemetry().track", "kind": "literal", "name": "User clicked on templates", "properties": ["role", "active_workflow_count", "source"] }
+      ]
+    },
+    {
+      "file": "packages/frontend/@n8n/frontend-test-utils/src/__tests__/render.test.ts",
+      "calls": [
+        { "line": 61, "callee": "this.$telemetry.track", "kind": "literal", "name": "rendered", "properties": [], "note": "test; the receiver is a type-cast `this`" }
+      ]
+    },
+    {
+      "file": "packages/cli/src/telemetry/__tests__/telemetry.test.ts",
+      "calls": [
+        { "line": 996, "callee": "telemetry.track", "kind": "reference", "name": "Test Event", "properties": [], "note": "test; eventName is a local const" },
+        { "line": 1011, "callee": "telemetry.track", "kind": "literal", "name": "Test Event", "properties": ["user_id"] },
+        { "line": 1027, "callee": "telemetry.track", "kind": "reference", "name": "Test Event", "properties": [] },
+        { "line": 1044, "callee": "telemetry.track", "kind": "reference", "name": "User called mcp tool", "properties": ["user_id", "tool_name", "parameters", "results"] },
+        { "line": 1071, "callee": "telemetry.track", "kind": "reference", "name": "Test Event", "properties": [] },
+        { "line": 1083, "callee": "telemetry.track", "kind": "reference", "name": "Test Event", "properties": [] },
+        { "line": 1095, "callee": "telemetry.track", "kind": "reference", "name": "Test Event", "properties": [] },
+        { "line": 1156, "callee": "telemetry.track", "kind": "literal", "name": "Test Event", "properties": ["user_id"] },
+        { "line": 1208, "callee": "telemetry.track", "kind": "literal", "name": "Test Event", "properties": ["user_id"] },
+        { "line": 1225, "callee": "telemetry.track", "kind": "reference", "name": "User tested registry entry", "properties": ["workflow_id"], "note": "local defineTelemetryEvents registry" },
+        { "line": 1252, "callee": "validationTelemetry.track", "kind": "reference", "name": "User tested registry entry", "properties": ["workflow_id"] },
+        { "line": 1281, "callee": "uninitializedTelemetry.track", "kind": "reference", "name": "User tested registry entry", "properties": ["workflow_id"] },
+        { "line": 1322, "callee": "instance.track", "kind": "reference", "name": "User tested registry entry", "properties": ["workflow_id"] },
+        { "line": 1323, "callee": "instance.track", "kind": "reference", "name": "User tested registry entry", "properties": ["workflow_id"] },
+        { "line": 1333, "callee": "instance.track", "kind": "reference", "name": "User tested user scoped entry", "properties": ["user_id"] },
+        { "line": 1341, "callee": "instance.track", "kind": "literal", "name": "pulse", "properties": [] },
+        { "line": 1357, "callee": "instance.track", "kind": "reference", "name": "Instance tested entry", "properties": ["count"] }
+      ],
+      "note": "every receiver is a Telemetry instance; mockRudderStack.track only appears inside expect()"
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/features/ndv/parameters/components/ResourceLocator/ResourceLocator.vue",
+      "calls": [
+        { "line": 707, "callee": "trackEvent", "kind": "literal", "name": "User refreshed resource locator list", "properties": [], "note": "local wrapper trackEvent(event, params) forwards to telemetry.track at line 830" },
+        { "line": 718, "callee": "trackEvent", "kind": "literal", "name": "User clicked resource locator link", "properties": [] },
+        { "line": 826, "callee": "trackEvent", "kind": "literal", "name": "User changed resource locator mode", "properties": ["mode"] },
+        { "line": 970, "callee": "trackEvent", "kind": "literal", "name": "User searched resource locator list", "properties": [] },
+        { "line": 1106, "callee": "telemetry.track", "kind": "literal", "name": "User turned on fromAI override", "properties": ["nodeType", "parameter"] },
+        { "line": 1121, "callee": "telemetry.track", "kind": "literal", "name": "User turned off fromAI override", "properties": ["nodeType", "parameter"] }
+      ],
+      "note": "telemetry.track(event, ...) at line 830 forwards trackEvent's parameter and is not a call site"
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/features/workflows/components/WorkflowShareModal.ee.vue",
+      "calls": [
+        { "line": 173, "callee": "trackTelemetry", "kind": "literal", "name": "User selected sharee to add", "properties": ["project_id_sharer", "project_id_sharee"] },
+        { "line": 180, "callee": "trackTelemetry", "kind": "literal", "name": "User selected sharee to remove", "properties": ["project_id_sharer", "project_id_sharee"] }
+      ],
+      "note": "telemetry.track(eventName, ...) at line 166 forwards the local trackTelemetry's parameter and is not a call site"
+    },
+    {
+      "file": "packages/modules/mcp-servers/frontend/src/components/McpServerClientSetup.vue",
+      "calls": [
+        { "line": 172, "callee": "telemetry.track", "kind": "reference", "name": "User clicked client in custom MCP server Connect modal", "properties": ["server_id", "client", "method"], "note": "module const aliasing a TELEMETRY_EVENT entry" },
+        { "line": 183, "callee": "telemetry.track", "kind": "reference", "name": "User clicked client on MCP server share page", "properties": ["server_id", "client", "method", "signed_in"] }
+      ]
+    },
+    {
+      "file": "packages/frontend/editor-ui/src/features/credentials/components/CredentialEdit/CredentialEdit.vue",
+      "calls": [
+        { "line": 449, "callee": "telemetry.track", "kind": "reference", "name": "User viewed Gateway credits credential error nudge", "properties": ["credential_type", "node_type", "workflow_id"] },
+        { "line": 628, "callee": "telemetry.track", "kind": "literal", "name": "User viewed credential tab", "properties": ["credential_type", "node_type", "tab", "workflow_id", "credential_id", "sharing_enabled"] },
+        { "line": 803, "callee": "telemetry.track", "kind": "literal", "name": "User toggled n8n connect credential", "properties": ["credential_type", "node_type", "mode", "workflow_id"] },
+        { "line": 809, "callee": "telemetry.track", "kind": "literal", "name": "Node credential assigned", "properties": ["credential_type", "node_type", "workflow_id", "credential_id", "credential_kind", "source"] },
+        { "line": 1087, "callee": "telemetry.track", "kind": "literal", "name": "User saved credentials", "properties": [] },
+        { "line": 1214, "callee": "telemetry.track", "kind": "literal", "name": "User created credentials", "properties": ["credential_type", "credential_id", "workflow_id"] },
+        { "line": 1464, "callee": "telemetry.track", "kind": "literal", "name": "User saved credentials", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/@n8n/mcp-apps/src/apps/workflow-preview/composables/use-workflow-preview.ts",
+      "calls": [
+        { "line": 120, "callee": "telemetry.track", "kind": "reference", "name": "workflow-preview app render failed", "properties": ["reason"], "note": "McpAppTelemetry (RudderStack); WORKFLOW_PREVIEW_TELEMETRY_EVENTS is an `as const` object in ../constants" },
+        { "line": 129, "callee": "telemetry.track", "kind": "reference", "name": "workflow-preview app rendered successfully", "properties": [] },
+        { "line": 147, "callee": "telemetry.track", "kind": "reference", "name": "User clicked Open in n8n button", "properties": ["source"] },
+        { "line": 193, "callee": "telemetry.track", "kind": "reference", "name": "workflow-preview app tool call completed", "properties": ["duration_ms", "outcome"] },
+        { "line": 212, "callee": "telemetry.track", "kind": "reference", "name": "workflow-preview app crashed", "properties": ["source"] },
+        { "line": 234, "callee": "telemetry.track", "kind": "reference", "name": "workflow-preview app tool call requested", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/cli/src/controllers/page-hide-telemetry.controller.ts",
+      "calls": [
+        { "line": 44, "callee": "this.telemetry.track", "kind": "dynamic", "name": null, "properties": [], "note": "event is looked up from the request body" }
+      ]
+    },
+    {
+      "file": "packages/frontend/@n8n/composables/src/useTelemetry.ts",
+      "note": "look-alike: no-op telemetry object with track() {} method definitions",
+      "calls": []
+    },
+    {
+      "file": "packages/@n8n/mcp-browser-extension/src/relayConnection.ts",
+      "note": "look-alike: this.foreignFrames.track(tabId, method, params) tracks browser frames",
+      "calls": []
+    },
+    {
+      "file": "packages/@n8n/agents/src/runtime/memory/memory-orchestrator.ts",
+      "note": "look-alike: this.backgroundTasks.track(promise)",
+      "calls": []
+    },
+    {
+      "file": "packages/@n8n/agents/src/runtime/loop/agent-runtime.ts",
+      "note": "look-alike: this.backgroundTasks.track(titlePromise)",
+      "calls": []
+    },
+    {
+      "file": "packages/cli/src/modules/agents/agent-execution-metrics.ts",
+      "note": "look-alike: this.probe.track(executionId, ...) feeds metrics, not analytics events",
+      "calls": []
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+# Check out text files with LF on every OS: docs, fixtures and tests compare exact text.
+* text=auto eol=lf

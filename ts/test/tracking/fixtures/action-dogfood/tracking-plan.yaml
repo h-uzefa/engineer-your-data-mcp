@@ -1,0 +1,7 @@
+events:
+  - name: Signed Up
+    properties:
+      - { name: plan, type: string, required: true }
+  - name: Report Exported
+    properties:
+      - { name: format, type: string, required: true }

@@ -1,0 +1,187 @@
+{
+  "repo": "budibase",
+  "url": "https://github.com/Budibase/budibase",
+  "sha": "5dc1d9210285cc0277394b0cf4d520376675e52f",
+  "coverage": "sample",
+  "corpus": "heldout",
+  "wrappers": [
+    { "callee": "publishEvent", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "analytics.captureEvent", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "captureEvent", "event": { "arg": 0 }, "properties": { "arg": 1 } }
+  ],
+  "files": [
+    {
+      "file": "packages/backend-core/src/events/publishers/account.ts",
+      "calls": [
+        { "line": 15, "callee": "publishEvent", "kind": "reference", "name": "account:created", "properties": [] },
+        { "line": 27, "callee": "publishEvent", "kind": "reference", "name": "account:deleted", "properties": [] },
+        { "line": 34, "callee": "publishEvent", "kind": "reference", "name": "account:verified", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/backend-core/src/events/publishers/ai.ts",
+      "calls": [
+        { "line": 28, "callee": "publishEvent", "kind": "reference", "name": "ai:config:created", "properties": [] },
+        { "line": 41, "callee": "publishEvent", "kind": "reference", "name": "ai:config:updated", "properties": [] },
+        { "line": 54, "callee": "publishEvent", "kind": "reference", "name": "ai:config:deleted", "properties": [] },
+        { "line": 67, "callee": "publishEvent", "kind": "reference", "name": "ai:agent:created", "properties": [] },
+        { "line": 77, "callee": "publishEvent", "kind": "reference", "name": "ai:agent:updated", "properties": [] },
+        { "line": 87, "callee": "publishEvent", "kind": "reference", "name": "ai:agent:deleted", "properties": [] },
+        { "line": 93, "callee": "publishEvent", "kind": "reference", "name": "rag:file:uploaded", "properties": [] },
+        { "line": 99, "callee": "publishEvent", "kind": "reference", "name": "rag:file:deleted", "properties": [] },
+        { "line": 105, "callee": "publishEvent", "kind": "reference", "name": "rag:file:sharepoint:connected", "properties": [] },
+        { "line": 116, "callee": "publishEvent", "kind": "reference", "name": "rag:file:sharepoint:disconnected", "properties": [] },
+        { "line": 125, "callee": "publishEvent", "kind": "reference", "name": "rag:file:processed", "properties": [] },
+        { "line": 131, "callee": "publishEvent", "kind": "reference", "name": "rag:file:sharepoint:sync", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/backend-core/src/events/publishers/app.ts",
+      "calls": [
+        { "line": 27, "callee": "publishEvent", "kind": "reference", "name": "app:created", "properties": [] },
+        { "line": 38, "callee": "publishEvent", "kind": "reference", "name": "app:updated", "properties": [] },
+        { "line": 48, "callee": "publishEvent", "kind": "reference", "name": "app:deleted", "properties": [] },
+        { "line": 58, "callee": "publishEvent", "kind": "reference", "name": "app:published", "properties": [] },
+        { "line": 68, "callee": "publishEvent", "kind": "reference", "name": "app:unpublished", "properties": [] },
+        { "line": 78, "callee": "publishEvent", "kind": "reference", "name": "app:file:imported", "properties": [] },
+        { "line": 89, "callee": "publishEvent", "kind": "reference", "name": "app:duplicated", "properties": [] },
+        { "line": 100, "callee": "publishEvent", "kind": "reference", "name": "app:template:imported", "properties": [] },
+        { "line": 116, "callee": "publishEvent", "kind": "reference", "name": "app:version:updated", "properties": [] },
+        { "line": 132, "callee": "publishEvent", "kind": "reference", "name": "app:version:reverted", "properties": [] },
+        { "line": 142, "callee": "publishEvent", "kind": "reference", "name": "app:reverted", "properties": [] },
+        { "line": 152, "callee": "publishEvent", "kind": "reference", "name": "app:exported", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/backend-core/src/events/publishers/auth.ts",
+      "calls": [
+        { "line": 24, "callee": "publishEvent", "kind": "reference", "name": "auth:login", "properties": [] },
+        { "line": 35, "callee": "publishEvent", "kind": "reference", "name": "auth:logout", "properties": [] },
+        { "line": 42, "callee": "publishEvent", "kind": "reference", "name": "auth:sso:created", "properties": [] },
+        { "line": 49, "callee": "publishEvent", "kind": "reference", "name": "auth:sso:updated", "properties": [] },
+        { "line": 56, "callee": "publishEvent", "kind": "reference", "name": "auth:sso:activated", "properties": [] },
+        { "line": 63, "callee": "publishEvent", "kind": "reference", "name": "auth:sso:deactivated", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/backend-core/src/events/publishers/environmentVariable.ts",
+      "calls": [
+        { "line": 14, "callee": "publishEvent", "kind": "reference", "name": "environment_variable:created", "properties": [] },
+        { "line": 21, "callee": "publishEvent", "kind": "reference", "name": "environment_variable:deleted", "properties": [] },
+        { "line": 28, "callee": "publishEvent", "kind": "reference", "name": "environment_variable:upgrade_panel_opened", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/backend-core/src/events/publishers/rows.ts",
+      "calls": [
+        { "line": 13, "callee": "publishEvent", "kind": "reference", "name": "rows:created", "properties": [] },
+        { "line": 21, "callee": "publishEvent", "kind": "reference", "name": "rows:imported", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/backend-core/src/events/publishers/rowAction.ts",
+      "calls": [
+        { "line": 8, "callee": "publishEvent", "kind": "reference", "name": "row_action:created", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/backend-core/src/events/publishers/workspace.ts",
+      "calls": [
+        { "line": 18, "callee": "publishEvent", "kind": "reference", "name": "workspace_app:created", "properties": [] },
+        { "line": 34, "callee": "publishEvent", "kind": "reference", "name": "workspace_app:updated", "properties": [] },
+        { "line": 50, "callee": "publishEvent", "kind": "reference", "name": "workspace_app:deleted", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/backend-core/src/events/publishers/user.ts",
+      "calls": [
+        { "line": 28, "callee": "publishEvent", "kind": "reference", "name": "user:created", "properties": [] },
+        { "line": 39, "callee": "publishEvent", "kind": "reference", "name": "user:updated", "properties": [] },
+        { "line": 50, "callee": "publishEvent", "kind": "reference", "name": "user:deleted", "properties": [] },
+        { "line": 62, "callee": "publishEvent", "kind": "reference", "name": "user:admin:assigned", "properties": [] },
+        { "line": 76, "callee": "publishEvent", "kind": "reference", "name": "user:admin:removed", "properties": [] },
+        { "line": 86, "callee": "publishEvent", "kind": "reference", "name": "user:builder:assigned", "properties": [] },
+        { "line": 100, "callee": "publishEvent", "kind": "reference", "name": "user:builder:removed", "properties": [] },
+        { "line": 111, "callee": "publishEvent", "kind": "reference", "name": "user:invited", "properties": [] },
+        { "line": 121, "callee": "publishEvent", "kind": "reference", "name": "user:invite:accepted", "properties": [] },
+        { "line": 133, "callee": "publishEvent", "kind": "reference", "name": "user:password:force:reset", "properties": [] },
+        { "line": 143, "callee": "publishEvent", "kind": "reference", "name": "user:password:updated", "properties": [] },
+        { "line": 153, "callee": "publishEvent", "kind": "reference", "name": "user:password:reset:requested", "properties": [] },
+        { "line": 163, "callee": "publishEvent", "kind": "reference", "name": "user:password:reset", "properties": [] },
+        { "line": 172, "callee": "publishEvent", "kind": "reference", "name": "user:data:collaboration", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/builder/src/stores/builder/components.ts",
+      "calls": [
+        { "line": 597, "callee": "analytics.captureEvent", "kind": "reference", "name": "component:created", "properties": ["name"] },
+        { "line": 1227, "callee": "analytics.captureEvent", "kind": "reference", "name": "block:ejected", "properties": ["block"] }
+      ]
+    },
+    {
+      "file": "packages/builder/src/stores/builder/deployment.ts",
+      "calls": [
+        { "line": 164, "callee": "analytics.captureEvent", "kind": "reference", "name": "app:view_published", "properties": ["appId", "eventSource"] }
+      ]
+    },
+    {
+      "file": "packages/builder/src/components/common/CodeEditor/AIGen.svelte",
+      "calls": [
+        { "line": 67, "callee": "analytics.captureEvent", "kind": "reference", "name": "ai_js:accepted", "properties": ["code", "prompt"] },
+        { "line": 76, "callee": "analytics.captureEvent", "kind": "reference", "name": "ai_js:rejected", "properties": ["code", "prompt"] }
+      ]
+    },
+    {
+      "file": "packages/builder/src/pages/builder/workspace/[workspaceId]/design/[workspaceAppId]/[screenId]/[componentId]/_components/Component/ComponentSettingsSection.svelte",
+      "calls": [
+        { "line": 91, "callee": "analytics.captureEvent", "kind": "reference", "name": "component:updated", "properties": ["name", "setting", "value"] }
+      ]
+    },
+    {
+      "file": "packages/builder/src/pages/builder/workspace/[workspaceId]/agent/[agentId]/tests.svelte",
+      "note": "most properties come from spreads of helper results",
+      "calls": [
+        { "line": 225, "callee": "analytics.captureEvent", "kind": "reference", "name": "agent_test_run:started", "properties": ["runId", "scope", "caseCount", "caseId", "groupId", "aiConfigCount", "hasAiConfigOverride"] },
+        { "line": 273, "callee": "analytics.captureEvent", "kind": "reference", "name": "agent_tests:viewed", "properties": [] },
+        { "line": 346, "callee": "analytics.captureEvent", "kind": "dynamic", "name": null, "properties": [], "note": "ternary of two constants" },
+        { "line": 388, "callee": "analytics.captureEvent", "kind": "reference", "name": "agent_test:duplicated", "properties": ["sourceCaseId"] },
+        { "line": 412, "callee": "analytics.captureEvent", "kind": "reference", "name": "agent_test:deleted", "properties": [] },
+        { "line": 440, "callee": "analytics.captureEvent", "kind": "dynamic", "name": null, "properties": ["groupId"], "note": "ternary of two constants" },
+        { "line": 477, "callee": "analytics.captureEvent", "kind": "reference", "name": "agent_test_group:deleted", "properties": ["groupId", "deletedTestCount"] },
+        { "line": 540, "callee": "analytics.captureEvent", "kind": "reference", "name": "agent_test_run:completed", "properties": [] },
+        { "line": 550, "callee": "analytics.captureEvent", "kind": "reference", "name": "agent_test_run:failed", "properties": ["runId", "caseCount", "reason", "hasErrorMessage"] },
+        { "line": 564, "callee": "analytics.captureEvent", "kind": "reference", "name": "agent_test_run:failed", "properties": ["runId", "caseCount", "reason"] },
+        { "line": 609, "callee": "analytics.captureEvent", "kind": "reference", "name": "agent_test_run:failed", "properties": ["scope", "caseCount", "reason"] }
+      ]
+    },
+    {
+      "file": "packages/cli/src/analytics/Client.ts",
+      "note": "capture(event) forwards a whole event object; the opt-in and opt-out calls name theirs",
+      "calls": [
+        { "line": 22, "callee": "this.client.capture", "kind": "reference", "name": "analytics:opt:in", "properties": [] },
+        { "line": 26, "callee": "this.client.capture", "kind": "reference", "name": "analytics:opt:out", "properties": [] }
+      ]
+    },
+    {
+      "file": "packages/cli/src/plugins/index.ts",
+      "calls": [
+        { "line": 118, "callee": "captureEvent", "kind": "reference", "name": "plugin:init", "properties": ["type", "name", "description", "version"], "note": "a re-exported constant whose value is an enum member" }
+      ]
+    },
+    {
+      "file": "packages/cli/src/hosting/init.ts",
+      "calls": [
+        { "line": 61, "callee": "captureEvent", "kind": "reference", "name": "hosting:init", "properties": ["type"] }
+      ]
+    },
+    { "file": "packages/backend-core/src/events/events.ts", "note": "publishEvent body: forwards its event parameter to the processors and the async queue", "calls": [] },
+    { "file": "packages/builder/src/analytics/index.ts", "note": "AnalyticsHub.captureEvent body: forwards its eventName parameter", "calls": [] },
+    { "file": "packages/builder/src/analytics/PosthogClient.ts", "note": "captureEvent body: forwards its event parameter to posthog-js", "calls": [] },
+    { "file": "packages/cli/src/events.ts", "note": "captureEvent body: forwards its event parameter", "calls": [] },
+    { "file": "packages/backend-core/src/events/processors/EventBrokerProcessor.ts", "note": "the HTTP sink every published event passes through; forwards its event parameter", "calls": [] },
+    { "file": "packages/server/src/api/controllers/analytics.ts", "note": "calls one-helper-per-event publishers (events.serve.servedApp), whose call sites are inside them", "calls": [] },
+    { "file": "packages/worker/src/api/controllers/global/events.ts", "note": "maps a request's type to a publisher helper", "calls": [] },
+    { "file": "packages/builder/src/stores/portal/environment.ts", "note": "API.publishEvent sends a request type that the server maps to a publisher helper", "calls": [] },
+    { "file": "packages/backend-core/src/features/features.ts", "note": "PostHog feature flags only", "calls": [] }
+  ]
+}

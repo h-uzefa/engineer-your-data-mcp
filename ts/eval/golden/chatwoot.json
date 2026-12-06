@@ -1,0 +1,219 @@
+{
+  "repo": "chatwoot",
+  "url": "https://github.com/chatwoot/chatwoot",
+  "sha": "c9204f1e8481c1b4268f26751048e1e8c897b675",
+  "coverage": "sample",
+  "wrappers": [
+    { "callee": "useTrack", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "AnalyticsHelper.track", "event": { "arg": 0 }, "properties": { "arg": 1 } },
+    { "callee": "analyticsHelper.track", "event": { "arg": 0 }, "properties": { "arg": 1 } }
+  ],
+  "files": [
+    {
+      "file": "app/javascript/dashboard/store/modules/reports.js",
+      "calls": [
+        { "line": 198, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Downloaded a report", "properties": ["reportType", "businessHours"] },
+        { "line": 211, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Downloaded a report", "properties": ["reportType", "businessHours"] },
+        { "line": 224, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Downloaded a report", "properties": ["reportType", "businessHours"] },
+        { "line": 237, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Downloaded a report", "properties": ["reportType", "businessHours"] },
+        { "line": 250, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Downloaded a report", "properties": ["reportType", "businessHours"] },
+        { "line": 270, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Downloaded a report", "properties": ["reportType", "businessHours"] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/composables/useCopilotReply.js",
+      "calls": [
+        { "line": 69, "callee": "useTrack", "kind": "reference", "name": "Captain: Generation failed", "properties": ["stage", "reason"], "note": "also spreads buildPayload(...)" },
+        { "line": 118, "callee": "useTrack", "kind": "dynamic", "name": null, "properties": [], "note": "CAPTAIN_EVENTS[eventKey], key built from a template; properties from buildPayload()" },
+        { "line": 200, "callee": "useTrack", "kind": "dynamic", "name": null, "properties": [] },
+        { "line": 255, "callee": "useTrack", "kind": "reference", "name": "Captain: Follow-up sent", "properties": ["conversationId"] },
+        { "line": 337, "callee": "useTrack", "kind": "dynamic", "name": null, "properties": [] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/components-next/HelpCenter/Pages/ArticleEditorPage/ArticleEditorHeader.vue",
+      "calls": [
+        { "line": 178, "callee": "useTrack", "kind": "reference", "name": "Archived an article", "properties": ["uiFrom"] },
+        { "line": 180, "callee": "useTrack", "kind": "reference", "name": "Published an article", "properties": [] },
+        { "line": 209, "callee": "useTrack", "kind": "reference", "name": "Published an article", "properties": [] },
+        { "line": 264, "callee": "useTrack", "kind": "reference", "name": "Archived an article", "properties": ["uiFrom"] },
+        { "line": 266, "callee": "useTrack", "kind": "reference", "name": "Published an article", "properties": [] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/components/widgets/conversation/ReplyBox.vue",
+      "calls": [
+        { "line": 710, "callee": "useTrack", "kind": "reference", "name": "Inserted article into reply via article search", "properties": [] },
+        { "line": 964, "callee": "useTrack", "kind": "reference", "name": "Captain: AI-assisted message sent", "properties": ["conversationId", "channelType", "editedBeforeSend", "aiAction", "isPrivate"] },
+        { "line": 976, "callee": "useTrack", "kind": "reference", "name": "Sent a private note", "properties": [] },
+        { "line": 977, "callee": "useTrack", "kind": "reference", "name": "Sent a message", "properties": ["channelType", "signatureEnabled", "hasReplyTo"] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/routes/dashboard/inbox/InboxList.vue",
+      "calls": [
+        { "line": 95, "callee": "useTrack", "kind": "reference", "name": "Marked notification as read", "properties": [] },
+        { "line": 114, "callee": "useTrack", "kind": "reference", "name": "Marked notification as unread", "properties": [] },
+        { "line": 129, "callee": "useTrack", "kind": "reference", "name": "Deleted notification", "properties": [] },
+        { "line": 179, "callee": "useTrack", "kind": "reference", "name": "Opened conversation via inbox", "properties": ["notificationType"] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/components-next/year-in-review/YearInReviewModal.vue",
+      "calls": [
+        { "line": 113, "callee": "useTrack", "kind": "reference", "name": "Year in Review: Next clicked", "properties": [] },
+        { "line": 147, "callee": "useTrack", "kind": "reference", "name": "Year in Review: Modal opened", "properties": [] },
+        { "line": 158, "callee": "useTrack", "kind": "reference", "name": "Year in Review: Share clicked", "properties": [] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/helper/AnalyticsHelper/specs/helper.spec.js",
+      "calls": [
+        { "line": 98, "callee": "analyticsHelper.track", "kind": "literal", "name": "Test Event", "properties": ["prop1", "prop2"] },
+        { "line": 106, "callee": "analyticsHelper.track", "kind": "literal", "name": "Test Event", "properties": [] },
+        { "line": 115, "callee": "analyticsHelper.track", "kind": "literal", "name": "Test Event", "properties": ["prop1", "prop2"] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/store/modules/labels.js",
+      "calls": [
+        { "line": 66, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Created a label", "properties": [] },
+        { "line": 80, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Updated a label", "properties": [] },
+        { "line": 93, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Deleted a label", "properties": [] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/routes/dashboard/conversation/ConversationAction.vue",
+      "calls": [
+        { "line": 152, "callee": "useTrack", "kind": "reference", "name": "Assigned priority to a conversation", "properties": ["oldValue", "newValue", "from"] },
+        { "line": 268, "callee": "useTrack", "kind": "reference", "name": "Captain: Priority suggestion requested", "properties": ["conversationId"] },
+        { "line": 277, "callee": "useTrack", "kind": "reference", "name": "Captain: Label suggestions requested", "properties": ["conversationId"] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/composables/useCopilotDot.js",
+      "calls": [
+        { "line": 28, "callee": "useTrack", "kind": "reference", "name": "Copilot: Dot shown", "properties": ["source"] },
+        { "line": 32, "callee": "useTrack", "kind": "reference", "name": "Copilot: Opened", "properties": ["source", "dot_shown"] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/components-next/copilot/Copilot.vue",
+      "calls": [
+        { "line": 131, "callee": "useTrack", "kind": "reference", "name": "Copilot: Sent a message", "properties": [] },
+        { "line": 300, "callee": "useTrack", "kind": "dynamic", "name": null, "properties": [], "note": "ternary between two COPILOT_EVENTS members" }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/components/widgets/WootWriter/Editor.vue",
+      "calls": [
+        { "line": 531, "callee": "useTrack", "kind": "reference", "name": "Captain: Editor AI menu opened", "properties": ["conversationId", "entryPoint"] },
+        { "line": 839, "callee": "useTrack", "kind": "dynamic", "name": null, "properties": [], "note": "event_map[type], a local lookup table of CONVERSATION_EVENTS members" }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/routes/dashboard/onboarding/InboxSetup.vue",
+      "calls": [
+        { "line": 72, "callee": "useTrack", "kind": "reference", "name": "Onboarding: Inbox setup visited", "properties": [] },
+        { "line": 95, "callee": "completeOnboarding", "kind": "reference", "name": "Onboarding: Inbox setup completed", "properties": [], "note": "local wrapper: completeOnboarding(event) calls useTrack(event)" },
+        { "line": 97, "callee": "completeOnboarding", "kind": "reference", "name": "Onboarding: Inbox setup skipped", "properties": [] }
+      ],
+      "note": "useTrack(event) at line 84 forwards completeOnboarding's parameter and is not a call site"
+    },
+    {
+      "file": "app/javascript/v3/views/login/Index.vue",
+      "calls": [
+        { "line": 260, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Session limit reached at login", "properties": [] },
+        { "line": 371, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Session limit reached at login", "properties": [] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/helper/AnalyticsHelper/index.js",
+      "calls": [
+        { "line": 93, "callee": "this.analytics.track", "kind": "literal", "name": "$pageview", "properties": ["pageName"], "note": "this.analytics is the Amplitude browser SDK; also spreads properties" }
+      ],
+      "note": "this.analytics.track(eventName, properties) at line 79 forwards the wrapper's parameter and is not a call site"
+    },
+    {
+      "file": "app/javascript/dashboard/components-next/HelpCenter/Pages/CategoryPage/CategoryDialog.vue",
+      "calls": [
+        { "line": 72, "callee": "useTrack", "kind": "dynamic", "name": null, "properties": [], "note": "local variable holding a ternary of two PORTALS_EVENTS members; properties are a conditional expression" }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/modules/command-bar/composables/useSnoozeSuggestions.js",
+      "calls": [
+        { "line": 47, "callee": "useTrack", "kind": "reference", "name": "Applied snooze via text-to-date input", "properties": ["label"] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/store/modules/inboxes/channelActions.js",
+      "calls": [
+        { "line": 30, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Added an inbox", "properties": ["channelType"] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/routes/dashboard/settings/reports/CsatResponses.vue",
+      "calls": [
+        { "line": 98, "callee": "useTrack", "kind": "reference", "name": "Used filters in the reports", "properties": ["filterType", "reportType"] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/modules/conversations/components/MessageContextMenu.vue",
+      "calls": [
+        { "line": 110, "callee": "useTrack", "kind": "reference", "name": "Used added to canned response option", "properties": [] },
+        { "line": 133, "callee": "useTrack", "kind": "reference", "name": "Translated a message", "properties": [] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/composables/spec/index.spec.js",
+      "calls": [
+        { "line": 24, "callee": "useTrack", "kind": "dynamic", "name": null, "properties": [], "note": "test: useTrack(...eventArgs)" }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/components-next/filter/ConversationFilter.vue",
+      "calls": [
+        { "line": 83, "callee": "useTrack", "kind": "reference", "name": "Applied filters in the conversation list", "properties": ["appliedFilters"] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/store/modules/sla.js",
+      "calls": [
+        { "line": 44, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Created an SLA", "properties": [] },
+        { "line": 58, "callee": "AnalyticsHelper.track", "kind": "reference", "name": "Deleted an SLA", "properties": [] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/modules/search/components/SearchView.vue",
+      "calls": [
+        { "line": 300, "callee": "useTrack", "kind": "reference", "name": "Searched conversations", "properties": [] }
+      ]
+    },
+    {
+      "file": "app/javascript/dashboard/composables/index.js",
+      "note": "wrapper body: useTrack forwards ...args to analyticsHelper.track",
+      "calls": []
+    },
+    {
+      "file": "app/javascript/dashboard/helper/scriptHelpers.js",
+      "note": "look-alike: AnalyticsHelper.init() and identify(), no events",
+      "calls": []
+    },
+    {
+      "file": "app/javascript/sdk/IFrameHelper.js",
+      "note": "look-alike: IFrameHelper.sendMessage('push-event', ...) posts widget messages, not analytics",
+      "calls": []
+    },
+    {
+      "file": "app/javascript/widget/components/ChatFooter.vue",
+      "note": "look-alike: emitter.emit(BUS_EVENTS.X) is an in-app event bus",
+      "calls": []
+    },
+    {
+      "file": "app/javascript/dashboard/components-next/copilot/CopilotAskBar.vue",
+      "note": "look-alike: emitter.emit(BUS_EVENTS.ASK_COPILOT, ...)",
+      "calls": []
+    }
+  ]
+}

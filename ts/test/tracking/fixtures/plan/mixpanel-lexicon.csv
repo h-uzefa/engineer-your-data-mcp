@@ -1,0 +1,15 @@
+Entity Type,Entity Name,Entity Display Name,Entity Description,Event Volume,Event Query Volume,Event Tags,Event Hidden,Event Dropped,Property Name,Property Display Name,Property Description,Property Volume,Property Query Volume,Property Type,Property Example Values,Property Hidden,Property Dropped,Property Required,Property Sensitive
+event,Signup Completed,Signup,"A user finished signup, including email verification",1520,12,"Growth, KPIs",FALSE,FALSE,,,,,,,,,,,
+,,,,,,,,,plan,,Plan chosen at signup,1520,3,string,free,FALSE,FALSE,TRUE,FALSE
+,,,,,,,,,invited,,Whether the user came from an invite,1520,3,boolean,,FALSE,FALSE,FALSE,FALSE
+,,,,,,,,,utm_source,,"Campaign source, now captured by default",1520,3,string,,FALSE,TRUE,FALSE,FALSE
+,,,,,,,,,seats,,"Seats bought, multi-line
+description from the UI",1520,3,number,,FALSE,FALSE,FALSE,FALSE
+event,Report Exported,,Old export flow,1520,12,,FALSE,TRUE,,,,,,,,,,,
+,,,,,,,,,format,,csv or xlsx,1520,3,string,,FALSE,FALSE,TRUE,FALSE
+,,,,,,,,,columns,,Columns included,1520,3,list,,FALSE,FALSE,FALSE,FALSE
+,,,,,,,,,filters,,"Filters as {""field"": value}",1520,3,object,,FALSE,FALSE,FALSE,FALSE
+,,,,,,,,,exported_at,,,1520,3,datetime,,FALSE,FALSE,FALSE,FALSE
+,,,,,,,,,source,,,1520,3,unknown,,FALSE,FALSE,FALSE,FALSE
+profile,$user,,User profile properties,,,,FALSE,FALSE,,,,,,,,,,,
+,,,,,,,,,$email,,Email address,1520,3,string,,FALSE,FALSE,FALSE,FALSE

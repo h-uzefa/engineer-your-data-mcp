@@ -1,0 +1,3 @@
+{"event_type":"Song Played","event_time":"2024-01-01 10:15:00.250000","event_properties":{"song_id":42,"genre":"jazz","$revenue":0},"user_properties":{"tier":"free"},"user_id":"u1","device_id":"d1","amplitude_id":1001,"$insert_id":"i1","os_name":"ios"}
+{"event_type":"[Amplitude] Page Viewed","event_time":"2024-01-01 10:20:00.000000","event_properties":{"[Amplitude] Page Location":"https://app.example.test/","[Amplitude] Page Path":"/"},"user_properties":{},"user_id":"u1","device_id":"d1","amplitude_id":1001,"$insert_id":"i2"}
+{"event_type":"$identify","event_time":"2024-01-01 10:00:00.000000","event_properties":{},"user_properties":{"$set":{"tier":"free"}},"user_id":"u1","device_id":"d1","amplitude_id":1001,"$insert_id":"i3"}

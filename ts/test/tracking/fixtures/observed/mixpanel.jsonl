@@ -1,0 +1,7 @@
+{"event":"Signed Up","properties":{"time":1704103200,"distinct_id":"u1","$insert_id":"a1","$browser":"Chrome","$current_url":"https://app.example.test/signup","mp_lib":"web","mp_processing_time_ms":1704103200456,"plan":"pro","referrer":"ads","trial":true}}
+{"event":"Signed Up","properties":{"time":1704189600,"distinct_id":"u2","$insert_id":"a2","$browser":"Firefox","mp_lib":"web","plan":"team","referrer":null,"trial":false}}
+{"event":"Signed Up","properties":{"time":1704276000123,"distinct_id":"u3","$insert_id":"a3","mp_lib":"android","plan":3,"trial":true}}
+{"event":"Checkout Started","properties":{"time":1704362400,"distinct_id":"u1","$insert_id":"a4","items":[{"sku":"A1"}],"cart":{"total":30},"coupon":"WINTER"}}
+{"event":"Checkout Started","properties":{"distinct_id":"u2","$insert_id":"a5","items":[],"cart":{"total":0}}}
+{"event":"$identify","properties":{"time":1704103201,"distinct_id":"u1","$anon_distinct_id":"anon-1"}}
+{"event":"","properties":{"time":1704103202,"distinct_id":"u9"}}

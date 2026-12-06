@@ -1,0 +1,6 @@
+node_modules/
+dist/
+# The repository root ignores *.json and *.csv as Python-era local data files.
+# In this package they are fixtures, golden labels and package metadata.
+!*.json
+!*.csv
