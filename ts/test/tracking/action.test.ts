@@ -506,7 +506,9 @@ function git(cwd: string, ...args: string[]): string {
   return result.stdout.trim();
 }
 
-describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", () => {
+// Each test makes git repositories and worktrees and runs the CLI two or three times: up to 1.5 s locally, but
+// 4 to 5.5 s on shared macOS runners, over the 5 s default.
+describe.runIf(runnable && hasGit)("GitHub Action baseline on pull requests", { timeout: 30_000 }, () => {
   /**
    * An origin repository whose main branch has the audit config, a plan and a call with an error, and a
    * feature branch adding a call with a new warning; the runner's workspace is a one-commit clone of the
