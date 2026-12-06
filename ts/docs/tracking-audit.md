@@ -1,6 +1,6 @@
 # Tracking audit (drift checker): design
 
-Status: implemented. The data contract is in [`src/tracking/types.ts`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts); usage and the config reference are in the [README](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/README.md#tracking-audit), plan formats in [tracking-plan.md](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/docs/tracking-plan.md), and extractor accuracy is measured by [`eval/`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/eval/README.md).
+Status: implemented. The data contract is in [`src/tracking/types.ts`](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts); usage and the config reference are in the [README](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/README.md#tracking-audit), plan formats in [tracking-plan.md](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/docs/tracking-plan.md), and extractor accuracy is measured by [`eval/`](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/eval/README.md).
 
 ## Problem
 

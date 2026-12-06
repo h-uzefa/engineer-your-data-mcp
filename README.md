@@ -35,7 +35,7 @@ npx engineer-your-data@0.3 audit calls --format csv --out calls.csv        # eve
 
 Exit codes: `0` passed, `1` findings at or above `--fail-on`, `2` usage or config error.
 
-Accuracy is measured against call sites labelled by hand in open-source repos. On the blind set, labelled before the audit ever ran on it, a first run with no configuration finds 63.0% of the labelled tracking calls, and every call it reports in the labelled files is real; declaring the wrappers its report suggests raises that to 90.4%. See [Accuracy](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/README.md#accuracy) for every set and what the numbers leave out.
+Accuracy is measured against call sites labelled by hand in open-source repos. On the blind set, labelled before the audit ever ran on it, a first run with no configuration finds 63.0% of the labelled tracking calls, and every call it reports in the labelled files is real; declaring the wrappers its report suggests raises that to 90.4%. See [Accuracy](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/README.md#accuracy) for every set and what the numbers leave out.
 
 The commands are pinned to `@0.3` because the audit first ships in 0.3.0; drop the pin once 0.3 is the `latest` release on npm.
 
@@ -60,7 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: h-uzefa/engineer-your-data-mcp@v0
+      - uses: saratihq/engineer-your-data-mcp@v0
         with:
           config: tracking.config.yaml   # default
           fail-on: error                 # error | warning | never
@@ -72,7 +72,7 @@ jobs:
 
 `baseline: auto` audits the pull request's base commit too and reports and fails only on findings that are new; on pushes every finding is reported. `upload-sarif: auto` uploads to code scanning when the repository has it and otherwise skips the upload with a notice instead of failing.
 
-`@v0` resolves only once a `v0` tag is published on this repository. Until then, pin a commit SHA: `uses: h-uzefa/engineer-your-data-mcp@<commit-sha>`.
+`@v0` moves to each new 0.x release of the action. For runs that never change, pin a commit SHA instead: `uses: saratihq/engineer-your-data-mcp@<commit-sha>`.
 
 ## MCP server
 
@@ -99,16 +99,16 @@ The workspace is the only folder the server can touch. Besides the data tools (`
 
 ## Documentation
 
-- [Package README](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/README.md): every tool, CLI option and config key, the Action's inputs, and measured accuracy.
-- [Tracking audit design](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/docs/tracking-audit.md): how calls are found and compared.
-- [Tracking plans](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/docs/tracking-plan.md): the YAML plan format and the vendor exports it reads.
+- [Package README](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/README.md): every tool, CLI option and config key, the Action's inputs, and measured accuracy.
+- [Tracking audit design](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/docs/tracking-audit.md): how calls are found and compared.
+- [Tracking plans](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/docs/tracking-plan.md): the YAML plan format and the vendor exports it reads.
 
 ## Python 0.1.x (legacy)
 
-The original Python server is on [PyPI as `engineer-your-data` 0.1.x](https://pypi.org/project/engineer-your-data/) and is no longer developed; its source is in `src/` and `tests/` at the repository root. The npm package replaces it: tools pass file references instead of whole datasets, so large files no longer fill the conversation. The [migration table](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/README.md#migrating-from-the-python-package-01x) maps the old tools to the new ones.
+The original Python server is on [PyPI as `engineer-your-data` 0.1.x](https://pypi.org/project/engineer-your-data/) and is no longer developed; its source is in `src/` and `tests/` at the repository root. The npm package replaces it: tools pass file references instead of whole datasets, so large files no longer fill the conversation. The [migration table](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/README.md#migrating-from-the-python-package-01x) maps the old tools to the new ones.
 
 <!-- MCP name format: mcp-name: io.github.eghuzefa/engineer-your-data -->
 
 ## License
 
-MIT. See [LICENSE](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/LICENSE).
+MIT. See [LICENSE](https://github.com/saratihq/engineer-your-data-mcp/blob/main/LICENSE).

@@ -16,7 +16,7 @@
   "author": "Huzaifa Shaikh",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/h-uzefa/engineer-your-data-mcp.git",
+    "url": "git+https://github.com/saratihq/engineer-your-data-mcp.git",
     "directory": "ts"
   },
   "type": "module",

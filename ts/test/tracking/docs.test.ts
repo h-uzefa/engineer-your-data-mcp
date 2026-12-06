@@ -16,7 +16,7 @@ import { RULES } from "../../src/tracking/rules/catalog.js";
  */
 const TS = path.resolve(import.meta.dirname, "../..");
 const ROOT = path.dirname(TS);
-const REPO = "https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/";
+const REPO = "https://github.com/saratihq/engineer-your-data-mcp/blob/main/";
 const README = path.join(TS, "README.md");
 const DOCS = [README, path.join(ROOT, "README.md"), path.join(TS, "docs/tracking-audit.md"), path.join(TS, "docs/tracking-plan.md")];
 

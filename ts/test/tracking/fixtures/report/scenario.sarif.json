@@ -6,7 +6,7 @@
       "tool": {
         "driver": {
           "name": "engineer-your-data",
-          "informationUri": "https://github.com/h-uzefa/engineer-your-data-mcp",
+          "informationUri": "https://github.com/saratihq/engineer-your-data-mcp",
           "rules": [
             {
               "id": "property_missing",
