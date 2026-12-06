@@ -1,6 +1,6 @@
 # Tracking plans
 
-The tracking audit compares what the code sends with what the team planned. The plan is named in the audit config (`plan: { file, format? }`, relative to the config file), read by `loadPlan(file, format?)` in [`src/tracking/plan`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/src/tracking/plan/index.ts) and normalised into `PlannedEvent[]` (see [`src/tracking/types.ts`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts)). How the audit uses it is described in the [README](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/README.md#tracking-audit).
+The tracking audit compares what the code sends with what the team planned. The plan is named in the audit config (`plan: { file, format? }`, relative to the config file), read by `loadPlan(file, format?)` in [`src/tracking/plan`](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/src/tracking/plan/index.ts) and normalised into `PlannedEvent[]` (see [`src/tracking/types.ts`](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts)). How the audit uses it is described in the [README](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/README.md#tracking-audit).
 
 Five formats are supported:
 

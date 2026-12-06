@@ -160,7 +160,7 @@ export function toSarif(report: AuditReport, options: SarifOptions = {}): SarifL
         tool: {
           driver: {
             name: "engineer-your-data",
-            informationUri: "https://github.com/h-uzefa/engineer-your-data-mcp",
+            informationUri: "https://github.com/saratihq/engineer-your-data-mcp",
             ...(version ? { version, ...(SEMVER.test(version) ? { semanticVersion: version } : {}) } : {}),
             rules: RULE_ORDER.map((id) => ({
               id,

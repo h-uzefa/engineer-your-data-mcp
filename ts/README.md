@@ -253,7 +253,7 @@ events:
 
 Event names must match what the code sends. Property types are `string`, `number`, `boolean`, `object` and `array`; leave `type` out to skip type checks. Unknown keys are errors, so a typo such as `requried` can't silently make a property optional.
 
-The plan can also be an export from **Avo**, **Segment Protocols**, **Amplitude Data** or **Mixpanel Lexicon** (beta: each is read from the vendor's documented export format and tested against sample exports, not yet against many real workspaces). The format is detected from the file. [Tracking plans](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/docs/tracking-plan.md) documents every key and how each vendor export is mapped.
+The plan can also be an export from **Avo**, **Segment Protocols**, **Amplitude Data** or **Mixpanel Lexicon** (beta: each is read from the vendor's documented export format and tested against sample exports, not yet against many real workspaces). The format is detected from the file. [Tracking plans](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/docs/tracking-plan.md) documents every key and how each vendor export is mapped.
 
 ### Event data
 
@@ -368,7 +368,7 @@ npx engineer-your-data@0.3 audit calls --format csv --out calls.csv
 | `--format <format>` | `json` | `json` or `csv` |
 | `--out <file>` | stdout | Write the inventory to a file |
 
-The JSON groups call sites by event: `summary` (call sites, events, call sites without an exact name), `repos` (call sites and events per repo, with its [coverage](#coverage)), `events` (each with its name, `kind` (`exact`, `template` or `unresolved`), destinations, property names and call sites) and `warnings`. Each call site comes with its location, callee, wrapper chain (`via`), the expression when the name isn't a string literal, properties (keys a wrapper adds marked `addedBy`), destinations and whether it is in a test, as in [`TrackingCall`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts). A conditional name (`a ? "X" : "Y"`) is listed under each name it can send.
+The JSON groups call sites by event: `summary` (call sites, events, call sites without an exact name), `repos` (call sites and events per repo, with its [coverage](#coverage)), `events` (each with its name, `kind` (`exact`, `template` or `unresolved`), destinations, property names and call sites) and `warnings`. Each call site comes with its location, callee, wrapper chain (`via`), the expression when the name isn't a string literal, properties (keys a wrapper adds marked `addedBy`), destinations and whether it is in a test, as in [`TrackingCall`](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts). A conditional name (`a ? "X" : "Y"`) is listed under each name it can send.
 
 The CSV has one row per call site, with the columns `event`, `event_kind`, `expression`, `repo`, `file`, `line`, `column`, `callee`, `via` (`>`-separated), `destinations` and `properties` (`;`-separated, wrapper-added keys marked `(added by <wrapper>)`), `properties_open` and `is_test`. `event` is empty when the name is unknown, and lists every name of a conditional separated by ` | `. Cells starting with `=`, `+`, `-` or `@` get a leading `'` so spreadsheets don't run them as formulas.
 
@@ -393,7 +393,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: h-uzefa/engineer-your-data-mcp@v0
+      - uses: saratihq/engineer-your-data-mcp@v0
         with:
           config: tracking.config.yaml   # default
           fail-on: error                 # error | warning | never
@@ -419,11 +419,11 @@ The action's outputs are `exit-code`, `markdown-file`, `sarif-file` and `json-fi
 
 The action needs Node.js 22 or later. It uses the runner's Node when that is new enough, and sets up Node 22 only when the runner has none or an older one, which then stays set up for the job's later steps; where those must keep their own Node, run the action in a job of its own.
 
-`@v0` resolves once a `v0` tag is published on the action's repository; until then pin a commit SHA (`h-uzefa/engineer-your-data-mcp@<commit-sha>`). Pin a tag or commit in any case for reproducible runs.
+`@v0` moves to each new 0.x release of the action. For reproducible runs, pin a commit SHA instead (`saratihq/engineer-your-data-mcp@<commit-sha>`).
 
 Code scanning is available on public repositories and on private ones with GitHub Code Security (part of Advanced Security). Without it, `upload-sarif: auto` skips the upload; you can also set `upload-sarif: false` and drop the `security-events` permission. Pull requests from forks and from Dependabot get a read-only token, so they get the job summary but no comment. Each config gets its own comment and code scanning category, so the action can run once per config in a monorepo. With `resolvePackages`, install the repository's dependencies in a step before the action.
 
-This repository runs its own action on every push and pull request that changes the audit or the action ([`action-dogfood.yml`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/.github/workflows/action-dogfood.yml)): it builds the CLI of the commit, runs the action with `cli-path` against a small fixture project whose findings are known, and checks the reports, so the action's comment and baseline are exercised the way users run them. It leaves out the SARIF upload, since code scanning would list the fixture's deliberate findings as alerts on this repository; the tests check the SARIF report the upload gets.
+This repository runs its own action on every push and pull request that changes the audit or the action ([`action-dogfood.yml`](https://github.com/saratihq/engineer-your-data-mcp/blob/main/.github/workflows/action-dogfood.yml)): it builds the CLI of the commit, runs the action with `cli-path` against a small fixture project whose findings are known, and checks the reports, so the action's comment and baseline are exercised the way users run them. It leaves out the SARIF upload, since code scanning would list the fixture's deliberate findings as alerts on this repository; the tests check the SARIF report the upload gets.
 
 ### From your assistant (MCP)
 
@@ -453,7 +453,7 @@ In the GitHub Action, set it as `env: { NODE_OPTIONS: --max-old-space-size=8192 
 
 ### Accuracy
 
-How well the audit finds and names tracking calls is measured, not assumed: the [evaluation harness](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/eval/README.md) runs it over pinned commits of open-source codebases and compares the result with call sites labelled by hand.
+How well the audit finds and names tracking calls is measured, not assumed: the [evaluation harness](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/eval/README.md) runs it over pinned commits of open-source codebases and compares the result with call sites labelled by hand.
 
 | Repos | Labelled calls | First-run recall | Recall with wrappers declared | Precision | Name accuracy |
 |---|--:|--:|--:|--:|--:|
@@ -477,7 +477,7 @@ Measured on pinned commits with the extractor at commit 18d9598; `node eval/run.
 
 **First-run recall** is the headline: the share of labelled call sites the audit finds with no declared wrappers, as on a first run after `audit init` (the evaluation also scans tests, because the labels include calls in them). Recall with wrappers declared shows what a config adds. Precision is the share of reported call sites that are real ones; name accuracy is the share of found calls whose event name is resolved to the right string.
 
-The findings built on these calls are measured too, on a hand-labelled sample of the first-run findings in the development repos: `naming_convention` 90.0% precise (97.5% counting debatable cases as real), `unresolved_event_name` 79.2% (91.7%) and `near_duplicate_names` 1 of 1. `inconsistent_properties` is off by default because it falls short: enabled, 52.8% of its labelled findings are real and none false, but the rest look intended (100.0% counting those), such as error details sent only on failure. See [finding precision](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/eval/README.md#finding-precision).
+The findings built on these calls are measured too, on a hand-labelled sample of the first-run findings in the development repos: `naming_convention` 90.0% precise (97.5% counting debatable cases as real), `unresolved_event_name` 79.2% (91.7%) and `near_duplicate_names` 1 of 1. `inconsistent_properties` is off by default because it falls short: enabled, 52.8% of its labelled findings are real and none false, but the rest look intended (100.0% counting those), such as error details sent only on failure. See [finding precision](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/eval/README.md#finding-precision).
 
 What the numbers do not cover:
 
@@ -524,7 +524,7 @@ console.log(toMarkdown(report)); // calls: every call site found
 // Stages: extractCalls, loadPlan, loadObserved (needs a DataEngine), runAudit, applyBaseline, toSarif.
 ```
 
-The design of the audit is in [docs/tracking-audit.md](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/docs/tracking-audit.md), and the data contract in [`src/tracking/types.ts`](https://github.com/h-uzefa/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts). Both docs ship in the package under `docs/`.
+The design of the audit is in [docs/tracking-audit.md](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/docs/tracking-audit.md), and the data contract in [`src/tracking/types.ts`](https://github.com/saratihq/engineer-your-data-mcp/blob/main/ts/src/tracking/types.ts). Both docs ship in the package under `docs/`.
 
 ## Development
 
